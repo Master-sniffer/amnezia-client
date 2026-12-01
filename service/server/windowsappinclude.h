@@ -1,6 +1,8 @@
 #ifndef WINDOWSAPPINCLUDE_H
 #define WINDOWSAPPINCLUDE_H
 
+#include "windowsappincludeprofile.h"
+
 #include <QHostAddress>
 #include <QJsonObject>
 #include <QObject>
@@ -8,6 +10,7 @@
 #include <QStringList>
 #include <QTimer>
 #include <memory>
+#include <optional>
 
 class WindowsAppIncludeFilters;
 
@@ -41,7 +44,7 @@ public:
     quint64 begin(const QStringList &absoluteExePaths);
     quint64 prepareXray(const QStringList &absoluteExePaths, quint16 port, const QString &username,
                         const QString &password);
-    bool startAwg(quint64 generation, QJsonObject endpoint, const QHostAddress &serverAddress, bool tunnelIpv6);
+    bool startAwg(quint64 generation, windowsinclude::AwgProfile profile);
     bool startXray(quint64 generation, const XrayProxy &proxy);
     bool stop(quint64 generation);
     State state(quint64 generation) const;
@@ -52,6 +55,9 @@ signals:
 private:
     struct NetworkState;
 
+    void resolveAwgPeer();
+    void applyAwgPeer(const QList<QHostAddress> &addresses);
+    void cancelAwgLookup();
     bool startBox(quint64 generation, QJsonObject configuration, const QHostAddress &serverAddress,
                   const QString &uplink, bool tunnelIpv6);
     void launchBox();
@@ -74,9 +80,12 @@ private:
     QByteArray m_boxNotice;
     QTimer m_startupTimer;
     QTimer m_recoveryTimer;
+    QTimer m_awgLookupTimer;
+    int m_awgLookupId = -1;
     int m_startupChecks = 0;
     bool m_tunnelIpv6 = false;
     bool m_xrayReserved = false;
+    std::optional<windowsinclude::AwgProfile> m_awgProfile;
     std::unique_ptr<WindowsAppIncludeFilters> m_filters;
     std::unique_ptr<NetworkState> m_network;
 };

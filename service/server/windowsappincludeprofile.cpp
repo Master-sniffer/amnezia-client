@@ -3,7 +3,6 @@
 #include "core/utils/constants/configKeys.h"
 #include "core/utils/constants/protocolConstants.h"
 
-#include <QHostInfo>
 #include <QJsonArray>
 #include <QRegularExpression>
 #include <QUrl>
@@ -472,12 +471,13 @@ namespace
         }
         return endpoint;
     }
+}
 
-    QHostAddress resolvePeer(const QString &host)
+namespace windowsinclude
+{
+    QHostAddress selectAwgPeerAddress(const QList<QHostAddress> &addresses)
     {
-        const auto address = ipAddress(host);
-        const auto candidates = address.isNull() ? QHostInfo::fromName(host).addresses() : QList { address };
-        for (const auto &candidate : candidates) {
+        for (const auto &candidate : addresses) {
             if (isUnicast(candidate) && candidate.scopeId().isEmpty()
                 && !(candidate.protocol() == QAbstractSocket::IPv6Protocol && candidate.isLinkLocal())) {
                 return candidate;
@@ -485,10 +485,7 @@ namespace
         }
         return {};
     }
-}
 
-namespace windowsinclude
-{
     std::optional<AwgProfile> buildAwgProfile(const QJsonObject &connectionConfig)
     {
         if (connectionConfig.value(configKey::vpnProto).toString() != configKey::awg) {
@@ -519,6 +516,10 @@ namespace windowsinclude
         const auto endpoint = peerEndpoint(typed, *raw);
         if (!local || !allowed || !local->ipv4 || !allowed->ipv4 || !privateKey.isString() || !publicKey.isString()
             || psk.isNull() || keepalive.isNull() || !endpoint) {
+            return std::nullopt;
+        }
+        const auto address = ipAddress(endpoint->host);
+        if (!address.isNull() && selectAwgPeerAddress({ address }).isNull()) {
             return std::nullopt;
         }
         const auto zeroKey = QString::fromLatin1(QByteArray(32, '\0').toBase64());
@@ -559,13 +560,7 @@ namespace windowsinclude
             }
         }
 
-        const QHostAddress serverAddress = resolvePeer(endpoint->host);
-        if (serverAddress.isNull()) {
-            return std::nullopt;
-        }
-
         QJsonObject peer {
-            { "address"_L1, serverAddress.toString() },
             { "port"_L1, static_cast<int>(endpoint->port) },
             { "public_key"_L1, publicKey },
             { "allowed_ips"_L1, allowed->addresses },
@@ -576,7 +571,6 @@ namespace windowsinclude
         if (!keepalive.isUndefined()) {
             peer.insert("persistent_keepalive_interval"_L1, keepalive);
         }
-        boxEndpoint.insert("peers"_L1, QJsonArray { peer });
-        return AwgProfile { boxEndpoint, serverAddress, usesTunnelIpv6 };
+        return AwgProfile { boxEndpoint, peer, endpoint->host, usesTunnelIpv6 };
     }
 }

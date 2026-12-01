@@ -12,6 +12,7 @@
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
+#include <QHostInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QNetworkInterface>
@@ -35,6 +36,7 @@ namespace
     constexpr int startupIntervalMs = 200;
     constexpr int startupCheckCount = 100;
     constexpr int recoveryIntervalMs = 4000;
+    constexpr int awgLookupTimeoutMs = 15000;
     constexpr QByteArrayView boxReadyNotice("amnezia-include-ready-v1\n");
     constexpr auto wintunHash = "e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce";
     constexpr auto driverHash = "ba788ffdc1bd95dd4aa0eccb1b43a5e512eae09fb2d8d623e7266bde65d79e00";
@@ -380,8 +382,11 @@ WindowsAppInclude::WindowsAppInclude(QObject *parent)
     m_startupTimer.setInterval(startupIntervalMs);
     m_recoveryTimer.setInterval(recoveryIntervalMs);
     m_recoveryTimer.setSingleShot(true);
+    m_awgLookupTimer.setInterval(awgLookupTimeoutMs);
+    m_awgLookupTimer.setSingleShot(true);
     connect(&m_startupTimer, &QTimer::timeout, this, &WindowsAppInclude::checkStartup);
     connect(&m_recoveryTimer, &QTimer::timeout, this, &WindowsAppInclude::retryBox);
+    connect(&m_awgLookupTimer, &QTimer::timeout, this, [this] { applyAwgPeer({}); });
     connect(&m_box, &QProcess::started, this, &WindowsAppInclude::startBoxInput);
     connect(&m_box, &QProcess::readyReadStandardOutput, this, [this] {
         const auto output = m_box.readAllStandardOutput();
@@ -456,17 +461,71 @@ quint64 WindowsAppInclude::prepareXray(const QStringList &absoluteExePaths, quin
     return generation;
 }
 
-bool WindowsAppInclude::startAwg(quint64 generation, QJsonObject endpoint, const QHostAddress &serverAddress,
-                                 bool tunnelIpv6)
+bool WindowsAppInclude::startAwg(quint64 generation, windowsinclude::AwgProfile profile)
 {
+    if (generation == 0 || generation != m_generation || m_state != State::Guarded || m_awgProfile) {
+        return false;
+    }
+    m_awgProfile = std::move(profile);
+    resolveAwgPeer();
+    return true;
+}
+
+void WindowsAppInclude::resolveAwgPeer()
+{
+    const QHostAddress address(m_awgProfile->serverHost);
+    if (!address.isNull()) {
+        applyAwgPeer({ address });
+        return;
+    }
+    m_awgLookupId = QHostInfo::lookupHost(
+            m_awgProfile->serverHost, this, [this, generation = m_generation](const QHostInfo &result) {
+                if (generation == m_generation && result.lookupId() == m_awgLookupId) {
+                    m_awgLookupId = -1;
+                    applyAwgPeer(result.error() == QHostInfo::NoError ? result.addresses() : QList<QHostAddress> {});
+                }
+            });
+    m_awgLookupTimer.start();
+}
+
+void WindowsAppInclude::cancelAwgLookup()
+{
+    m_awgLookupTimer.stop();
+    if (m_awgLookupId >= 0) {
+        QHostInfo::abortHostLookup(std::exchange(m_awgLookupId, -1));
+    }
+}
+
+void WindowsAppInclude::applyAwgPeer(const QList<QHostAddress> &addresses)
+{
+    cancelAwgLookup();
+    if (!m_awgProfile || (m_state != State::Guarded && m_state != State::Recovering)) {
+        return;
+    }
+    const auto serverAddress = windowsinclude::selectAwgPeerAddress(addresses);
+    if (serverAddress.isNull()) {
+        if (m_state == State::Guarded) {
+            qWarning("Application include could not resolve the AWG peer");
+        }
+        setState(State::Recovering);
+        m_recoveryTimer.start();
+        return;
+    }
+    auto profile = std::move(*m_awgProfile);
+    m_awgProfile.reset();
     auto uplink = uplinkName(serverAddress);
     if (uplink == adapterName) {
         uplink.clear();
     }
-    auto config = boxConfig(uplink, tunnelIpv6);
-    endpoint.insert(QStringLiteral("bind_interface"), uplink);
-    config.insert(QStringLiteral("endpoints"), QJsonArray { endpoint });
-    return startBox(generation, std::move(config), serverAddress, uplink, tunnelIpv6);
+    profile.peer.insert(QStringLiteral("address"), serverAddress.toString());
+    profile.endpoint.insert(QStringLiteral("peers"), QJsonArray { profile.peer });
+    profile.endpoint.insert(QStringLiteral("bind_interface"), uplink);
+    auto config = boxConfig(uplink, profile.usesTunnelIpv6);
+    config.insert(QStringLiteral("endpoints"), QJsonArray { profile.endpoint });
+    setState(State::Guarded);
+    if (!startBox(m_generation, std::move(config), serverAddress, uplink, profile.usesTunnelIpv6)) {
+        enterRecovery();
+    }
 }
 
 bool WindowsAppInclude::startXray(quint64 generation, const XrayProxy &proxy)
@@ -609,7 +668,14 @@ void WindowsAppInclude::enterRecovery()
 
 void WindowsAppInclude::retryBox()
 {
-    if (m_state != State::Recovering || m_boxConfiguration.isEmpty()
+    if (m_state != State::Recovering) {
+        return;
+    }
+    if (m_awgProfile) {
+        resolveAwgPeer();
+        return;
+    }
+    if (m_boxConfiguration.isEmpty()
         || (m_xrayOwnerToken != 0 && m_xrayOwnerToken != Xray::getInstance().currentToken())) {
         return;
     }
@@ -653,6 +719,8 @@ bool WindowsAppInclude::clearBox()
 bool WindowsAppInclude::clearDataplane()
 {
     m_recoveryTimer.stop();
+    cancelAwgLookup();
+    m_awgProfile.reset();
     m_boxConfiguration = {};
     if (!clearBox() || (m_xrayReserved && !Xray::getInstance().releaseAppInclude())) {
         return false;

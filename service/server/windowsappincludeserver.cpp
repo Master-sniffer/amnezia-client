@@ -13,6 +13,8 @@
 #include <QFileInfo>
 #include <QLocalSocket>
 
+#include <utility>
+
 namespace
 {
     bool installedUnderProgramFiles()
@@ -86,7 +88,7 @@ WindowsAppIncludeStart WindowsAppIncludeServer::startAwg(const QStringList &appl
         qWarning("Application include cannot start AWG with strict KillSwitch enabled");
         return WindowsAppIncludeStart(0, amnezia::ErrorCode::AppSplitIncludeConflictingSettings);
     }
-    const auto profile = windowsinclude::buildAwgProfile(configuration);
+    auto profile = windowsinclude::buildAwgProfile(configuration);
     if (!profile) {
         qWarning("Application include rejected the AWG profile");
         return WindowsAppIncludeStart(0, amnezia::ErrorCode::AppSplitIncludeUnsupportedProfile);
@@ -95,7 +97,7 @@ WindowsAppIncludeStart WindowsAppIncludeServer::startAwg(const QStringList &appl
     if (generation == 0) {
         return WindowsAppIncludeStart(0, amnezia::ErrorCode::AppSplitIncludeUnavailable);
     }
-    if (!m_session.startAwg(generation, profile->endpoint, profile->serverAddress, profile->usesTunnelIpv6)) {
+    if (!m_session.startAwg(generation, std::move(*profile))) {
         qWarning("Application include could not start the AWG transport");
     }
     return WindowsAppIncludeStart(generation, amnezia::ErrorCode::NoError);
