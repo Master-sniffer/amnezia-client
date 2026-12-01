@@ -35,7 +35,7 @@
 #include "vpnConnection.h"
 
 #ifdef AMNEZIA_WINDOWS_APP_INCLUDE
-#include "core/protocols/windowsAppIncludeProtocol.h"
+    #include "core/protocols/windowsAppIncludeProtocol.h"
 #endif
 
 using namespace ProtocolUtils;
@@ -337,19 +337,20 @@ ErrorCode VpnConnection::appRoutingError(const AppRoutingPolicy &policy, DockerC
         if (policy.apps.isEmpty()) {
             return ErrorCode::AppSplitIncludeEmpty;
         }
-#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+    #ifdef AMNEZIA_WINDOWS_APP_INCLUDE
         if (!WindowsAppIncludeProtocol::isAvailable()) {
             return ErrorCode::AppSplitIncludeUnavailable;
         }
-        if (m_appSettingsRepository->isSitesSplitTunnelingEnabled() || m_appSettingsRepository->isStrictKillSwitchEnabled()) {
+        if (m_appSettingsRepository->isSitesSplitTunnelingEnabled()
+            || m_appSettingsRepository->isStrictKillSwitchEnabled()) {
             return ErrorCode::AppSplitIncludeConflictingSettings;
         }
         if (container != DockerContainer::None && !WindowsAppIncludeProtocol::supports(container)) {
             return ErrorCode::AppSplitIncludeUnsupportedProfile;
         }
-#else
+    #else
         return ErrorCode::AppSplitIncludeUnavailable;
-#endif
+    #endif
     }
 #endif
     Q_UNUSED(policy)
@@ -493,11 +494,11 @@ void VpnConnection::createProtocolConnections()
     connect(m_vpnProtocol.data(), SIGNAL(bytesChanged(quint64, quint64)), this, SLOT(onBytesChanged(quint64, quint64)));
 
 #ifdef AMNEZIA_DESKTOP
-#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+    #ifdef AMNEZIA_WINDOWS_APP_INCLUDE
     if (m_windowsAppInclude) {
         return;
     }
-#endif
+    #endif
     IpcClient::withInterface([this](QSharedPointer<IpcInterfaceReplica> rep) {
         connect(rep.data(), &IpcInterfaceReplica::networkChanged, this, &VpnConnection::reconnectToVpn, Qt::QueuedConnection);
         connect(rep.data(), &IpcInterfaceReplica::wakeup, this, &VpnConnection::reconnectToVpn, Qt::QueuedConnection);

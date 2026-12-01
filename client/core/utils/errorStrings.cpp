@@ -23,7 +23,8 @@ QString errorString(ErrorCode code) {
         errorMessage = QObject::tr("The selected VPN profile does not support routing only selected apps");
         break;
     case (ErrorCode::AppSplitIncludeConflictingSettings):
-        errorMessage = QObject::tr("Routing only selected apps cannot be combined with site split tunneling or the strict kill switch");
+        errorMessage = QObject::tr(
+                "Routing only selected apps cannot be combined with site split tunneling or the strict kill switch");
         break;
     case (ErrorCode::AppSplitIncludeProxyInUse):
         errorMessage = QObject::tr("Stop the local proxy to use Xray VPN for selected apps");

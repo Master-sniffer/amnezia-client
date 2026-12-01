@@ -13,7 +13,7 @@
 #include "killswitch.h"
 #include "logger.h"
 #ifdef AMNEZIA_WINDOWS_APP_INCLUDE
-#include "windowsappincludeserver.h"
+    #include "windowsappincludeserver.h"
 #endif
 
 #ifdef Q_OS_WIN

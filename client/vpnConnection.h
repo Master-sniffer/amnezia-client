@@ -82,7 +82,6 @@ private:
         bool enabled = false;
         AppsRouteMode mode = AppsRouteMode::VpnAllApps;
         QVector<InstalledAppInfo> apps;
-
     };
 
     AppRoutingPolicy appRoutingPolicy() const;

@@ -6,7 +6,7 @@
 #include "core/utils/routeModes.h"
 #include "core/utils/commonStructs.h"
 #ifdef AMNEZIA_WINDOWS_APP_INCLUDE
-#include "core/protocols/windowsAppIncludeProtocol.h"
+    #include "core/protocols/windowsAppIncludeProtocol.h"
 #endif
 
 AppSplitTunnelingUiController::AppSplitTunnelingUiController(AppSplitTunnelingController* appSplitTunnelingController,
