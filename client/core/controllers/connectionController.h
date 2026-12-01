@@ -49,6 +49,7 @@ public:
     ErrorCode lastConnectionError() const;
 
     bool isConnected() const;
+    Vpn::ConnectionState connectionState() const;
     void setConnectionState(Vpn::ConnectionState state);
 
     QJsonObject createConnectionConfiguration(const QPair<QString, QString> &dns,
@@ -65,6 +66,7 @@ public:
 
 signals:
     void connectionStateChanged(Vpn::ConnectionState state);
+    void connectionRejected(amnezia::ErrorCode error);
     void openConnectionRequested(const QString &serverId, DockerContainer container, const QJsonObject &vpnConfiguration);
     void closeConnectionRequested();
     void killSwitchModeChangedRequested(bool enabled);

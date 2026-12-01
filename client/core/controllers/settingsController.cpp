@@ -143,22 +143,28 @@ ErrorCode SettingsController::restoreAppConfigFromData(const QByteArray &data)
 #endif
 
 #if defined(Q_OS_WINDOWS) || defined(Q_OS_ANDROID)
-    int appSplitTunnelingRouteMode = newConfigData.value("Conf/appsRouteMode").toInt();
-    bool appSplittunnelingEnabled =
+    auto appSplitTunnelingRouteMode = static_cast<AppsRouteMode>(newConfigData.value("Conf/appsRouteMode").toInt());
+    bool appSplitTunnelingEnabled =
             newConfigData.value("Conf/appsSplitTunnelingEnabled").toVariant().toString().toLower() == "true";
-    emit appSplitTunnelingRouteModeChanged(static_cast<AppsRouteMode>(appSplitTunnelingRouteMode));
+    bool clearIncompatibleApps =
+            newConfigData.contains("AppPlatform") && newConfigData.value("AppPlatform").toString() != getPlatform();
 
     #if defined(Q_OS_WINDOWS)
-        emit appSplitTunnelingRouteModeChanged(AppsRouteMode::VpnAllExceptApps);
+    appSplitTunnelingRouteMode = m_appSettingsRepository->appsRouteMode();
+    if (appSplitTunnelingRouteMode == AppsRouteMode::VpnOnlyForwardApps) {
+        appSplitTunnelingEnabled = m_appSettingsRepository->isAppsSplitTunnelingEnabled();
+        clearIncompatibleApps = false;
+    } else {
+        appSplitTunnelingRouteMode = AppsRouteMode::VpnAllExceptApps;
+    }
     #endif
 
-    if (newConfigData.contains("AppPlatform")) {
-            if (newConfigData.value("AppPlatform").toString() != getPlatform()) {
-                emit appSplitTunnelingClearAppsList();
-            }
+    emit appSplitTunnelingRouteModeChanged(appSplitTunnelingRouteMode);
+    if (clearIncompatibleApps) {
+        emit appSplitTunnelingClearAppsList();
     }
-    
-    emit appSplitTunnelingToggled(appSplittunnelingEnabled);
+
+    emit appSplitTunnelingToggled(appSplitTunnelingEnabled);
 #endif
 
     int siteSplitTunnelingRouteMode = newConfigData.value("Conf/routeMode").toInt();

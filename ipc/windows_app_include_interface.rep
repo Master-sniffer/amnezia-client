@@ -1,0 +1,18 @@
+#include <QHostAddress>
+#include <QJsonObject>
+#include <QStringList>
+
+POD WindowsAppIncludeStart(quint64 generation, int error)
+
+class WindowsAppIncludeInterface
+{
+    SLOT(bool isAvailable());
+    SLOT(WindowsAppIncludeStart startAwg(const QStringList &applications, const QJsonObject &configuration));
+    SLOT(WindowsAppIncludeStart prepareXray(const QStringList &applications, quint16 port, const QString &username,
+                                          const QString &password));
+    SLOT(bool attachXray(quint64 generation, qint64 ownerToken, quint16 port, const QString &username, const QString &password,
+                         const QHostAddress &serverAddress));
+    SLOT(bool stop(quint64 generation));
+    SLOT(int status(quint64 generation));
+    SIGNAL(stateChanged(quint64 generation, int state));
+};

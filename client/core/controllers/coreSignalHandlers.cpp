@@ -99,6 +99,17 @@ void CoreSignalHandlers::initErrorMessagesHandler()
 {
     connect(m_coreController->m_connectionUiController, &ConnectionUiController::connectionErrorOccurred, this, [this](ErrorCode errorCode) {
         emit m_coreController->m_pageController->showErrorMessage(errorCode);
+
+        if (errorCode == ErrorCode::AppSplitIncludeUnavailable || errorCode == ErrorCode::AppSplitIncludeEmpty) {
+            const auto state = m_coreController->m_connectionController->connectionState();
+            if (state == Vpn::ConnectionState::Connected || state == Vpn::ConnectionState::Connecting
+                || state == Vpn::ConnectionState::Reconnecting || state == Vpn::ConnectionState::Disconnecting) {
+                if (m_coreController->m_connectionUiController->getCurrentConnectionState() != state) {
+                    m_coreController->m_connectionController->setConnectionState(state);
+                }
+                return;
+            }
+        }
         m_coreController->m_connectionController->setConnectionState(Vpn::ConnectionState::Disconnected);
     });
 
@@ -556,10 +567,19 @@ void CoreSignalHandlers::initUpdateFoundHandler()
 
 void CoreSignalHandlers::initLocalProxyHandler()
 {
-    connect(m_coreController->m_connectionController, &ConnectionController::openConnectionRequested, m_coreController->m_localProxyController,
-            &LocalProxyController::onVpnConnectionRequested);
-    connect(m_coreController->m_localProxyController, &LocalProxyController::stoppedByVpn, m_coreController->m_pageController,
-            &PageController::showNotificationMessage);
+    connect(m_coreController->m_connectionController, &ConnectionController::openConnectionRequested,
+            m_coreController->m_localProxyController, [this] {
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+                const auto *settings = m_coreController->m_appSettingsRepository;
+                if (settings->isAppsSplitTunnelingEnabled()
+                    && settings->appsRouteMode() == AppsRouteMode::VpnOnlyForwardApps) {
+                    return;
+                }
+#endif
+                m_coreController->m_localProxyController->onVpnConnectionRequested();
+            });
+    connect(m_coreController->m_localProxyController, &LocalProxyController::stoppedByVpn,
+            m_coreController->m_pageController, &PageController::showNotificationMessage);
     connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, m_coreController->m_localProxyController,
             &LocalProxyController::disable);
 }

@@ -23,16 +23,73 @@
     #include <sys/socket.h>
 #endif
 #ifdef Q_OS_WIN
+    #include <QCryptographicHash>
+    #include <QJsonArray>
+    #include <QJsonDocument>
+    #include <QJsonObject>
+    #include <limits>
     #include <winsock2.h>
     #include <ws2tcpip.h>
 #endif
 #ifdef Q_OS_LINUX
-    #include <sys/socket.h>
     #include "xray_defs.h"
+    #include <sys/socket.h>
+#endif
+
+#ifdef Q_OS_WIN
+namespace
+{
+    QByteArray appIncludeCredentials(quint16 port, const QString &username, const QString &password)
+    {
+        const auto user = username.toUtf8();
+        const auto secret = password.toUtf8();
+        if (port == 0 || user.size() != 16 || secret.size() != 32) {
+            return {};
+        }
+        return QCryptographicHash::hash(QByteArray::number(port) + ':' + user + secret, QCryptographicHash::Sha256);
+    }
+
+    QByteArray appIncludeCredentials(const QString &configuration)
+    {
+        constexpr int maximumSize = 1024 * 1024 + 4096;
+        if (configuration.size() > maximumSize) {
+            return {};
+        }
+        const auto encoded = configuration.toUtf8();
+        if (encoded.size() > maximumSize) {
+            return {};
+        }
+        const auto inbounds = QJsonDocument::fromJson(encoded).object().value(QStringLiteral("inbounds")).toArray();
+        if (inbounds.size() != 1) {
+            return {};
+        }
+        const auto inbound = inbounds.first().toObject();
+        const auto settings = inbound.value(QStringLiteral("settings")).toObject();
+        const auto accounts = settings.value(QStringLiteral("accounts")).toArray();
+        const auto port = inbound.value(QStringLiteral("port")).toInt();
+        if (inbound.value(QStringLiteral("protocol")).toString() != QStringLiteral("socks")
+            || inbound.value(QStringLiteral("listen")).toString() != QStringLiteral("127.0.0.1")
+            || settings.value(QStringLiteral("auth")).toString() != QStringLiteral("password") || accounts.size() != 1
+            || port < 1 || port > (std::numeric_limits<quint16>::max)()) {
+            return {};
+        }
+        const auto account = accounts.first().toObject();
+        return appIncludeCredentials(static_cast<quint16>(port), account.value(QStringLiteral("user")).toString(),
+                                     account.value(QStringLiteral("pass")).toString());
+    }
+}
 #endif
 
 qint64 Xray::start(const QString &cfg)
 {
+#ifdef Q_OS_WIN
+    if (!m_appIncludeReservation.isEmpty()) {
+        if (m_appIncludeStartAttempted || appIncludeCredentials(cfg) != m_appIncludeReservation) {
+            return 0;
+        }
+        m_appIncludeStartAttempted = true;
+    }
+#endif
     if (m_currentToken != 0) {
         qDebug() << "Xray::start() engine is busy (token" << m_currentToken << "), stopping it for the new owner";
         stopXray();
@@ -59,12 +116,22 @@ bool Xray::stop(qint64 token)
         return true;
     }
 
+#ifdef Q_OS_WIN
+    if (!m_appIncludeReservation.isEmpty()) {
+        return false;
+    }
+#endif
     m_currentToken = 0;
     return stopXray();
 }
 
 bool Xray::stopAny()
 {
+#ifdef Q_OS_WIN
+    if (!m_appIncludeReservation.isEmpty()) {
+        return false;
+    }
+#endif
     if (m_currentToken == 0) {
         return true;
     }
@@ -77,6 +144,34 @@ qint64 Xray::currentToken() const
 {
     return m_currentToken;
 }
+
+#ifdef Q_OS_WIN
+bool Xray::reserveForAppInclude(quint16 port, const QString &username, const QString &password)
+{
+    if (m_currentToken != 0 || !m_appIncludeReservation.isEmpty()) {
+        return false;
+    }
+    m_appIncludeReservation = appIncludeCredentials(port, username, password);
+    return !m_appIncludeReservation.isEmpty();
+}
+
+bool Xray::ownsAppInclude(qint64 token, quint16 port, const QString &username, const QString &password) const
+{
+    return token != 0 && token == m_currentToken && !m_appIncludeReservation.isEmpty()
+            && appIncludeCredentials(port, username, password) == m_appIncludeReservation;
+}
+
+bool Xray::releaseAppInclude()
+{
+    if (m_appIncludeReservation.isEmpty() || (m_appIncludeStartAttempted && !stopXray())) {
+        return false;
+    }
+    m_currentToken = 0;
+    m_appIncludeReservation.clear();
+    m_appIncludeStartAttempted = false;
+    return true;
+}
+#endif
 
 bool Xray::startXray(const QString &cfg)
 {

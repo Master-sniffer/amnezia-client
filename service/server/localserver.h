@@ -7,6 +7,7 @@
 #include <QSharedPointer>
 #include <QStringList>
 #include <QVector>
+#include <memory>
 
 #include "ipcserver.h"
 
@@ -28,6 +29,9 @@
 class QLocalServer;
 class QLocalSocket;
 class QProcess;
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+class WindowsAppIncludeServer;
+#endif
 
 class LocalServer : public QObject
 {
@@ -53,6 +57,14 @@ public:
 #ifdef Q_OS_MAC
     DaemonLocalServer server{qApp};
     MacOSDaemon daemon;
+#endif
+
+private:
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+    std::unique_ptr<WindowsAppIncludeServer> m_windowsAppInclude;
+#endif
+#ifdef Q_OS_WIN
+    bool m_windowsDaemonReady = false;
 #endif
 };
 

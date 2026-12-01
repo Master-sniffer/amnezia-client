@@ -1,0 +1,18 @@
+sources:
+  "5.1.10":
+    tag: "v5.1.10"
+    commit: "52b9967ae9b196117adce7a52774dc148672b72c"
+    source_url: "https://github.com/ProtonVPN/win-app/tree/52b9967ae9b196117adce7a52774dc148672b72c"
+    raw_url: "https://raw.githubusercontent.com/ProtonVPN/win-app/52b9967ae9b196117adce7a52774dc148672b72c"
+    driver_path: "Setup/Native/x64"
+    files:
+      ProtonVPN.CalloutDriver.sys:
+        sha256: "ba788ffdc1bd95dd4aa0eccb1b43a5e512eae09fb2d8d623e7266bde65d79e00"
+      ProtonVPN.CalloutDriver.inf:
+        sha256: "96d0c5ac0114bb2efa31ec435f1eaa62438b45e9b0ccc9e39f3426daf30066d5"
+        windows_sha256: "9dd563293c24df9d52cd29ef87f59498e507828b0c425bdb3674f8d5bb47afe9"
+      protonvpn.calloutdriver.cat:
+        sha256: "d241ccf64212232d9fad0b775b63f93298b3621aba097a0551945c73782eb9e8"
+    notices:
+      LICENSE: "8b1ba204bb69a0ade2bfcf65ef294a920f6bb361b317dba43c7ef29d96332b9b"
+      .gitattributes: "45a7cbb7d9942ba7ffce0b20bc8dbe2d1196533bc6e4bd245871d77fb1eedfdc"

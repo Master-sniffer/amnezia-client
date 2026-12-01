@@ -1,0 +1,84 @@
+#ifndef WINDOWSAPPINCLUDE_H
+#define WINDOWSAPPINCLUDE_H
+
+#include <QHostAddress>
+#include <QJsonObject>
+#include <QObject>
+#include <QProcess>
+#include <QStringList>
+#include <QTimer>
+#include <memory>
+
+class WindowsAppIncludeFilters;
+
+class WindowsAppInclude final : public QObject
+{
+    Q_OBJECT
+
+public:
+    enum class State {
+        Idle,
+        Guarded,
+        Starting,
+        Active,
+        Recovering
+    };
+    Q_ENUM(State)
+
+    struct XrayProxy
+    {
+        qint64 ownerToken;
+        quint16 port;
+        QString username;
+        QString password;
+        QHostAddress serverAddress;
+    };
+
+    explicit WindowsAppInclude(QObject *parent = nullptr);
+    ~WindowsAppInclude() override;
+
+    static bool isAvailable();
+    quint64 begin(const QStringList &absoluteExePaths);
+    quint64 prepareXray(const QStringList &absoluteExePaths, quint16 port, const QString &username,
+                        const QString &password);
+    bool startAwg(quint64 generation, QJsonObject endpoint, const QHostAddress &serverAddress, bool tunnelIpv6);
+    bool startXray(quint64 generation, const XrayProxy &proxy);
+    bool stop(quint64 generation);
+    State state(quint64 generation) const;
+
+signals:
+    void stateChanged(quint64 generation, WindowsAppInclude::State state);
+
+private:
+    struct NetworkState;
+
+    bool startBox(quint64 generation, QJsonObject configuration, const QHostAddress &serverAddress,
+                  const QString &uplink, bool tunnelIpv6);
+    void launchBox();
+    void startBoxInput();
+    void checkStartup();
+    void enterRecovery();
+    void retryBox();
+    bool clearBox();
+    bool clearDataplane();
+    void setState(State state);
+
+    quint64 m_generation = 0;
+    qint64 m_xrayOwnerToken = 0;
+    State m_state = State::Idle;
+    QProcess m_box;
+    QJsonObject m_boxConfiguration;
+    QHostAddress m_serverAddress;
+    QString m_uplink;
+    QByteArray m_boxInput;
+    QByteArray m_boxNotice;
+    QTimer m_startupTimer;
+    QTimer m_recoveryTimer;
+    int m_startupChecks = 0;
+    bool m_tunnelIpv6 = false;
+    bool m_xrayReserved = false;
+    std::unique_ptr<WindowsAppIncludeFilters> m_filters;
+    std::unique_ptr<NetworkState> m_network;
+};
+
+#endif

@@ -39,10 +39,9 @@ class WindowsSplitTunnel final {
    * Prefer using create() to get to this state.
    */
   WindowsSplitTunnel(HANDLE driverIO);
-  /**
-   * @brief Destroy the Windows Split Tunnel object and uninstalls the Driver.
-   */
   ~WindowsSplitTunnel();
+
+  static bool uninstallDriver();
 
   // void excludeApps(const QStringList& paths);
   // Excludes an Application from the VPN
@@ -72,7 +71,6 @@ class WindowsSplitTunnel final {
  private:
   // Installes the Kernel Driver as Driver Service
   static SC_HANDLE installDriver();
-  static bool uninstallDriver();
   static bool isInstalled();
   static bool initDriver(HANDLE driverIO);
   static DRIVER_STATE getState(HANDLE driverIO);

@@ -1,13 +1,14 @@
 #include <QCoreApplication>
 #include <QDebug>
 #include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcessEnvironment>
 #include <QSignalSpy>
 #include <QTemporaryDir>
-#include <QUuid>
 #include <QTest>
+#include <QUuid>
 
 #include "utils/testCoreController.h"
 #include "core/models/serverDescription.h"
@@ -93,6 +94,94 @@ private slots:
         m_coreController->m_appSplitTunnelingUiController->updateModel();
         QVERIFY2(finishedSpy.count() == 2, "finished signal should be emitted");
         QVERIFY2(m_coreController->m_appSplitTunnelingModel->rowCount() == 0, "AppSplitTunnelingModel should have 0 rows");
+    }
+
+    void testWindowsRestoreKeepsIncludedApps_data()
+    {
+        QTest::addColumn<QString>("backupPlatform");
+        QTest::newRow("same-platform") << QStringLiteral("Windows");
+        QTest::newRow("other-platform") << QStringLiteral("Android");
+    }
+
+    void testWindowsRestoreKeepsIncludedApps()
+    {
+#ifndef Q_OS_WINDOWS
+        QSKIP("Windows app routing settings");
+#endif
+        QFETCH(QString, backupPlatform);
+        const QString includedPath = QCoreApplication::applicationFilePath();
+        const QString excludedPath = includedPath + QStringLiteral(".excluded.exe");
+        const QJsonObject backup {
+            { "AppPlatform", backupPlatform },
+            { "Conf/appsRouteMode", AppsRouteMode::VpnOnlyForwardApps },
+            { "Conf/appsSplitTunnelingEnabled", true },
+            { "Conf/ForwardApps", QJsonArray { QJsonObject { { "appPath", includedPath } } } },
+            { "Conf/ExceptApps", QJsonArray { QJsonObject { { "appPath", excludedPath } } } },
+        };
+
+        QCOMPARE(m_coreController->m_settingsController->restoreAppConfigFromData(QJsonDocument(backup).toJson()),
+                 ErrorCode::NoError);
+
+        const QJsonObject partialBackup { { "AppPlatform", backupPlatform } };
+        QCOMPARE(m_coreController->m_settingsController->restoreAppConfigFromData(QJsonDocument(partialBackup).toJson()),
+                 ErrorCode::NoError);
+
+        const auto *settings = m_coreController->m_appSettingsRepository;
+        QVERIFY(settings->isAppsSplitTunnelingEnabled());
+        QCOMPARE(settings->appsRouteMode(), AppsRouteMode::VpnOnlyForwardApps);
+        QCOMPARE(m_coreController->m_appSplitTunnelingController->getRouteMode(), AppsRouteMode::VpnOnlyForwardApps);
+
+        const auto included = settings->vpnApps(AppsRouteMode::VpnOnlyForwardApps);
+        const auto excluded = settings->vpnApps(AppsRouteMode::VpnAllExceptApps);
+        QCOMPARE(included.size(), 1);
+        QCOMPARE(excluded.size(), 1);
+        QCOMPARE(included.first().appPath, includedPath);
+        QCOMPARE(excluded.first().appPath, excludedPath);
+    }
+
+    void testWindowsRejectsIncludeBeforeStarting_data()
+    {
+        QTest::addColumn<bool>("appsSelected");
+        QTest::addColumn<ErrorCode>("expectedError");
+        QTest::newRow("empty-selection") << false << ErrorCode::AppSplitIncludeEmpty;
+        QTest::newRow("backend-unavailable") << true << ErrorCode::AppSplitIncludeUnavailable;
+    }
+
+    void testWindowsRejectsIncludeBeforeStarting()
+    {
+#ifndef Q_OS_WINDOWS
+        QSKIP("Windows app routing capability");
+#endif
+        QFETCH(bool, appsSelected);
+        QFETCH(ErrorCode, expectedError);
+
+        auto *settings = m_coreController->m_appSettingsRepository;
+        settings->setAppsSplitTunnelingEnabled(true);
+        settings->setAppsRouteMode(AppsRouteMode::VpnOnlyForwardApps);
+        if (appsSelected) {
+            settings->setVpnApps(AppsRouteMode::VpnOnlyForwardApps,
+                                 { { QStringLiteral("Probe"), {}, QCoreApplication::applicationFilePath() } });
+        }
+
+        VpnConnection vpnConnection(m_coreController->m_serversRepository, settings);
+        ConnectionController connectionController(m_coreController->m_serversRepository, settings, &vpnConnection);
+        QSignalSpy openRequests(&connectionController, &ConnectionController::openConnectionRequested);
+        QSignalSpy rejections(&vpnConnection, &VpnConnection::connectionRejected);
+        QSignalSpy stateChanges(&vpnConnection, &VpnConnection::connectionStateChanged);
+        QCOMPARE(connectionController.openConnection(QStringLiteral("test-profile")), expectedError);
+        QVERIFY(openRequests.isEmpty());
+
+        vpnConnection.connectToVpn(QStringLiteral("test-profile"), DockerContainer::None, {});
+        QCOMPARE(rejections.size(), 1);
+        QCOMPARE(rejections.first().first().value<ErrorCode>(), expectedError);
+        QVERIFY(stateChanges.isEmpty());
+        QVERIFY(vpnConnection.vpnProtocol().isNull());
+
+        settings->setAppsSplitTunnelingEnabled(false);
+        QCOMPARE(vpnConnection.appSplitTunnelingError(), ErrorCode::NoError);
+        settings->setAppsSplitTunnelingEnabled(true);
+        settings->setAppsRouteMode(AppsRouteMode::VpnAllExceptApps);
+        QCOMPARE(vpnConnection.appSplitTunnelingError(), ErrorCode::NoError);
     }
 };
 

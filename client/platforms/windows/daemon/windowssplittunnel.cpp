@@ -21,6 +21,8 @@
 #include <psapi.h>
 
 #include <QCoreApplication>
+#include <QDeadlineTimer>
+#include <QDir>
 #include <QFileInfo>
 #include <QNetworkInterface>
 #include <QScopeGuard>
@@ -238,8 +240,9 @@ std::unique_ptr<WindowsSplitTunnel> WindowsSplitTunnel::create(
     }
   }
   if (!initDriver(driverFile)) {
-    logger.error() << "Failed to init driver";
-    return nullptr;
+      CloseHandle(driverFile);
+      logger.error() << "Failed to init driver";
+      return nullptr;
   }
   // We're ready to talk to the driver, it's alive and setup.
   return std::make_unique<WindowsSplitTunnel>(driverFile);
@@ -285,9 +288,10 @@ WindowsSplitTunnel::WindowsSplitTunnel(HANDLE driverIO) : m_driver(driverIO) {
   Q_ASSERT(getState() == STATE_INITIALIZED);
 }
 
-WindowsSplitTunnel::~WindowsSplitTunnel() {
-  CloseHandle(m_driver);
-  uninstallDriver();
+WindowsSplitTunnel::~WindowsSplitTunnel()
+{
+    resetDriver(m_driver);
+    CloseHandle(m_driver);
 }
 
 bool WindowsSplitTunnel::excludeApps(const QStringList& appPaths) {
@@ -639,19 +643,80 @@ SC_HANDLE WindowsSplitTunnel::installDriver() {
   return service;
 }
 // static
-bool WindowsSplitTunnel::uninstallDriver() {
-  auto scm_rights = SC_MANAGER_ALL_ACCESS;
-  auto serviceManager = OpenSCManager(NULL,  // local computer
-                                      NULL,  // servicesActive database
-                                      scm_rights);
+bool WindowsSplitTunnel::uninstallDriver()
+{
+    const SC_HANDLE manager = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
+    if (!manager) {
+        logger.error() << "Opening SCM for split tunnel driver removal failed" << GetLastError();
+        return false;
+    }
+    const auto closeManager = qScopeGuard([manager] { CloseServiceHandle(manager); });
+    const SC_HANDLE service = OpenServiceW(manager, DRIVER_SERVICE_NAME,
+                                           SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS | SERVICE_STOP | DELETE);
+    if (!service) {
+        const DWORD error = GetLastError();
+        if (error == ERROR_SERVICE_DOES_NOT_EXIST) {
+            return true;
+        }
+        logger.error() << "Opening split tunnel driver for removal failed" << error;
+        return false;
+    }
+    const auto closeService = qScopeGuard([service] { CloseServiceHandle(service); });
 
-  auto servicehandle =
-      OpenService(serviceManager, DRIVER_SERVICE_NAME, GENERIC_READ);
-  auto result = DeleteService(servicehandle);
-  if (result) {
-    logger.debug() << "Split Tunnel Driver Removed";
-  }
-  return result;
+    alignas(QUERY_SERVICE_CONFIGW) BYTE configBuffer[8192];
+    auto *config = reinterpret_cast<QUERY_SERVICE_CONFIGW *>(configBuffer);
+    DWORD required = 0;
+    if (!QueryServiceConfigW(service, config, sizeof(configBuffer), &required)) {
+        logger.error() << "Reading split tunnel driver configuration failed" << GetLastError();
+        return false;
+    }
+    QString registeredPath = QString::fromWCharArray(config->lpBinaryPathName);
+    if (registeredPath.size() > 1 && registeredPath.front() == u'"' && registeredPath.back() == u'"') {
+        registeredPath = registeredPath.mid(1, registeredPath.size() - 2);
+    }
+    if (registeredPath.startsWith(QStringLiteral("\\??\\"))) {
+        registeredPath.remove(0, 4);
+    }
+    const QString packagedPath =
+            QDir(QCoreApplication::applicationDirPath()).filePath(QString::fromLatin1(DRIVER_FILENAME));
+    if (config->dwServiceType != SERVICE_KERNEL_DRIVER
+        || QDir::fromNativeSeparators(registeredPath).compare(QDir::fromNativeSeparators(packagedPath), Qt::CaseInsensitive)
+                != 0) {
+        logger.debug() << "Leaving split tunnel driver registered to another installation";
+        return true;
+    }
+
+    SERVICE_STATUS status {};
+    if (!QueryServiceStatus(service, &status)) {
+        logger.error() << "Reading split tunnel driver status failed" << GetLastError();
+        return false;
+    }
+    if (status.dwCurrentState != SERVICE_STOPPED && status.dwCurrentState != SERVICE_STOP_PENDING
+        && !ControlService(service, SERVICE_CONTROL_STOP, &status)) {
+        const DWORD error = GetLastError();
+        if (error != ERROR_SERVICE_NOT_ACTIVE) {
+            logger.error() << "Stopping split tunnel driver failed" << error;
+            return false;
+        }
+    }
+    const QDeadlineTimer stopDeadline(10000);
+    while (status.dwCurrentState != SERVICE_STOPPED) {
+        if (stopDeadline.hasExpired()) {
+            logger.error() << "Timed out waiting for the split tunnel driver to stop";
+            return false;
+        }
+        Sleep(100);
+        if (!QueryServiceStatus(service, &status)) {
+            logger.error() << "Reading split tunnel driver status failed" << GetLastError();
+            return false;
+        }
+    }
+    if (!DeleteService(service)) {
+        logger.error() << "Deleting split tunnel driver failed" << GetLastError();
+        return false;
+    }
+    logger.debug() << "Split tunnel driver marked for deletion";
+    return true;
 }
 // static
 bool WindowsSplitTunnel::isInstalled() {

@@ -8,6 +8,19 @@
                 Description="Closing AmneziaVPN client"
                 TerminateProcess="1"
                 RebootPrompt="no" />
+        <CustomAction
+                Id="RemoveAmneziaSplitTunnelDriver"
+                FileRef="CM_FP_AmneziaVPN.AmneziaVPN_service.exe"
+                ExeCommand="--remove-owned-split-tunnel-driver"
+                Execute="deferred"
+                Impersonate="no"
+                Return="check" />
+        <InstallExecuteSequence>
+            <Custom
+                    Action="RemoveAmneziaSplitTunnelDriver"
+                    After="StopServices"
+                    Condition="?CM_CP_AmneziaVPN.AmneziaVPN_service.exe = 3 AND $CM_CP_AmneziaVPN.AmneziaVPN_service.exe = 2" />
+        </InstallExecuteSequence>
     </CPackWiXFragment>
 </CPackWiXPatch>
 

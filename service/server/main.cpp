@@ -6,8 +6,13 @@
 #include "systemservice.h"
 #include "core/utils/utilities.h"
 
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+    #include "windowsappincludefilters.h"
+#endif
+
 #ifdef Q_OS_WIN
 #include "platforms/windows/daemon/windowsdaemontunnel.h"
+    #include "platforms/windows/daemon/windowssplittunnel.h"
 
 namespace {
 int s_argc = 0;
@@ -41,9 +46,19 @@ int runApplication(int argc, char** argv)
 
 }
 
-
 int main(int argc, char **argv)
 {
+#ifdef Q_OS_WIN
+    if (argc == 2 && QString::fromLatin1(argv[1]) == QStringLiteral("--remove-owned-split-tunnel-driver")) {
+        QCoreApplication app(argc, argv);
+    #ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+        if (!WindowsAppIncludeFilters::removeOwnedCatalog()) {
+            return 1;
+        }
+    #endif
+        return WindowsSplitTunnel::uninstallDriver() ? 0 : 1;
+    }
+#endif
     Utils::initializePath(Logger::systemLogDir());
 
     if (argc >= 2) {

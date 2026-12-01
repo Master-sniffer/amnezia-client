@@ -328,6 +328,37 @@ endif()
 qt_add_repc_sources(${PROJECT} ${CMAKE_CURRENT_LIST_DIR}/../../ipc/ipc_interface.rep)
 qt_add_repc_sources(${PROJECT} ${CMAKE_CURRENT_LIST_DIR}/../../ipc/ipc_process_interface.rep)
 
+if(AMNEZIA_WINDOWS_APP_INCLUDE)
+    find_package(amnezia-box REQUIRED)
+    find_package(proton-wfp-callout REQUIRED)
+    file(SHA256 "${AMNEZIA_BOX_BIN}" amnezia_include_box_sha256)
+    target_compile_definitions(${PROJECT} PRIVATE
+        AMNEZIA_WINDOWS_APP_INCLUDE
+        AMNEZIA_INCLUDE_BOX_SHA256="${amnezia_include_box_sha256}"
+    )
+    target_sources(${PROJECT} PRIVATE
+        windowsappinclude.cpp windowsappinclude.h
+        windowsappincludefilters.cpp windowsappincludefilters.h
+        windowsappincludeprofile.cpp windowsappincludeprofile.h
+        windowsappincludeserver.cpp windowsappincludeserver.h
+    )
+    target_link_libraries(${PROJECT} PRIVATE fwpuclnt Rpcrt4)
+    qt_add_repc_sources(${PROJECT} ${CMAKE_CURRENT_LIST_DIR}/../../ipc/windows_app_include_interface.rep)
+    install(DIRECTORY "${PROTON_WFP_CALLOUT_BIN}/"
+        DESTINATION "${CMAKE_INSTALL_BINDIR}/proton-wfp-callout"
+        COMPONENT AmneziaVPN
+    )
+    install(DIRECTORY "${AMNEZIA_BOX_LICENSES}/"
+        DESTINATION "${CMAKE_INSTALL_BINDIR}/licenses/amnezia-box"
+        COMPONENT AmneziaVPN
+    )
+    install(DIRECTORY "${PROTON_WFP_CALLOUT_LICENSES}/"
+        DESTINATION "${CMAKE_INSTALL_BINDIR}/licenses/proton-wfp-callout"
+        COMPONENT AmneziaVPN
+    )
+    list(APPEND CONAN_EXECS "$<TARGET_FILE:amnezia::box>")
+endif()
+
 if(APPLE)
     install(DIRECTORY ${CMAKE_SOURCE_DIR}/deploy/data/macos/pf
         DESTINATION ${CMAKE_INSTALL_BINDIR}

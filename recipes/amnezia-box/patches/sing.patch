@@ -1,0 +1,261 @@
+diff --git a/common/control/bind_windows.go b/common/control/bind_windows.go
+index cf833868bcf6fe000a90792af39e07ed74963654..b9fd08399d689d6fe490d57e8eea45262474c7e1 100644
+--- a/common/control/bind_windows.go
++++ b/common/control/bind_windows.go
+@@ -5,8 +5,6 @@ import (
+ 	"os"
+ 	"syscall"
+ 	"unsafe"
+-
+-	M "github.com/sagernet/sing/common/metadata"
+ )
+ 
+ func bindToInterface(conn syscall.RawConn, network string, address string, finder InterfaceFinder, interfaceName string, interfaceIndex int, preferInterfaceName bool) error {
+@@ -22,20 +20,13 @@ func bindToInterface(conn syscall.RawConn, network string, address string, finde
+ 			interfaceIndex = iif.Index
+ 		}
+ 		handle := syscall.Handle(fd)
+-		if M.ParseSocksaddr(address).AddrString() == "" {
+-			err := bind4(handle, interfaceIndex)
+-			if err != nil {
+-				return err
+-			}
+-			// try bind ipv6, if failed, ignore. it's a workaround for windows disable interface ipv6
+-			bind6(handle, interfaceIndex)
+-			return nil
+-		}
+ 		switch network {
+ 		case "tcp4", "udp4", "ip4":
+ 			return bind4(handle, interfaceIndex)
+-		default:
++		case "tcp6", "udp6", "ip6":
+ 			return bind6(handle, interfaceIndex)
++		default:
++			return syscall.EAFNOSUPPORT
+ 		}
+ 	})
+ }
+diff --git a/common/udpnat2/conn.go b/common/udpnat2/conn.go
+index 3c0cda388afb68d814fb219afa3875fb94fc2c28..66e75c44964e83225e440f2e9d003de9053f2ac9 100644
+--- a/common/udpnat2/conn.go
++++ b/common/udpnat2/conn.go
+@@ -3,7 +3,6 @@ package udpnat
+ import (
+ 	"io"
+ 	"net"
+-	"net/netip"
+ 	"os"
+ 	"sync"
+ 	"time"
+@@ -26,7 +25,8 @@ type Conn interface {
+ var _ Conn = (*natConn)(nil)
+ 
+ type natConn struct {
+-	cache           freelru.Cache[netip.AddrPort, *natConn]
++	cache           freelru.Cache[flowKey, *natConn]
++	key             flowKey
+ 	writer          N.PacketWriter
+ 	localAddr       M.Socksaddr
+ 	handlerAccess   sync.RWMutex
+@@ -97,7 +97,7 @@ fetch:
+ }
+ 
+ func (c *natConn) Timeout() time.Duration {
+-	rawConn, lifetime, loaded := c.cache.PeekWithLifetime(c.localAddr.AddrPort())
++	rawConn, lifetime, loaded := c.cache.PeekWithLifetime(c.key)
+ 	if !loaded || rawConn != c {
+ 		return 0
+ 	}
+@@ -105,7 +105,7 @@ func (c *natConn) Timeout() time.Duration {
+ }
+ 
+ func (c *natConn) SetTimeout(timeout time.Duration) bool {
+-	return c.cache.UpdateLifetime(c.localAddr.AddrPort(), c, timeout)
++	return c.cache.UpdateLifetime(c.key, c, timeout)
+ }
+ 
+ func (c *natConn) Close() error {
+diff --git a/common/udpnat2/service.go b/common/udpnat2/service.go
+index 3e3ce7d1f5c9f80d55f3ad3f3d02710f4e8c98a4..5d4147941607739f04ce97e52154b3c6abc46381 100644
+--- a/common/udpnat2/service.go
++++ b/common/udpnat2/service.go
+@@ -14,25 +14,39 @@ import (
+ )
+ 
+ type Service struct {
+-	cache   freelru.Cache[netip.AddrPort, *natConn]
+-	handler N.UDPConnectionHandlerEx
+-	prepare PrepareFunc
++	cache             freelru.Cache[flowKey, *natConn]
++	handler           N.UDPConnectionHandlerEx
++	prepare           PrepareFunc
++	endpointDependent bool
++}
++
++type flowKey struct {
++	source      netip.AddrPort
++	destination M.Socksaddr
+ }
+ 
+ type PrepareFunc func(source M.Socksaddr, destination M.Socksaddr, userData any) (bool, context.Context, N.PacketWriter, N.CloseHandlerFunc)
+ 
+ func New(handler N.UDPConnectionHandlerEx, prepare PrepareFunc, timeout time.Duration, shared bool) *Service {
++	return newService(handler, prepare, timeout, shared, false)
++}
++
++func NewEndpointDependent(handler N.UDPConnectionHandlerEx, prepare PrepareFunc, timeout time.Duration, shared bool) *Service {
++	return newService(handler, prepare, timeout, shared, true)
++}
++
++func newService(handler N.UDPConnectionHandlerEx, prepare PrepareFunc, timeout time.Duration, shared, endpointDependent bool) *Service {
+ 	if timeout == 0 {
+ 		panic("invalid timeout")
+ 	}
+-	var cache freelru.Cache[netip.AddrPort, *natConn]
++	var cache freelru.Cache[flowKey, *natConn]
+ 	if !shared {
+-		cache = common.Must1(freelru.NewSynced[netip.AddrPort, *natConn](1024, maphash.NewHasher[netip.AddrPort]().Hash32))
++		cache = common.Must1(freelru.NewSynced[flowKey, *natConn](1024, maphash.NewHasher[flowKey]().Hash32))
+ 	} else {
+-		cache = common.Must1(freelru.NewSharded[netip.AddrPort, *natConn](1024, maphash.NewHasher[netip.AddrPort]().Hash32))
++		cache = common.Must1(freelru.NewSharded[flowKey, *natConn](1024, maphash.NewHasher[flowKey]().Hash32))
+ 	}
+ 	cache.SetLifetime(timeout)
+-	cache.SetHealthCheck(func(port netip.AddrPort, conn *natConn) bool {
++	cache.SetHealthCheck(func(_ flowKey, conn *natConn) bool {
+ 		select {
+ 		case <-conn.doneChan:
+ 			return false
+@@ -40,24 +54,30 @@ func New(handler N.UDPConnectionHandlerEx, prepare PrepareFunc, timeout time.Dur
+ 			return true
+ 		}
+ 	})
+-	cache.SetOnEvict(func(_ netip.AddrPort, conn *natConn) {
++	cache.SetOnEvict(func(_ flowKey, conn *natConn) {
+ 		conn.Close()
+ 	})
+ 	return &Service{
+-		cache:   cache,
+-		handler: handler,
+-		prepare: prepare,
++		cache:             cache,
++		handler:           handler,
++		prepare:           prepare,
++		endpointDependent: endpointDependent,
+ 	}
+ }
+ 
+ func (s *Service) NewPacket(bufferSlices [][]byte, source M.Socksaddr, destination M.Socksaddr, userData any) {
+-	conn, _, ok := s.cache.GetAndRefreshOrAdd(source.AddrPort(), func() (*natConn, bool) {
++	key := flowKey{source: source.AddrPort()}
++	if s.endpointDependent {
++		key.destination = destination
++	}
++	conn, _, ok := s.cache.GetAndRefreshOrAdd(key, func() (*natConn, bool) {
+ 		ok, ctx, writer, onClose := s.prepare(source, destination, userData)
+ 		if !ok {
+ 			return nil, false
+ 		}
+ 		newConn := &natConn{
+ 			cache:        s.cache,
++			key:          key,
+ 			writer:       writer,
+ 			localAddr:    source,
+ 			packetChan:   make(chan *N.PacketBuffer, 64),
+diff --git a/common/udpnat2/service_test.go b/common/udpnat2/service_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..21e049cd57c628ae824231830e85f827409590e9
+--- /dev/null
++++ b/common/udpnat2/service_test.go
+@@ -0,0 +1,34 @@
++package udpnat
++
++import (
++	"context"
++	"net/netip"
++	"testing"
++	"time"
++
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++)
++
++type drainHandler struct{}
++
++func (drainHandler) NewPacketConnectionEx(_ context.Context, c N.PacketConn, _, _ M.Socksaddr, _ N.CloseHandlerFunc) {
++}
++
++func TestEndpointDependentUDPRechecksDestination(t *testing.T) {
++	source := M.SocksaddrFromNetIP(netip.MustParseAddrPort("192.0.2.1:1234"))
++	first := M.SocksaddrFromNetIP(netip.MustParseAddrPort("198.51.100.1:4321"))
++	second := M.SocksaddrFromNetIP(netip.MustParseAddrPort("198.51.100.2:4321"))
++	calls := map[M.Socksaddr]int{}
++	service := NewEndpointDependent(drainHandler{}, func(local, remote M.Socksaddr, _ any) (bool, context.Context, N.PacketWriter, N.CloseHandlerFunc) {
++		calls[remote]++
++		return remote == first, context.Background(), nil, nil
++	}, time.Second, true)
++	defer service.Purge()
++	service.NewPacket([][]byte{{1}}, source, first, nil)
++	service.NewPacket([][]byte{{2}}, source, second, nil)
++	service.NewPacket([][]byte{{3}}, source, first, nil)
++	if calls[first] != 1 || calls[second] != 1 {
++		t.Fatalf("expected approval only once for the first destination and a new decision for the second: %v", calls)
++	}
++}
+diff --git a/protocol/socks/handshake.go b/protocol/socks/handshake.go
+index cffcb912d5f2403cc7d8206c29ef45e928e86109..cf6e572936c1a08f44e3acfcad15a5d0bc805960 100644
+--- a/protocol/socks/handshake.go
++++ b/protocol/socks/handshake.go
+@@ -66,7 +66,10 @@ func ClientHandshake5(conn io.ReadWriter, command byte, destination M.Socksaddr,
+ 	if err != nil {
+ 		return socks5.Response{}, err
+ 	}
+-	if authResponse.Method == socks5.AuthTypeUsernamePassword {
++	if authResponse.Method != method {
++		return socks5.Response{}, E.New("socks5: server did not select the offered auth method")
++	}
++	if method == socks5.AuthTypeUsernamePassword {
+ 		err = socks5.WriteUsernamePasswordAuthRequest(conn, socks5.UsernamePasswordAuthRequest{
+ 			Username: username,
+ 			Password: password,
+@@ -81,8 +84,6 @@ func ClientHandshake5(conn io.ReadWriter, command byte, destination M.Socksaddr,
+ 		if usernamePasswordResponse.Status != socks5.UsernamePasswordStatusSuccess {
+ 			return socks5.Response{}, E.New("socks5: incorrect user name or password")
+ 		}
+-	} else if authResponse.Method != socks5.AuthTypeNotRequired {
+-		return socks5.Response{}, E.New("socks5: unsupported auth method: ", authResponse.Method)
+ 	}
+ 
+ 	if command == socks5.CommandUDPAssociate {
+diff --git a/protocol/socks/handshake_auth_test.go b/protocol/socks/handshake_auth_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..81bc26fdb617ce0e0211fccf27f7e660389bef30
+--- /dev/null
++++ b/protocol/socks/handshake_auth_test.go
+@@ -0,0 +1,26 @@
++package socks
++
++import (
++	"bytes"
++	"io"
++	"net/netip"
++	"testing"
++
++	M "github.com/sagernet/sing/common/metadata"
++	"github.com/sagernet/sing/protocol/socks/socks5"
++)
++
++func TestClientRejectsUnsolicitedNoAuth(t *testing.T) {
++	for _, command := range []byte{socks5.CommandConnect, socks5.CommandUDPAssociate} {
++		var sent bytes.Buffer
++		connection := struct {
++			io.Reader
++			io.Writer
++		}{Reader: bytes.NewReader([]byte{socks5.Version, socks5.AuthTypeNotRequired}), Writer: &sent}
++		destination := M.SocksaddrFromNetIP(netip.MustParseAddrPort("203.0.113.2:443"))
++		_, err := ClientHandshake5(connection, command, destination, "fixture", "example")
++		if err == nil || !bytes.Equal(sent.Bytes(), []byte{socks5.Version, 1, socks5.AuthTypeUsernamePassword}) {
++			t.Fatal("SOCKS sent a request after the listener refused to authenticate")
++		}
++	}
++}

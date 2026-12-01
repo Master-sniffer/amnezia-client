@@ -2,6 +2,9 @@
 #define XRAY_H
 
 #include <QString>
+#ifdef Q_OS_WIN
+    #include <QByteArray>
+#endif
 
 class Xray
 {
@@ -20,12 +23,22 @@ public:
     bool stopAny();
     qint64 currentToken() const;
 
+#ifdef Q_OS_WIN
+    bool reserveForAppInclude(quint16 port, const QString &username, const QString &password);
+    bool ownsAppInclude(qint64 token, quint16 port, const QString &username, const QString &password) const;
+    bool releaseAppInclude();
+#endif
+
 private:
-    bool startXray(const QString& cfg);
+    bool startXray(const QString &cfg);
     bool stopXray();
 
     qint64 m_currentToken = 0;
     qint64 m_lastToken = 0;
+#ifdef Q_OS_WIN
+    QByteArray m_appIncludeReservation;
+    bool m_appIncludeStartAttempted = false;
+#endif
 
     static void ctxSockCallback(uintptr_t fd, void* ctx) {
         reinterpret_cast<Xray*>(ctx)->sockCallback(fd);

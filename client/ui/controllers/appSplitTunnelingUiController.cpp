@@ -5,6 +5,9 @@
 #include "core/utils/errorCodes.h"
 #include "core/utils/routeModes.h"
 #include "core/utils/commonStructs.h"
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+#include "core/protocols/windowsAppIncludeProtocol.h"
+#endif
 
 AppSplitTunnelingUiController::AppSplitTunnelingUiController(AppSplitTunnelingController* appSplitTunnelingController,
                                                               AppSplitTunnelingModel* appSplitTunnelingModel,
@@ -70,6 +73,15 @@ int AppSplitTunnelingUiController::getRouteMode() const
 bool AppSplitTunnelingUiController::isSplitTunnelingEnabled() const
 {
     return m_appSplitTunnelingController->isSplitTunnelingEnabled();
+}
+
+bool AppSplitTunnelingUiController::includeAvailable() const
+{
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+    return WindowsAppIncludeProtocol::isAvailable();
+#else
+    return false;
+#endif
 }
 
 void AppSplitTunnelingUiController::updateModel()

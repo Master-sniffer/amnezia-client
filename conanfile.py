@@ -25,6 +25,9 @@ class AmneziaVPN(ConanFile):
                 self.requires("tap-windows6/9.27.0")
                 self.requires("win-split-tunnel/1.2.5.0")
                 self.requires("wintun/0.14.1")
+                if self.settings.arch == "x86_64":
+                    self.requires("amnezia-box/1.260910.0")
+                    self.requires("proton-wfp-callout/5.1.10")
             else:
                 self.requires("awg-go/3.1.20260814")
 

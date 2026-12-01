@@ -37,6 +37,7 @@ PageType {
     ]
 
     readonly property int routeModeIndex: AppSplitTunnelingController.routeMode === 2 ? 1 : 0
+    readonly property bool windowsIncludeAvailable: Qt.platform.os === "windows" && AppSplitTunnelingController.includeAvailable()
 
     ListViewType {
         id: listView
@@ -113,7 +114,8 @@ PageType {
                 Layout.leftMargin: 16
                 Layout.rightMargin: 16
 
-                enabled: (Qt.platform.os === "android") && root.pageEnabled
+                enabled: root.pageEnabled && (Qt.platform.os === "android" || root.windowsIncludeAvailable
+                          || (Qt.platform.os === "windows" && root.routeModeIndex === 0))
 
                 model: root.routeModes.map(function(mode) { return mode.segmentName })
                 currentIndex: root.routeModeIndex
@@ -150,9 +152,12 @@ PageType {
                 Layout.rightMargin: 16
                 Layout.bottomMargin: 24
 
-                text: qsTr("Only \"Apps from the list should not have access via VPN\" mode is available on Windows")
+                text: root.windowsIncludeAvailable
+                      ? qsTr("The Windows DNS Client uses the system DNS settings")
+                      : qsTr("Only \"Apps from the list should not have access via VPN\" mode is available on Windows")
 
                 visible: (Qt.platform.os === "windows") && root.pageEnabled
+                         && (!root.windowsIncludeAvailable || root.routeModeIndex === 0)
             }
         }
 

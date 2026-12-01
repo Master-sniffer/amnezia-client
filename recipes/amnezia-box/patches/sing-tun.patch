@@ -1,0 +1,302 @@
+diff --git a/internal/wintun/dll_windows.go b/internal/wintun/dll_windows.go
+index 42285ba694b34f5c7f8c268eab63d2d482448ca1..b0ad218df9be5cc203452957c6d722e70796d5cb 100644
+--- a/internal/wintun/dll_windows.go
++++ b/internal/wintun/dll_windows.go
+@@ -7,12 +7,12 @@ package wintun
+ 
+ import (
+ 	"fmt"
++	"os"
++	"path/filepath"
+ 	"sync"
+ 	"sync/atomic"
+ 	"unsafe"
+ 
+-	"github.com/sagernet/sing-tun/internal/wintun/memmod"
+-
+ 	"golang.org/x/sys/windows"
+ )
+ 
+@@ -63,10 +63,9 @@ func (p *lazyProc) Load() error {
+ }
+ 
+ type lazyDLL struct {
+-	Name   string
+-	Base   windows.Handle
+-	mu     sync.Mutex
+-	module *memmod.Module
++	Name string
++	mu   sync.Mutex
++	base atomic.Uintptr
+ }
+ 
+ func newLazyDLL(name string) *lazyDLL {
+@@ -74,25 +73,28 @@ func newLazyDLL(name string) *lazyDLL {
+ }
+ 
+ func (d *lazyDLL) Load() error {
+-	if atomic.LoadPointer((*unsafe.Pointer)(unsafe.Pointer(&d.module))) != nil {
++	if d.base.Load() != 0 {
+ 		return nil
+ 	}
+ 	d.mu.Lock()
+ 	defer d.mu.Unlock()
+-	if d.module != nil {
++	if d.base.Load() != 0 {
+ 		return nil
+ 	}
+ 
+-	module, err := memmod.LoadLibrary(dllContent)
++	program, err := os.Executable()
+ 	if err != nil {
+-		return fmt.Errorf("unable to load library: %w", err)
++		return err
+ 	}
+-	d.Base = windows.Handle(module.BaseAddr())
+-
+-	atomic.StorePointer((*unsafe.Pointer)(unsafe.Pointer(&d.module)), unsafe.Pointer(module))
++	path := filepath.Join(filepath.Dir(program), d.Name)
++	handle, err := windows.LoadLibraryEx(path, 0, windows.LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|windows.LOAD_LIBRARY_SEARCH_SYSTEM32)
++	if err != nil {
++		return err
++	}
++	d.base.Store(uintptr(handle))
+ 	return nil
+ }
+ 
+ func (p *lazyProc) nameToAddr() (uintptr, error) {
+-	return p.dll.module.ProcAddressByName(p.Name)
++	return windows.GetProcAddress(windows.Handle(p.dll.base.Load()), p.Name)
+ }
+diff --git a/internal/wintun/dll_windows_386.go b/internal/wintun/dll_windows_386.go
+deleted file mode 100644
+index 5085e90299bdf1338a0cff61c1347c90c689263e..0000000000000000000000000000000000000000
+--- a/internal/wintun/dll_windows_386.go
++++ /dev/null
+@@ -1,13 +0,0 @@
+-/* SPDX-License-Identifier: MIT
+- *
+- * Copyright (C) 2017-2021 WireGuard LLC. All Rights Reserved.
+- */
+-
+-package wintun
+-
+-import (
+-	_ "embed"
+-)
+-
+-//go:embed x86/wintun.dll
+-var dllContent []byte
+diff --git a/internal/wintun/dll_windows_amd64.go b/internal/wintun/dll_windows_amd64.go
+deleted file mode 100644
+index a5fc1c13c474e4fdab7ea0aec4a272448cedc6dc..0000000000000000000000000000000000000000
+--- a/internal/wintun/dll_windows_amd64.go
++++ /dev/null
+@@ -1,13 +0,0 @@
+-/* SPDX-License-Identifier: MIT
+- *
+- * Copyright (C) 2017-2021 WireGuard LLC. All Rights Reserved.
+- */
+-
+-package wintun
+-
+-import (
+-	_ "embed"
+-)
+-
+-//go:embed amd64/wintun.dll
+-var dllContent []byte
+diff --git a/internal/wintun/dll_windows_arm.go b/internal/wintun/dll_windows_arm.go
+deleted file mode 100644
+index 95ee623b9056dbaca8c2b2da74c9dfc08669407a..0000000000000000000000000000000000000000
+--- a/internal/wintun/dll_windows_arm.go
++++ /dev/null
+@@ -1,13 +0,0 @@
+-/* SPDX-License-Identifier: MIT
+- *
+- * Copyright (C) 2017-2021 WireGuard LLC. All Rights Reserved.
+- */
+-
+-package wintun
+-
+-import (
+-	_ "embed"
+-)
+-
+-//go:embed arm/wintun.dll
+-var dllContent []byte
+diff --git a/internal/wintun/dll_windows_arm64.go b/internal/wintun/dll_windows_arm64.go
+deleted file mode 100644
+index e89de0b5371ab73932ed418c5d155800549b3f86..0000000000000000000000000000000000000000
+--- a/internal/wintun/dll_windows_arm64.go
++++ /dev/null
+@@ -1,13 +0,0 @@
+-/* SPDX-License-Identifier: MIT
+- *
+- * Copyright (C) 2017-2021 WireGuard LLC. All Rights Reserved.
+- */
+-
+-package wintun
+-
+-import (
+-	_ "embed"
+-)
+-
+-//go:embed arm64/wintun.dll
+-var dllContent []byte
+diff --git a/internal/wintun/wintun_windows.go b/internal/wintun/wintun_windows.go
+index 288d364b67e6b5b32a08ddb7385e95981a3865ed..55c8f81da7c479aa901f9ae666480ccd9dfeeca0 100644
+--- a/internal/wintun/wintun_windows.go
++++ b/internal/wintun/wintun_windows.go
+@@ -30,7 +30,7 @@ var (
+ )
+ 
+ func closeAdapter(wintun *Adapter) {
+-	syscall.SyscallN(procWintunCloseAdapter.Addr(), 1, wintun.handle, 0, 0)
++	syscall.SyscallN(procWintunCloseAdapter.Addr(), wintun.handle)
+ }
+ 
+ // CreateAdapter creates a Wintun adapter. name is the cosmetic name of the adapter.
+@@ -83,11 +83,8 @@ func OpenAdapter(name string) (wintun *Adapter, err error) {
+ // Close closes a Wintun adapter.
+ func (wintun *Adapter) Close() (err error) {
+ 	runtime.SetFinalizer(wintun, nil)
+-	r1, _, e1 := syscall.Syscall(procWintunCloseAdapter.Addr(), 1, wintun.handle, 0, 0)
+-	if r1 == 0 {
+-		err = e1
+-	}
+-	return
++	closeAdapter(wintun)
++	return nil
+ }
+ 
+ // Uninstall removes the driver from the system if no drivers are currently in use.
+diff --git a/stack_gvisor.go b/stack_gvisor.go
+index 0dc995b48d28036b9e95dc0ce255e1f0a8cb4386..f1c9e146e31ac37069c0c86cf4fc37e33080bce9 100644
+--- a/stack_gvisor.go
++++ b/stack_gvisor.go
+@@ -31,6 +31,7 @@ type GVisor struct {
+ 	inet4LoopbackAddress []netip.Addr
+ 	inet6LoopbackAddress []netip.Addr
+ 	udpTimeout           time.Duration
++	endpointDependentUDP bool
+ 	broadcastAddr        netip.Addr
+ 	handler              Handler
+ 	logger               logger.Logger
+@@ -58,6 +59,7 @@ func NewGVisor(
+ 		inet4LoopbackAddress: options.TunOptions.Inet4LoopbackAddress,
+ 		inet6LoopbackAddress: options.TunOptions.Inet6LoopbackAddress,
+ 		udpTimeout:           options.UDPTimeout,
++		endpointDependentUDP: options.TunOptions.EndpointDependentUDP,
+ 		broadcastAddr:        BroadcastAddr(options.TunOptions.Inet4Address),
+ 		handler:              options.Handler,
+ 		logger:               options.Logger,
+@@ -76,7 +78,7 @@ func (t *GVisor) Start() error {
+ 		return err
+ 	}
+ 	ipStack.SetTransportProtocolHandler(tcp.ProtocolNumber, NewTCPForwarderWithLoopback(t.ctx, ipStack, t.handler, t.inet4LoopbackAddress, t.inet6LoopbackAddress, t.tun).HandlePacket)
+-	ipStack.SetTransportProtocolHandler(udp.ProtocolNumber, NewUDPForwarder(t.ctx, ipStack, t.handler, t.udpTimeout).HandlePacket)
++	ipStack.SetTransportProtocolHandler(udp.ProtocolNumber, NewUDPForwarder(t.ctx, ipStack, t.handler, t.udpTimeout, t.endpointDependentUDP).HandlePacket)
+ 	t.stack = ipStack
+ 	t.endpoint = linkEndpoint
+ 	return nil
+diff --git a/stack_gvisor_udp.go b/stack_gvisor_udp.go
+index 473eec46e48f8afcf04af090d822afbd368e656a..980565e38219040a348dc312792ee6614d814b87 100644
+--- a/stack_gvisor_udp.go
++++ b/stack_gvisor_udp.go
+@@ -32,13 +32,17 @@ type UDPForwarder struct {
+ 	udpNat  *udpnat.Service
+ }
+ 
+-func NewUDPForwarder(ctx context.Context, stack *stack.Stack, handler Handler, timeout time.Duration) *UDPForwarder {
++func NewUDPForwarder(ctx context.Context, stack *stack.Stack, handler Handler, timeout time.Duration, endpointDependent bool) *UDPForwarder {
+ 	forwarder := &UDPForwarder{
+ 		ctx:     ctx,
+ 		stack:   stack,
+ 		handler: handler,
+ 	}
+-	forwarder.udpNat = udpnat.New(handler, forwarder.PreparePacketConnection, timeout, true)
++	if endpointDependent {
++		forwarder.udpNat = udpnat.NewEndpointDependent(handler, forwarder.PreparePacketConnection, timeout, true)
++	} else {
++		forwarder.udpNat = udpnat.New(handler, forwarder.PreparePacketConnection, timeout, true)
++	}
+ 	return forwarder
+ }
+ 
+diff --git a/stack_mixed.go b/stack_mixed.go
+index a48639d489c139b809058f88f4466dd76c333712..0e300243b03c9d53831ad5bef381de9a282a16e2 100644
+--- a/stack_mixed.go
++++ b/stack_mixed.go
+@@ -44,7 +44,7 @@ func (m *Mixed) Start() error {
+ 	if err != nil {
+ 		return err
+ 	}
+-	ipStack.SetTransportProtocolHandler(udp.ProtocolNumber, NewUDPForwarder(m.ctx, ipStack, m.handler, m.udpTimeout).HandlePacket)
++	ipStack.SetTransportProtocolHandler(udp.ProtocolNumber, NewUDPForwarder(m.ctx, ipStack, m.handler, m.udpTimeout, false).HandlePacket)
+ 	m.stack = ipStack
+ 	m.endpoint = endpoint
+ 	go m.tunLoop()
+diff --git a/tun.go b/tun.go
+index 92eab64a53cf010e08389bb14d6e5daf779f1bac..61a15150df58953901d87e8beea0e636edc0c5d0 100644
+--- a/tun.go
++++ b/tun.go
+@@ -96,6 +96,7 @@ type Options struct {
+ 
+ 	// For library usages.
+ 	EXP_DisableDNSHijack bool
++	EndpointDependentUDP bool
+ 
+ 	// For gvisor stack, it should be enabled when MTU is less than 32768; otherwise it should be less than or equal to 8192.
+ 	// The above condition is just an estimate and not exact, calculated on M4 pro.
+diff --git a/tun_windows.go b/tun_windows.go
+index e62789ca8db550968bf004d87598ba7294a74707..38bbbeeda1b4d35a31b83bd1c08838bf8ccb15b7 100644
+--- a/tun_windows.go
++++ b/tun_windows.go
+@@ -51,6 +51,7 @@ func New(options Options) (WinTun, error) {
+ 	}
+ 	session, err := adapter.StartSession(0x800000)
+ 	if err != nil {
++		adapter.Close()
+ 		return nil, err
+ 	}
+ 	nativeTun.session = session
+@@ -176,9 +177,11 @@ func (t *NativeTun) Start() error {
+ 	if err != nil {
+ 		return err
+ 	}
+-	err = windnsapi.FlushResolverCache()
+-	if err != nil {
+-		return err
++	if !t.options.EXP_DisableDNSHijack {
++		err = windnsapi.FlushResolverCache()
++		if err != nil {
++			return err
++		}
+ 	}
+ 	if t.options.StrictRoute {
+ 		var engine uintptr
+@@ -527,7 +530,7 @@ func (t *NativeTun) Close() error {
+ 		if t.fwpmSession != 0 {
+ 			winsys.FwpmEngineClose0(t.fwpmSession)
+ 		}
+-		if t.options.AutoRoute {
++		if t.options.AutoRoute && !t.options.EXP_DisableDNSHijack {
+ 			windnsapi.FlushResolverCache()
+ 		}
+ 	})
+@@ -553,9 +556,11 @@ func (t *NativeTun) UpdateRouteOptions(tunOptions Options) error {
+ 	if err != nil {
+ 		return err
+ 	}
+-	err = windnsapi.FlushResolverCache()
+-	if err != nil {
+-		return err
++	if !t.options.EXP_DisableDNSHijack {
++		err = windnsapi.FlushResolverCache()
++		if err != nil {
++			return err
++		}
+ 	}
+ 	return nil
+ }

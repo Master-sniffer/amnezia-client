@@ -22,6 +22,18 @@ project(${PROJECT} VERSION ${AMNEZIAVPN_VERSION}
 
 option(AMNEZIA_BUILD_TESTS "Build test executables" OFF)
 
+if(WIN32)
+    if(MSVC)
+        set(amnezia_windows_architecture "${CMAKE_CXX_COMPILER_ARCHITECTURE_ID}")
+    else()
+        set(amnezia_windows_architecture "${CMAKE_SYSTEM_PROCESSOR}")
+    endif()
+    string(TOLOWER "${amnezia_windows_architecture}" amnezia_windows_architecture)
+    if(amnezia_windows_architecture MATCHES "^(amd64|x86_64|x64)$")
+        set(AMNEZIA_WINDOWS_APP_INCLUDE ON)
+    endif()
+endif()
+
 # trigger conan to kick off `conan install` globally
 find_package(OpenSSL REQUIRED)
 if (PREBUILTS_ONLY)

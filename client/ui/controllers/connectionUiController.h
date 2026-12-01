@@ -27,6 +27,7 @@ public:
 
     bool isConnected() const;
     bool isConnectionInProgress() const;
+    Vpn::ConnectionState getCurrentConnectionState() const;
     QString connectionStateText() const;
 
 public slots:
@@ -54,7 +55,6 @@ signals:
     void noInstalledContainers();
 
 private:
-    Vpn::ConnectionState getCurrentConnectionState();
     void notifyConnectionBlocked(ErrorCode errorCode);
 
     ConnectionController* m_connectionController;

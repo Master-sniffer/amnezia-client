@@ -12,6 +12,9 @@
 #include "ipc.h"
 #include "killswitch.h"
 #include "logger.h"
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+#include "windowsappincludeserver.h"
+#endif
 
 #ifdef Q_OS_WIN
     #include "tapcontroller_win.h"
@@ -67,14 +70,23 @@ LocalServer::LocalServer(QObject *parent) : QObject(parent),
 #endif
 
 #ifdef Q_OS_WIN
-    // Signal handling for a proper shutdown.
-    QObject::connect(qApp, &QCoreApplication::aboutToQuit,
-                     []() { WindowsDaemon::instance()->deactivate(); });
+    m_windowsDaemonReady = true;
+#endif
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+    m_windowsAppInclude = std::make_unique<WindowsAppIncludeServer>(this);
 #endif
 }
 
 LocalServer::~LocalServer()
 {
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+    m_windowsAppInclude.reset();
+#endif
+#ifdef Q_OS_WIN
+    if (m_windowsDaemonReady) {
+        daemon.deactivate();
+    }
+#endif
     qDebug() << "Local server stopped";
 }
 

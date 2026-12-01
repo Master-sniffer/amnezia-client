@@ -1,0 +1,44 @@
+sources:
+  "1.260910.0":
+    box:
+      tag: "v1.260910.0"
+      commit: "16724484cfa00d9b2c14d8280dc055564e2e12ba"
+      url: "https://codeload.github.com/amnezia-vpn/amnezia-box/tar.gz/16724484cfa00d9b2c14d8280dc055564e2e12ba"
+      sha256: "c60f2d95ce84711c542db8c6921f24216d712e226916e24e8ce557464c6b3d27"
+    sing:
+      tag: "v0.7.13"
+      commit: "745da203b0ece46ea23712b12bc37cf88fcf0bc2"
+      url: "https://codeload.github.com/SagerNet/sing/tar.gz/745da203b0ece46ea23712b12bc37cf88fcf0bc2"
+      sha256: "a88b963ce1f2a6584c993118d719184489103540e06a610b11001258a36567e7"
+    sing-tun:
+      tag: "v0.7.3"
+      commit: "ddc824fb9c6a832a2a7a535a3c89d5c57074423a"
+      url: "https://codeload.github.com/SagerNet/sing-tun/tar.gz/ddc824fb9c6a832a2a7a535a3c89d5c57074423a"
+      sha256: "40ca80966547784e141a2877b30f3dd52fef922fb0e3471779e6c743d54cbab2"
+    amneziawg-go:
+      tag: "v3.1.20260828"
+      commit: "b5928efb6ca19f0153958460c3d141f04abc5c2e"
+      url: "https://codeload.github.com/amnezia-vpn/amneziawg-go/tar.gz/b5928efb6ca19f0153958460c3d141f04abc5c2e"
+      sha256: "10bf7458e090bf52f87df27adcd3904a60e4d17fab844d9415e46379147f1ab4"
+
+toolchain:
+  version: "1.25.5"
+  Linux:
+    url: "https://go.dev/dl/go1.25.5.linux-amd64.tar.gz"
+    sha256: "9e9b755d63b36acf30c12a9a3fc379243714c1c6d3dd72861da637f336ebb35b"
+  Windows:
+    url: "https://go.dev/dl/go1.25.5.windows-amd64.zip"
+    sha256: "ae756cce1cb80c819b4fe01b0353807178f532211b47f72d7fa77949de054ebb"
+
+patches:
+  "1.260910.0":
+    - patch_file: "patches/box.patch"
+      base_path: "box"
+    - patch_file: "patches/module-replacements.patch"
+      base_path: "box"
+    - patch_file: "patches/sing.patch"
+      base_path: "sing"
+    - patch_file: "patches/sing-tun.patch"
+      base_path: "sing-tun"
+    - patch_file: "patches/amneziawg-go.patch"
+      base_path: "amneziawg-go"

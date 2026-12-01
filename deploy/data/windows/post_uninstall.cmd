@@ -10,7 +10,23 @@ set "SYS_LOG_DIR=%SYS_APP_DIR%\log"
 set "SYS_LOG_FILE=%SYS_LOG_DIR%\AmneziaVPN-service.log"
 
 timeout /t 1
-sc stop AmneziaVPN-service
+"%SystemRoot%\System32\sc.exe" query AmneziaVPN-service
+if "%ERRORLEVEL%"=="1060" goto remove_split_tunnel_driver
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
+
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -Command ^
+    "$ErrorActionPreference = 'Stop';" ^
+    "$service = Get-Service -Name 'AmneziaVPN-service';" ^
+    "if ($service.Status -notin 'Stopped', 'StopPending') {" ^
+    "    & (Join-Path $env:SystemRoot 'System32\sc.exe') stop $service.ServiceName;" ^
+    "    if ($LASTEXITCODE -notin 0, 1062) { exit $LASTEXITCODE };" ^
+    "};" ^
+    "$service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30));"
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
+
+:remove_split_tunnel_driver
+"%~dp0AmneziaVPN-service.exe" --remove-owned-split-tunnel-driver
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 sc delete AmneziaVPN-service
 sc stop AmneziaWGTunnel$AmneziaVPN
 sc delete AmneziaWGTunnel$AmneziaVPN

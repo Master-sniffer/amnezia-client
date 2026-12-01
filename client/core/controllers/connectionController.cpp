@@ -29,6 +29,7 @@ ConnectionController::ConnectionController(SecureServersRepository* serversRepos
       m_vpnConnection(vpnConnection)
 {
     connect(m_vpnConnection, &VpnConnection::connectionStateChanged, this, &ConnectionController::connectionStateChanged);
+    connect(m_vpnConnection, &VpnConnection::connectionRejected, this, &ConnectionController::connectionRejected);
     connect(this, &ConnectionController::openConnectionRequested, m_vpnConnection, &VpnConnection::connectToVpn, Qt::QueuedConnection);
     connect(this, &ConnectionController::closeConnectionRequested, m_vpnConnection, &VpnConnection::disconnectFromVpn, Qt::QueuedConnection);
     connect(this, &ConnectionController::killSwitchModeChangedRequested, m_vpnConnection, &VpnConnection::onKillSwitchModeChanged, Qt::QueuedConnection);
@@ -39,7 +40,12 @@ ConnectionController::ConnectionController(SecureServersRepository* serversRepos
 
 bool ConnectionController::isConnected() const
 {
-    return m_vpnConnection && m_vpnConnection->connectionState() == Vpn::ConnectionState::Connected;
+    return connectionState() == Vpn::ConnectionState::Connected;
+}
+
+Vpn::ConnectionState ConnectionController::connectionState() const
+{
+    return m_vpnConnection ? m_vpnConnection->connectionState() : Vpn::ConnectionState::Disconnected;
 }
 
 void ConnectionController::setConnectionState(Vpn::ConnectionState state)
@@ -104,6 +110,12 @@ ErrorCode ConnectionController::isConnectionSupported(const QString &serverId) c
         return ErrorCode::AmneziaServiceNotRunning;
     }
 
+    if (m_vpnConnection) {
+        if (const auto error = m_vpnConnection->appSplitTunnelingError(); error != ErrorCode::NoError) {
+            return error;
+        }
+    }
+
     const serverConfigUtils::ConfigType kind = m_serversRepository->serverKind(serverId);
     if (serverConfigUtils::isLegacyApiSubscription(kind)) {
         return ErrorCode::LegacyApiV1NotSupportedError;
@@ -130,6 +142,9 @@ ErrorCode ConnectionController::isConnectionSupported(const QString &serverId) c
         return ErrorCode::NotSupportedOnThisPlatform;
     }
 
+    if (m_vpnConnection) {
+        return m_vpnConnection->appSplitTunnelingError(container);
+    }
     return ErrorCode::NoError;
 }
 
@@ -208,6 +223,12 @@ ErrorCode ConnectionController::prepareConnection(const QString &serverId,
 
 ErrorCode ConnectionController::openConnection(const QString &serverId)
 {
+    if (m_vpnConnection) {
+        if (const auto error = m_vpnConnection->appSplitTunnelingError(); error != ErrorCode::NoError) {
+            return error;
+        }
+    }
+
     QJsonObject vpnConfiguration;
     DockerContainer container;
 
@@ -216,6 +237,12 @@ ErrorCode ConnectionController::openConnection(const QString &serverId)
         return errorCode;
     }
 
+    if (m_vpnConnection) {
+        errorCode = m_vpnConnection->appSplitTunnelingError(container);
+        if (errorCode != ErrorCode::NoError) {
+            return errorCode;
+        }
+    }
     const auto apiV2 = m_serversRepository->apiV2Config(serverId);
     if (apiV2.has_value() && !apiV2->sendPayload.isEmpty()) {
         PayloadSender::sendAll(apiV2->sendPayload);

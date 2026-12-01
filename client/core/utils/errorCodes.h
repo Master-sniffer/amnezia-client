@@ -18,6 +18,11 @@ namespace amnezia
         NotImplementedError = 102,
         AmneziaServiceNotRunning = 103,
         NotSupportedOnThisPlatform = 104,
+        AppSplitIncludeUnavailable = 105,
+        AppSplitIncludeEmpty = 106,
+        AppSplitIncludeUnsupportedProfile = 107,
+        AppSplitIncludeConflictingSettings = 108,
+        AppSplitIncludeProxyInUse = 109,
 
         // Server errors
         ServerCheckFailed = 200,

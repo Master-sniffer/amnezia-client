@@ -34,6 +34,10 @@
 #include "core/utils/serverConfigUtils.h"
 #include "vpnConnection.h"
 
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+#include "core/protocols/windowsAppIncludeProtocol.h"
+#endif
+
 using namespace ProtocolUtils;
 
 VpnConnection::VpnConnection(SecureServersRepository* serversRepository, SecureAppSettingsRepository* appSettingsRepository, QObject *parent)
@@ -74,6 +78,11 @@ void VpnConnection::onKillSwitchModeChanged(bool enabled)
 
 void VpnConnection::onConnectionStateChanged(Vpn::ConnectionState state)
 {
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+    if (m_windowsAppInclude) {
+        return;
+    }
+#endif
 #ifdef AMNEZIA_DESKTOP
     if (!m_serversRepository || !m_appSettingsRepository) {
         qCritical() << "VpnConnection::onConnectionStateChanged: repositories not initialized";
@@ -318,7 +327,65 @@ ErrorCode VpnConnection::lastError() const
 
 Vpn::ConnectionState VpnConnection::connectionState() const
 {
-    return m_connectionState;
+    return m_connectionState.load();
+}
+
+ErrorCode VpnConnection::appRoutingError(const AppRoutingPolicy &policy, DockerContainer container) const
+{
+#ifdef Q_OS_WINDOWS
+    if (policy.mode == AppsRouteMode::VpnOnlyForwardApps) {
+        if (policy.apps.isEmpty()) {
+            return ErrorCode::AppSplitIncludeEmpty;
+        }
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+        if (!WindowsAppIncludeProtocol::isAvailable()) {
+            return ErrorCode::AppSplitIncludeUnavailable;
+        }
+        if (m_appSettingsRepository->isSitesSplitTunnelingEnabled() || m_appSettingsRepository->isStrictKillSwitchEnabled()) {
+            return ErrorCode::AppSplitIncludeConflictingSettings;
+        }
+        if (container != DockerContainer::None && !WindowsAppIncludeProtocol::supports(container)) {
+            return ErrorCode::AppSplitIncludeUnsupportedProfile;
+        }
+#else
+        return ErrorCode::AppSplitIncludeUnavailable;
+#endif
+    }
+#endif
+    Q_UNUSED(policy)
+    Q_UNUSED(container)
+    return ErrorCode::NoError;
+}
+
+VpnConnection::AppRoutingPolicy VpnConnection::appRoutingPolicy() const
+{
+    AppRoutingPolicy policy;
+    policy.enabled = m_appSettingsRepository->isAppsSplitTunnelingEnabled();
+    if (!policy.enabled) {
+        return policy;
+    }
+
+    policy.mode = m_appSettingsRepository->appsRouteMode();
+    policy.apps = m_appSettingsRepository->vpnApps(policy.mode);
+#ifdef Q_OS_WINDOWS
+    if (policy.mode == AppsRouteMode::VpnOnlyForwardApps) {
+        return policy;
+    }
+#endif
+    if (policy.apps.isEmpty()) {
+        policy.mode = AppsRouteMode::VpnAllApps;
+    }
+    return policy;
+}
+
+ErrorCode VpnConnection::appSplitTunnelingError(DockerContainer container) const
+{
+#ifdef Q_OS_WINDOWS
+    return m_appSettingsRepository ? appRoutingError(appRoutingPolicy(), container) : ErrorCode::InternalError;
+#else
+    Q_UNUSED(container)
+    return ErrorCode::NoError;
+#endif
 }
 
 void VpnConnection::connectToVpn(const QString &serverId, DockerContainer container, const QJsonObject &vpnConfiguration)
@@ -328,6 +395,48 @@ void VpnConnection::connectToVpn(const QString &serverId, DockerContainer contai
         setConnectionState(Vpn::ConnectionState::Error);
         return;
     }
+
+    const auto appPolicy = appRoutingPolicy();
+    if (const ErrorCode error = appRoutingError(appPolicy, container); error != ErrorCode::NoError) {
+        emit connectionRejected(error);
+        return;
+    }
+
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+    if (m_windowsAppInclude) {
+        if (m_vpnProtocol && !m_vpnProtocol->isDisconnected()) {
+            emit connectionRejected(ErrorCode::AppSplitIncludeUnavailable);
+            return;
+        }
+        m_vpnProtocol.reset();
+        m_windowsAppInclude = false;
+    }
+    if (appPolicy.mode == AppsRouteMode::VpnOnlyForwardApps) {
+        if (m_vpnProtocol && !m_vpnProtocol->isDisconnected()) {
+            emit connectionRejected(ErrorCode::AppSplitIncludeUnavailable);
+            return;
+        }
+        QStringList paths;
+        paths.reserve(appPolicy.apps.size());
+        for (const auto &application : appPolicy.apps) {
+            paths.append(application.appPath);
+        }
+        m_vpnConfiguration = vpnConfiguration;
+        m_windowsAppInclude = true;
+        m_vpnProtocol.reset(new WindowsAppIncludeProtocol(vpnConfiguration, container, paths));
+        createProtocolConnections();
+        connect(m_vpnProtocol.data(), &VpnProtocol::protocolError, this, &VpnConnection::connectionRejected);
+        setConnectionState(Vpn::ConnectionState::Connecting);
+        if (const auto error = m_vpnProtocol->start(); error != ErrorCode::NoError) {
+            setConnectionState(Vpn::ConnectionState::Error);
+            emit vpnProtocolError(error);
+            emit connectionRejected(error);
+            m_vpnProtocol.reset();
+            m_windowsAppInclude = false;
+        }
+        return;
+    }
+#endif
 
     qDebug() << QString("Trying to connect to VPN, server id is %1, container is %2, route mode is")
                         .arg(serverId)
@@ -348,7 +457,7 @@ void VpnConnection::connectToVpn(const QString &serverId, DockerContainer contai
     appendKillSwitchConfig();
 #endif
 
-    appendSplitTunnelingConfig();
+    appendSplitTunnelingConfig(appPolicy);
 
 #if !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS) && !defined(MACOS_NE)
     m_vpnProtocol.reset(VpnProtocol::factory(container, m_vpnConfiguration));
@@ -384,6 +493,11 @@ void VpnConnection::createProtocolConnections()
     connect(m_vpnProtocol.data(), SIGNAL(bytesChanged(quint64, quint64)), this, SLOT(onBytesChanged(quint64, quint64)));
 
 #ifdef AMNEZIA_DESKTOP
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+    if (m_windowsAppInclude) {
+        return;
+    }
+#endif
     IpcClient::withInterface([this](QSharedPointer<IpcInterfaceReplica> rep) {
         connect(rep.data(), &IpcInterfaceReplica::networkChanged, this, &VpnConnection::reconnectToVpn, Qt::QueuedConnection);
         connect(rep.data(), &IpcInterfaceReplica::wakeup, this, &VpnConnection::reconnectToVpn, Qt::QueuedConnection);
@@ -402,7 +516,7 @@ void VpnConnection::appendKillSwitchConfig()
     m_vpnConfiguration.insert(configKey::allowedDnsServers, QVariant(m_appSettingsRepository->getAllowedDnsServers()).toJsonValue());
 }
 
-void VpnConnection::appendSplitTunnelingConfig()
+void VpnConnection::appendSplitTunnelingConfig(const AppRoutingPolicy &appPolicy)
 {
     if (!m_appSettingsRepository) {
         qCritical() << "VpnConnection::appendSplitTunnelingConfig: repositories not initialized";
@@ -497,30 +611,20 @@ void VpnConnection::appendSplitTunnelingConfig()
     m_vpnConfiguration.insert(configKey::splitTunnelType, routeMode);
     m_vpnConfiguration.insert(configKey::splitTunnelSites, sitesJsonArray);
 
-    amnezia::AppsRouteMode appsRouteMode = amnezia::AppsRouteMode::VpnAllApps;
     QJsonArray appsJsonArray;
-    if (m_appSettingsRepository->isAppsSplitTunnelingEnabled()) {
-        appsRouteMode = m_appSettingsRepository->appsRouteMode();
-
-        auto apps = m_appSettingsRepository->vpnApps(appsRouteMode);
-        for (const auto &app : apps) {
-            appsJsonArray.append(app.appPath.isEmpty() ? app.packageName : app.appPath);
-        }
-
-        if (appsJsonArray.isEmpty()) {
-            appsRouteMode = amnezia::AppsRouteMode::VpnAllApps;
-        }
+    for (const auto &app : appPolicy.apps) {
+        appsJsonArray.append(app.appPath.isEmpty() ? app.packageName : app.appPath);
     }
 
-    m_vpnConfiguration.insert(configKey::appSplitTunnelType, appsRouteMode);
+    m_vpnConfiguration.insert(configKey::appSplitTunnelType, appPolicy.mode);
     m_vpnConfiguration.insert(configKey::splitTunnelApps, appsJsonArray);
 
     qDebug() << QString("Site split tunneling is %1, route mode is %2")
                         .arg(m_appSettingsRepository->isSitesSplitTunnelingEnabled() ? "enabled" : "disabled")
                         .arg(routeMode);
     qDebug() << QString("App split tunneling is %1, route mode is %2")
-                        .arg(m_appSettingsRepository->isAppsSplitTunnelingEnabled() ? "enabled" : "disabled")
-                        .arg(appsRouteMode);
+                        .arg(appPolicy.enabled ? "enabled" : "disabled")
+                        .arg(appPolicy.mode);
 }
 
 #ifdef Q_OS_ANDROID
@@ -555,12 +659,18 @@ QString VpnConnection::bytesPerSecToText(quint64 bytes)
 }
 
 void VpnConnection::reconnectToVpn() {
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+    if (m_windowsAppInclude) {
+        return;
+    }
+#endif
     if (m_vpnProtocol.isNull())
         return;
 
-    if (m_connectionState != Vpn::ConnectionState::Connected) {
+    const auto state = connectionState();
+    if (state != Vpn::ConnectionState::Connected) {
         qWarning() << QString("Reconnect triggered on %1 during inappropriate state: %2; ignoring slot")
-                              .arg(QMetaEnum::fromType<Vpn::ConnectionState>().valueToKey(m_connectionState));
+                              .arg(QMetaEnum::fromType<Vpn::ConnectionState>().valueToKey(state));
         return;
     }
 
@@ -590,6 +700,17 @@ void VpnConnection::disconnectFromVpn()
 
     setConnectionState(Vpn::ConnectionState::Disconnecting);
 
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+    if (m_windowsAppInclude) {
+        m_vpnProtocol->stop();
+        if (m_vpnProtocol->isDisconnected()) {
+            m_vpnProtocol.reset();
+            m_windowsAppInclude = false;
+        }
+        return;
+    }
+#endif
+
 #ifdef Q_OS_ANDROID
     auto *const connection = new QMetaObject::Connection;
     *connection = connect(AndroidController::instance(), &AndroidController::vpnStateChanged, this,
@@ -614,9 +735,21 @@ void VpnConnection::disconnectFromVpn()
 void VpnConnection::setConnectionState(Vpn::ConnectionState state) {
     onConnectionStateChanged(state);
 
-    if (state == Vpn::Disconnected && m_connectionState == Vpn::Reconnecting)
+    if (state == Vpn::Disconnected && connectionState() == Vpn::Reconnecting)
         return;
 
-    m_connectionState = state;
+    m_connectionState.store(state);
     emit connectionStateChanged(state);
+
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+    if (m_windowsAppInclude && state == Vpn::Disconnected) {
+        const auto expected = m_vpnProtocol.toWeakRef();
+        QTimer::singleShot(0, this, [this, expected] {
+            if (m_windowsAppInclude && m_vpnProtocol == expected.toStrongRef() && connectionState() == Vpn::Disconnected) {
+                m_vpnProtocol.reset();
+                m_windowsAppInclude = false;
+            }
+        });
+    }
+#endif
 }

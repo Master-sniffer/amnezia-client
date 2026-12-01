@@ -19,6 +19,8 @@ ConnectionUiController::ConnectionUiController(ConnectionController* connectionC
       m_serversController(serversController)
 {
     connect(m_connectionController, &ConnectionController::connectionStateChanged, this, &ConnectionUiController::onConnectionStateChanged);
+    connect(m_connectionController, &ConnectionController::connectionRejected, this,
+            &ConnectionUiController::notifyConnectionBlocked);
 
     connect(this, &ConnectionUiController::connectButtonClicked, this, &ConnectionUiController::toggleConnection, Qt::QueuedConnection);
 
@@ -111,7 +113,7 @@ void ConnectionUiController::onTranslationsUpdated()
     onConnectionStateChanged(getCurrentConnectionState());
 }
 
-Vpn::ConnectionState ConnectionUiController::getCurrentConnectionState()
+Vpn::ConnectionState ConnectionUiController::getCurrentConnectionState() const
 {
     return m_state;
 }

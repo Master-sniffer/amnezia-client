@@ -1,0 +1,98 @@
+diff --git a/device/device_test.go b/device/device_test.go
+index 1e13f9d..69448aa 100644
+--- a/device/device_test.go
++++ b/device/device_test.go
+@@ -19,6 +19,7 @@ import (
+ 	"runtime/pprof"
+ 	"sync"
+ 	"testing"
++	"testing/synctest"
+ 	"time"
+ 
+ 	"go.uber.org/atomic"
+@@ -224,6 +225,46 @@ func TestTwoDevicePing(t *testing.T) {
+ 	})
+ }
+ 
++func TestFirstPacketUsesConfiguredTransportPadding(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		configs, endpoints := genConfigs(t, "s4", "5")
++		binds := bindtest.NewChannelBinds()
++		tuns := [2]*tuntest.ChannelTUN{tuntest.NewChannelTUN(), tuntest.NewChannelTUN()}
++		var devices [2]*Device
++		for i := range devices {
++			devices[i] = NewDevice(tuns[i].TUN(), binds[i], NewLogger(LogLevelSilent, ""))
++			defer devices[i].Close()
++		}
++		synctest.Wait()
++
++		for i, dev := range devices {
++			if err := dev.IpcSet(configs[i]); err != nil {
++				t.Fatal(err)
++			}
++			if err := dev.Up(); err != nil {
++				t.Fatal(err)
++			}
++		}
++		for i, dev := range devices {
++			if err := dev.IpcSet(fmt.Sprintf(endpoints[i], devices[1-i].net.port)); err != nil {
++				t.Fatal(err)
++			}
++		}
++
++		packet := tuntest.Ping(netip.MustParseAddr("1.0.0.2"), netip.MustParseAddr("1.0.0.1"))
++		tuns[0].Outbound <- packet
++		synctest.Wait()
++		select {
++		case delivered := <-tuns[1].Inbound:
++			if !bytes.Equal(delivered, packet) {
++				t.Fatal("first packet changed in transit")
++			}
++		default:
++			t.Fatal("first packet did not reach the peer")
++		}
++	})
++}
++
+ // Run test with -race=false to avoid the race for setting the default msgTypes 2 times
+ func TestAWGDevicePing(t *testing.T) {
+ 	goroutineLeakCheck(t)
+diff --git a/device/send.go b/device/send.go
+index 2b0a475..d944015 100644
+--- a/device/send.go
++++ b/device/send.go
+@@ -328,18 +328,29 @@ func (device *Device) RoutineReadFromTUN() {
+ 	}()
+ 
+ 	for {
+-		padding := device.paddings.transport.Load()
+-		offset := MessageTransportHeaderSize + int(padding)
++		readOffset := MessageTransportHeaderSize + int(device.paddings.transport.Load())
+ 
+ 		// read packets
+-		count, readErr = device.tun.device.Read(bufs, sizes, offset)
++		count, readErr = device.tun.device.Read(bufs, sizes, readOffset)
++		padding := device.paddings.transport.Load()
++		offset := MessageTransportHeaderSize + int(padding)
+ 		for i := 0; i < count; i++ {
+-			if sizes[i] < 1 {
++			size := sizes[i]
++			if size < 1 {
+ 				continue
+ 			}
+ 
++			buffer := bufs[i]
++			if offset != readOffset {
++				if size > len(buffer)-readOffset || size > len(buffer)-offset-chacha20poly1305.Overhead {
++					device.log.Verbosef("Transport padding change leaves insufficient buffer space")
++					continue
++				}
++				copy(buffer[offset:offset+size], buffer[readOffset:readOffset+size])
++			}
++
+ 			elem := elems[i]
+-			elem.packet = bufs[i][offset : offset+sizes[i]]
++			elem.packet = buffer[offset : offset+size]
+ 			elem.padding = padding
+ 
+ 			// lookup peer

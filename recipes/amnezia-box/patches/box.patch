@@ -1,0 +1,445 @@
+diff --git a/cmd/sing-box/cmd_run.go b/cmd/sing-box/cmd_run.go
+--- a/cmd/sing-box/cmd_run.go
++++ b/cmd/sing-box/cmd_run.go
+@@ -23,6 +23,8 @@ import (
+ 	"github.com/spf13/cobra"
+ )
+ 
++var readyNotify bool
++
+ var commandRun = &cobra.Command{
+ 	Use:   "run",
+ 	Short: "Run service",
+@@ -35,6 +37,7 @@ var commandRun = &cobra.Command{
+ }
+ 
+ func init() {
++	commandRun.Flags().BoolVar(&readyNotify, "ready-notify", false, "Write readiness notification to stdout after startup")
+ 	mainCommand.AddCommand(commandRun)
+ }
+ 
+@@ -175,6 +178,13 @@ func run() error {
+ 		if err != nil {
+ 			return err
+ 		}
++		if readyNotify {
++			if _, err := io.WriteString(os.Stdout, "amnezia-include-ready-v1\n"); err != nil {
++				cancel()
++				instance.Close()
++				return E.Cause(err, "notify service ready")
++			}
++		}
+ 		runtimeDebug.FreeOSMemory()
+ 		for {
+ 			osSignal := <-osSignals
+diff --git a/common/dialer/default.go b/common/dialer/default.go
+index 081116259d9cc3fe06de6fc5739677e63b4c9505..cbb2f6338a5342b73f571ce9181d88ff3d8b98cd 100644
+--- a/common/dialer/default.go
++++ b/common/dialer/default.go
+@@ -35,6 +35,7 @@ type DefaultDialer struct {
+ 	udpListener            net.ListenConfig
+ 	udpAddr4               string
+ 	udpAddr6               string
++	windowsBoundSocket     bool
+ 	netns                  string
+ 	networkManager         adapter.NetworkManager
+ 	networkStrategy        *C.NetworkStrategy
+@@ -198,6 +199,7 @@ func NewDefault(ctx context.Context, options option.DialerOptions) (*DefaultDial
+ 		udpListener:            listener,
+ 		udpAddr4:               udpAddr4,
+ 		udpAddr6:               udpAddr6,
++		windowsBoundSocket:     C.IsWindows && options.BindInterface != "",
+ 		netns:                  options.NetNs,
+ 		networkManager:         networkManager,
+ 		networkStrategy:        networkStrategy,
+@@ -302,9 +304,12 @@ func (d *DefaultDialer) DialParallelInterface(ctx context.Context, network strin
+ func (d *DefaultDialer) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
+ 	if d.networkStrategy == nil {
+ 		return trackPacketConn(listener.ListenNetworkNamespace[net.PacketConn](d.netns, func() (net.PacketConn, error) {
++			if d.windowsBoundSocket && destination.IsIPv6() {
++				return d.udpListener.ListenPacket(ctx, N.NetworkUDP+"6", d.udpAddr6)
++			}
+ 			if destination.IsIPv6() {
+ 				return d.udpListener.ListenPacket(ctx, N.NetworkUDP, d.udpAddr6)
+-			} else if destination.IsIPv4() && !destination.Addr.IsUnspecified() {
++			} else if destination.IsIPv4() && (d.windowsBoundSocket || !destination.Addr.IsUnspecified()) {
+ 				return d.udpListener.ListenPacket(ctx, N.NetworkUDP+"4", d.udpAddr4)
+ 			} else {
+ 				return d.udpListener.ListenPacket(ctx, N.NetworkUDP, d.udpAddr4)
+@@ -359,7 +364,7 @@ func (d *DefaultDialer) ListenPacketCompat(network, address string) (net.PacketC
+ 		}
+ 		return nil
+ 	})
+-	return udpListener.ListenPacket(context.Background(), network, address)
++	return trackPacketConn(udpListener.ListenPacket(context.Background(), network, address))
+ }
+ 
+ func trackConn(conn net.Conn, err error) (net.Conn, error) {
+diff --git a/option/awg.go b/option/awg.go
+index 137beaba612922aa42be5956abb61e93af42e0e6..6b5ea9d8cd7ef30592521b31f4cb07a2394e10eb 100644
+--- a/option/awg.go
++++ b/option/awg.go
+@@ -1,43 +1,47 @@
+ package option
+ 
+ import (
++	"encoding/json"
++	"errors"
+ 	"net/netip"
++	"strconv"
++	"strings"
+ 
+ 	"github.com/sagernet/sing/common/json/badoption"
+ )
+ 
+ type AwgEndpointOptions struct {
+-	UseIntegratedTun bool                             `json:"useIntegratedTun"`
+-	PrivateKey       string                           `json:"private_key"`
+-	Address          badoption.Listable[netip.Prefix] `json:"address"`
+-	MTU              uint32                           `json:"mtu,omitempty"`
+-	ListenPort       uint16                           `json:"listen_port,omitempty"`
+-	Jc               int                              `json:"jc,omitempty"`
+-	Jmin             int                              `json:"jmin,omitempty"`
+-	Jmax             int                              `json:"jmax,omitempty"`
+-	S1               int                              `json:"s1,omitempty"`
+-	S2               int                              `json:"s2,omitempty"`
+-	S3               int                              `json:"s3,omitempty"`
+-	S4               int                              `json:"s4,omitempty"`
+-	H1               string                           `json:"h1,omitempty"`
+-	H2               string                           `json:"h2,omitempty"`
+-	H3               string                           `json:"h3,omitempty"`
+-	H4               string                           `json:"h4,omitempty"`
+-	I1               string                           `json:"i1,omitempty"`
+-	I2               string                           `json:"i2,omitempty"`
+-	I3               string                           `json:"i3,omitempty"`
+-	I4               string                           `json:"i4,omitempty"`
+-	I5               string                           `json:"i5,omitempty"`
+-	HeaderProtectionKey    string           `json:"header_protection_key,omitempty"`
+-	ContentPaddingAddition string           `json:"content_padding_addition,omitempty"`
+-	RekeyAfterTime         string           `json:"rekey_after_time,omitempty"`
+-	RekeyTimeout           string           `json:"rekey_timeout,omitempty"`
+-	RejectAfterTime        string           `json:"reject_after_time,omitempty"`
+-	KeepaliveTimeout       string           `json:"keepalive_timeout,omitempty"`
+-	MaxHandshakeAttempts   string           `json:"max_handshake_attempts,omitempty"`
+-	RandomTrailers         bool             `json:"random_trailers,omitempty"`
+-	DisableCookies         bool             `json:"disable_cookies,omitempty"`
+-	Peers                  []AwgPeerOptions `json:"peers,omitempty"`
++	UseIntegratedTun       bool                             `json:"useIntegratedTun"`
++	PrivateKey             string                           `json:"private_key"`
++	Address                badoption.Listable[netip.Prefix] `json:"address"`
++	MTU                    uint32                           `json:"mtu,omitempty"`
++	ListenPort             uint16                           `json:"listen_port,omitempty"`
++	Jc                     int                              `json:"jc,omitempty"`
++	Jmin                   int                              `json:"jmin,omitempty"`
++	Jmax                   int                              `json:"jmax,omitempty"`
++	S1                     int                              `json:"s1,omitempty"`
++	S2                     int                              `json:"s2,omitempty"`
++	S3                     int                              `json:"s3,omitempty"`
++	S4                     int                              `json:"s4,omitempty"`
++	H1                     string                           `json:"h1,omitempty"`
++	H2                     string                           `json:"h2,omitempty"`
++	H3                     string                           `json:"h3,omitempty"`
++	H4                     string                           `json:"h4,omitempty"`
++	I1                     string                           `json:"i1,omitempty"`
++	I2                     string                           `json:"i2,omitempty"`
++	I3                     string                           `json:"i3,omitempty"`
++	I4                     string                           `json:"i4,omitempty"`
++	I5                     string                           `json:"i5,omitempty"`
++	HeaderProtectionKey    string                           `json:"header_protection_key,omitempty"`
++	ContentPaddingAddition string                           `json:"content_padding_addition,omitempty"`
++	RekeyAfterTime         string                           `json:"rekey_after_time,omitempty"`
++	RekeyTimeout           string                           `json:"rekey_timeout,omitempty"`
++	RejectAfterTime        string                           `json:"reject_after_time,omitempty"`
++	KeepaliveTimeout       string                           `json:"keepalive_timeout,omitempty"`
++	MaxHandshakeAttempts   string                           `json:"max_handshake_attempts,omitempty"`
++	RandomTrailers         bool                             `json:"random_trailers,omitempty"`
++	DisableCookies         bool                             `json:"disable_cookies,omitempty"`
++	Peers                  []AwgPeerOptions                 `json:"peers,omitempty"`
+ 	DialerOptions
+ }
+ 
+@@ -47,5 +51,43 @@ type AwgPeerOptions struct {
+ 	PublicKey                   string                           `json:"public_key,omitempty"`
+ 	PresharedKey                string                           `json:"preshared_key,omitempty"`
+ 	AllowedIPs                  badoption.Listable[netip.Prefix] `json:"allowed_ips,omitempty"`
+-	PersistentKeepaliveInterval uint16                           `json:"persistent_keepalive_interval,omitempty"`
++	PersistentKeepaliveInterval AwgKeepaliveInterval             `json:"persistent_keepalive_interval,omitempty"`
++}
++
++type AwgKeepaliveInterval uint32
++
++func (i *AwgKeepaliveInterval) UnmarshalJSON(data []byte) error {
++	value := string(data)
++	if len(data) > 0 && data[0] == '"' {
++		if err := json.Unmarshal(data, &value); err != nil {
++			return err
++		}
++	}
++	first, last, isRange := strings.Cut(value, "-")
++	if !isRange {
++		last = first
++	}
++	start, startErr := strconv.ParseUint(first, 10, 16)
++	end, endErr := strconv.ParseUint(last, 10, 16)
++	if startErr != nil || endErr != nil || end < start {
++		return errors.New("invalid AWG persistent keepalive interval")
++	}
++	*i = AwgKeepaliveInterval(end<<16 | start)
++	return nil
++}
++
++func (i AwgKeepaliveInterval) MarshalJSON() ([]byte, error) {
++	value := i.String()
++	if strings.Contains(value, "-") {
++		return json.Marshal(value)
++	}
++	return []byte(value), nil
++}
++
++func (i AwgKeepaliveInterval) String() string {
++	start, end := uint16(i), uint16(i>>16)
++	if start == end {
++		return strconv.FormatUint(uint64(start), 10)
++	}
++	return strconv.FormatUint(uint64(start), 10) + "-" + strconv.FormatUint(uint64(end), 10)
+ }
+diff --git a/option/tun.go b/option/tun.go
+index 89affb23c26e2357c12b9300625292f6a0d1f03e..2eb2e7e45cb59697ea682b1d523292e1770cf632 100644
+--- a/option/tun.go
++++ b/option/tun.go
+@@ -15,6 +15,8 @@ type TunInboundOptions struct {
+ 	MTU                    uint32                           `json:"mtu,omitempty"`
+ 	Address                badoption.Listable[netip.Prefix] `json:"address,omitempty"`
+ 	AutoRoute              bool                             `json:"auto_route,omitempty"`
++	DisableDNSHijack       bool                             `json:"disable_dns_hijack,omitempty"`
++	EndpointDependentUDP   bool                             `json:"endpoint_dependent_udp,omitempty"`
+ 	IPRoute2TableIndex     int                              `json:"iproute2_table_index,omitempty"`
+ 	IPRoute2RuleIndex      int                              `json:"iproute2_rule_index,omitempty"`
+ 	AutoRedirect           bool                             `json:"auto_redirect,omitempty"`
+diff --git a/protocol/awg/endpoint.go b/protocol/awg/endpoint.go
+index fac45d29633dd25c2588d237540296350acde54d..bbe81481cb878ba04b5c6c39ba9e102956dcd9c4 100644
+--- a/protocol/awg/endpoint.go
++++ b/protocol/awg/endpoint.go
+@@ -7,6 +7,7 @@ import (
+ 	E "github.com/sagernet/sing/common/exceptions"
+ 	"net"
+ 	"net/netip"
++	"strings"
+ 
+ 	"github.com/sagernet/sing-box/adapter"
+ 	"github.com/sagernet/sing-box/adapter/endpoint"
+@@ -100,6 +101,15 @@ func NewEndpoint(ctx context.Context, router adapter.Router, logger log.ContextL
+ }
+ 
+ func genIpcConfig(opts option.AwgEndpointOptions) (string, error) {
++	for _, field := range []string{
++		opts.H1, opts.H2, opts.H3, opts.H4, opts.I1, opts.I2, opts.I3, opts.I4, opts.I5,
++		opts.ContentPaddingAddition, opts.RekeyAfterTime, opts.RekeyTimeout, opts.RejectAfterTime,
++		opts.KeepaliveTimeout, opts.MaxHandshakeAttempts,
++	} {
++		if strings.ContainsAny(field, "\r\n") {
++			return "", E.New("AWG parameter contains an invalid line break")
++		}
++	}
+ 	privateKeyBytes, err := base64.StdEncoding.DecodeString(opts.PrivateKey)
+ 	if err != nil {
+ 		return "", err
+@@ -201,11 +211,15 @@ func genIpcConfig(opts option.AwgEndpointOptions) (string, error) {
+ 			}
+ 			s += "\npreshared_key=" + hex.EncodeToString(presharedKeyBytes)
+ 		}
+-		if peer.Address != "" && peer.Port != 0 {
+-			s += "\nendpoint=" + peer.Address + ":" + format.ToString(peer.Port)
++		if peer.Address != "" || peer.Port != 0 {
++			address, err := netip.ParseAddr(peer.Address)
++			if err != nil || peer.Port == 0 {
++				return "", E.New("AWG peer endpoint requires a resolved IP address and port")
++			}
++			s += "\nendpoint=" + netip.AddrPortFrom(address, peer.Port).String()
+ 		}
+ 		if peer.PersistentKeepaliveInterval != 0 {
+-			s += "\npersistent_keepalive_interval=" + format.ToString(peer.PersistentKeepaliveInterval)
++			s += "\npersistent_keepalive_interval=" + peer.PersistentKeepaliveInterval.String()
+ 		}
+ 		for _, allowedIp := range peer.AllowedIPs {
+ 			s += "\nallowed_ip=" + allowedIp.String()
+diff --git a/protocol/awg/endpoint_test.go b/protocol/awg/endpoint_test.go
+index ee709660e95f64a99334585e977b745fe7454ee3..83404ea07cd6a013b8c9c281404d35430d0f4b2c 100644
+--- a/protocol/awg/endpoint_test.go
++++ b/protocol/awg/endpoint_test.go
+@@ -136,6 +136,55 @@ func TestInvalidHeaderProtectionKey(t *testing.T) {
+ 	}
+ }
+ 
++func TestKeepaliveAndIPv6Peer(t *testing.T) {
++	for _, test := range []struct {
++		value string
++		want  string
++	}{
++		{`"25-35"`, "persistent_keepalive_interval=25-35"},
++		{"35", "persistent_keepalive_interval=35"},
++		{"0", ""},
++	} {
++		var options option.AwgEndpointOptions
++		if err := json.Unmarshal([]byte(`{
++			"private_key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
++			"peers": [{
++				"address": "2001:db8::1", "port": 51821,
++				"public_key": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
++				"persistent_keepalive_interval": `+test.value+`
++			}]
++		}`), &options); err != nil {
++			t.Fatal(err)
++		}
++		ipc, err := genIpcConfig(options)
++		if err != nil {
++			t.Fatal(err)
++		}
++		if !strings.Contains(ipc, "endpoint=[2001:db8::1]:51821") {
++			t.Fatal("expected a bracketed numeric IPv6 endpoint")
++		}
++		if test.want != "" && !strings.Contains(ipc, test.want) ||
++			test.want == "" && strings.Contains(ipc, "persistent_keepalive_interval=") {
++			t.Fatal("incorrect keepalive interval")
++		}
++		if err := newConfigTestDevice(t).IpcSet(ipc); err != nil {
++			t.Fatal(err)
++		}
++	}
++}
++
++func TestInvalidKeepaliveAndInjectedLine(t *testing.T) {
++	for _, value := range []string{`"35-25"`, `"25-35-40"`, "65536", "null", "0.5"} {
++		var peer option.AwgPeerOptions
++		if err := json.Unmarshal([]byte(`{"persistent_keepalive_interval":`+value+`}`), &peer); err == nil {
++			t.Fatal("accepted an unsupported keepalive interval")
++		}
++	}
++	if _, err := genIpcConfig(option.AwgEndpointOptions{H1: "100\nlisten_port=51820"}); err == nil {
++		t.Fatal("accepted an injected AWG IPC line")
++	}
++}
++
+ func newConfigTestDevice(t *testing.T) *awgdevice.Device {
+ 	device := awgdevice.NewDevice(tuntest.NewChannelTUN().TUN(), bindtest.NewChannelBinds()[0], awgdevice.NewLogger(awgdevice.LogLevelSilent, ""))
+ 	t.Cleanup(device.Close)
+diff --git a/protocol/tun/inbound.go b/protocol/tun/inbound.go
+index fc69309c020054da60e1c8d7616aacd45bd8f1ed..17d17ac062f06dd87ed6267801ca7e1968137b0f 100644
+--- a/protocol/tun/inbound.go
++++ b/protocol/tun/inbound.go
+@@ -131,6 +131,9 @@ func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLo
+ 	}
+ 
+ 	platformInterface := service.FromContext[platform.Interface](ctx)
++	if options.EndpointDependentUDP && options.Stack != "gvisor" {
++		return nil, E.New("endpoint_dependent_udp requires gvisor stack")
++	}
+ 	tunMTU := options.MTU
+ 	enableGSO := C.IsLinux && options.Stack == "gvisor" && platformInterface == nil && tunMTU > 0 && tunMTU < 49152
+ 	if tunMTU == 0 {
+@@ -217,6 +220,8 @@ func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLo
+ 			IncludePackage:           options.IncludePackage,
+ 			ExcludePackage:           options.ExcludePackage,
+ 			InterfaceMonitor:         networkManager.InterfaceMonitor(),
++			EXP_DisableDNSHijack:     options.DisableDNSHijack,
++			EndpointDependentUDP:     options.EndpointDependentUDP,
+ 			EXP_MultiPendingPackets:  multiPendingPackets,
+ 		},
+ 		udpTimeout:        udpTimeout,
+diff --git a/transport/awg/bind.go b/transport/awg/bind.go
+index 70b75bd555c6a3bb396e07cd9890620b7b3c7aaa..e687235b2fddfaba2e3e4fefe6c7f55fd412e3e8 100644
+--- a/transport/awg/bind.go
++++ b/transport/awg/bind.go
+@@ -9,6 +9,7 @@ import (
+ 	"syscall"
+ 
+ 	"github.com/amnezia-vpn/amneziawg-go/v3/conn"
++	"github.com/sagernet/sing-box/common/dialer"
+ 	E "github.com/sagernet/sing/common/exceptions"
+ 	M "github.com/sagernet/sing/common/metadata"
+ 	N "github.com/sagernet/sing/common/network"
+@@ -20,7 +21,6 @@ type bind_adapter struct {
+ 	conn4  net.PacketConn
+ 	conn6  net.PacketConn
+ 	dialer N.Dialer
+-	ctx    context.Context
+ 	mutex  sync.Mutex
+ }
+ 
+@@ -31,7 +31,14 @@ func newBind(dial N.Dialer) conn.Bind {
+ }
+ 
+ func (b *bind_adapter) connect(addr netip.Addr, port uint16) (net.PacketConn, error) {
+-	return b.dialer.ListenPacket(b.ctx, M.Socksaddr{Addr: addr, Port: port})
++	if listener, ok := b.dialer.(dialer.WireGuardListener); ok {
++		network := "udp4"
++		if addr.Is6() {
++			network = "udp6"
++		}
++		return listener.ListenPacketCompat(network, netip.AddrPortFrom(addr, port).String())
++	}
++	return b.dialer.ListenPacket(context.Background(), M.Socksaddr{Addr: addr, Port: port})
+ }
+ 
+ func (b *bind_adapter) receive(c net.PacketConn) conn.ReceiveFunc {
+@@ -65,6 +72,9 @@ func (b *bind_adapter) Open(port uint16) (fns []conn.ReceiveFunc, actualPort uin
+ 		return nil, 0, E.Cause(err, "create ipv4 connection")
+ 	}
+ 	if conn4 != nil {
++		if port == 0 {
++			port = M.AddrPortFromNet(conn4.LocalAddr()).Port()
++		}
+ 		fns = append(fns, b.receive(conn4))
+ 	}
+ 
+@@ -76,6 +86,9 @@ func (b *bind_adapter) Open(port uint16) (fns []conn.ReceiveFunc, actualPort uin
+ 		return nil, 0, E.Cause(err, "create ipv6 connection")
+ 	}
+ 	if conn6 != nil {
++		if port == 0 {
++			port = M.AddrPortFromNet(conn6.LocalAddr()).Port()
++		}
+ 		fns = append(fns, b.receive(conn6))
+ 	}
+ 
+diff --git a/transport/awg/bind_test.go b/transport/awg/bind_test.go
+index 69d0188dee54afad45efa9d7b93a1d7aa6507099..2c3b20ef6f079129878a5c7b6c3d6a80c8575dde 100644
+--- a/transport/awg/bind_test.go
++++ b/transport/awg/bind_test.go
+@@ -11,6 +11,8 @@ import (
+ 	"testing"
+ 	"time"
+ 
++	"github.com/sagernet/sing-box/common/dialer"
++	"github.com/sagernet/sing-box/option"
+ 	M "github.com/sagernet/sing/common/metadata"
+ )
+ 
+@@ -112,6 +114,27 @@ func TestBindOpenUnsupportedFamily(t *testing.T) {
+ 	}
+ }
+ 
++func TestBindSharesActualPortBetweenFamilies(t *testing.T) {
++	network, err := dialer.NewDefault(context.Background(), option.DialerOptions{})
++	if err != nil {
++		t.Fatal(err)
++	}
++	bind := newBind(network).(*bind_adapter)
++	defer bind.Close()
++	_, port, err := bind.Open(0)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if port == 0 {
++		t.Fatal("bind did not report the local port")
++	}
++	for _, socket := range []net.PacketConn{bind.conn4, bind.conn6} {
++		if socket != nil && M.AddrPortFromNet(socket.LocalAddr()).Port() != port {
++			t.Fatal("AWG sockets did not share the same local port")
++		}
++	}
++}
++
+ func TestBindClosePreservesOtherSocketError(t *testing.T) {
+ 	failure := errors.New("socket close failed")
+ 	for _, closed4 := range []bool{true, false} {

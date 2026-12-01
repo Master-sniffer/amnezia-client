@@ -13,6 +13,21 @@ QString errorString(ErrorCode code) {
     case(ErrorCode::NotImplementedError): errorMessage = QObject::tr("Function not implemented"); break;
     case(ErrorCode::AmneziaServiceNotRunning): errorMessage = QObject::tr("Background service is not running"); break;
     case(ErrorCode::NotSupportedOnThisPlatform): errorMessage = QObject::tr("The selected protocol is not supported on the current platform"); break;
+    case (ErrorCode::AppSplitIncludeUnavailable):
+        errorMessage = QObject::tr("VPN access for selected apps is unavailable on this Windows installation");
+        break;
+    case (ErrorCode::AppSplitIncludeEmpty):
+        errorMessage = QObject::tr("No applications are selected to use the VPN");
+        break;
+    case (ErrorCode::AppSplitIncludeUnsupportedProfile):
+        errorMessage = QObject::tr("The selected VPN profile does not support routing only selected apps");
+        break;
+    case (ErrorCode::AppSplitIncludeConflictingSettings):
+        errorMessage = QObject::tr("Routing only selected apps cannot be combined with site split tunneling or the strict kill switch");
+        break;
+    case (ErrorCode::AppSplitIncludeProxyInUse):
+        errorMessage = QObject::tr("Stop the local proxy to use Xray VPN for selected apps");
+        break;
 
     // Server errors
     case(ErrorCode::ServerCheckFailed): errorMessage = QObject::tr("Server check failed"); break;
