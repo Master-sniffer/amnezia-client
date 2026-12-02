@@ -105,19 +105,13 @@ Component.prototype.installationFinished = function()
 
     if ((installer.status === QInstaller.Success) && (installer.isInstaller() || installer.isUpdater())) {
 
-        if (!installer.gainAdminRights()) {
+        if (!runningOnWindows() && !installer.gainAdminRights()) {
             console.log("Fatal error! Cannot get admin rights!")
             return
         }
 
         if (runningOnWindows()) {
             command = "@TargetDir@/" + appExecutableFileName()
-
-            var status1 = installer.execute("net", ["start", serviceName()])
-            console.log(("%1 started with status: %2 ").arg(serviceName()).arg(status1))
-
-            var status2 = installer.execute("sc", ["failure", serviceName(), "reset=", "100", "actions=", "restart/2000/restart/2000/restart/2000"])
-            console.log(("Changed settings for %1 with status: %2 ").arg(serviceName()).arg(status2))
 
         } else if (runningOnMacOS()) {
             command = "/Applications/" + appName() + ".app/Contents/MacOS/" + appName();
