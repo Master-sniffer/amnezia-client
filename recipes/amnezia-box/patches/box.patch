@@ -443,3 +443,140 @@ index 69d0188dee54afad45efa9d7b93a1d7aa6507099..2c3b20ef6f079129878a5c7b6c3d6a80
  func TestBindClosePreservesOtherSocketError(t *testing.T) {
  	failure := errors.New("socket close failed")
  	for _, closed4 := range []bool{true, false} {
+diff --git a/transport/awg/listen_port_test.go b/transport/awg/listen_port_test.go
+new file mode 100644
+index 0000000..bfedb6e
+--- /dev/null
++++ b/transport/awg/listen_port_test.go
+@@ -0,0 +1,93 @@
++package awg
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"net"
++	"net/netip"
++	"testing"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/dialer"
++	"github.com/sagernet/sing-box/option"
++	"github.com/sagernet/sing/common/logger"
++)
++
++func reserveUDP4Port(t *testing.T, port int) *net.UDPConn {
++	t.Helper()
++	socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: port})
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { socket.Close() })
++	return socket
++}
++
++func newListenPortTestDevice(t *testing.T, port int) *Device {
++	t.Helper()
++	ctx := context.Background()
++	listener, err := dialer.NewDefault(ctx, option.DialerOptions{})
++	if err != nil {
++		t.Fatal(err)
++	}
++	device, err := NewDevice(ctx, logger.NOP(), listener, fmt.Sprintf("listen_port=%d\n", port), DeviceOpts{
++		Address: []netip.Prefix{netip.MustParsePrefix("192.0.2.1/32")},
++		MTU:     1408,
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { device.Close() })
++	return device
++}
++
++func requireListenErrorAtPort(t *testing.T, err error, port int) {
++	t.Helper()
++	var listenError *net.OpError
++	if !errors.As(err, &listenError) || listenError.Op != "listen" {
++		t.Fatalf("expected a listen error for the reserved UDP port, got %v", err)
++	}
++	address, ok := listenError.Addr.(*net.UDPAddr)
++	if !ok || address.Port != port {
++		t.Fatalf("listen error targeted %v, want UDP port %d", listenError.Addr, port)
++	}
++}
++
++func TestDeviceStartRejectsOccupiedListenPort(t *testing.T) {
++	held := reserveUDP4Port(t, 0)
++	port := held.LocalAddr().(*net.UDPAddr).Port
++	device := newListenPortTestDevice(t, port)
++	if len(device.tun.Events()) != 0 {
++		t.Error("an automatic TUN event can start the device before its configuration is applied")
++	}
++	requireListenErrorAtPort(t, device.Start(adapter.StartStateStart), port)
++}
++
++func TestDeviceRetryRetainsListenPort(t *testing.T) {
++	held := reserveUDP4Port(t, 0)
++	port := held.LocalAddr().(*net.UDPAddr).Port
++	if err := held.Close(); err != nil {
++		t.Fatal(err)
++	}
++	device := newListenPortTestDevice(t, port)
++	if err := device.Start(adapter.StartStateStart); err != nil {
++		t.Fatal(err)
++	}
++	if err := device.awgDevice.BindClose(); err != nil {
++		t.Fatal(err)
++	}
++	held = reserveUDP4Port(t, port)
++	requireListenErrorAtPort(t, device.BindUpdate(), port)
++	requireListenErrorAtPort(t, device.BindUpdate(), port)
++	if err := held.Close(); err != nil {
++		t.Fatal(err)
++	}
++	if err := device.BindUpdate(); err != nil {
++		t.Fatal(err)
++	}
++	bound := device.bind.(*bind_adapter).conn4
++	if bound == nil || bound.LocalAddr().(*net.UDPAddr).Port != port {
++		t.Fatal("the bind did not recover on the configured UDP port")
++	}
++}
+diff --git a/transport/awg/tun_network.go b/transport/awg/tun_network.go
+index 307707c..202b1bd 100644
+--- a/transport/awg/tun_network.go
++++ b/transport/awg/tun_network.go
+@@ -2,6 +2,7 @@ package awg
+ 
+ import (
+ 	"context"
++	"errors"
+ 	"net"
+ 	"net/netip"
+ 
+@@ -21,13 +22,23 @@ func newNetworkTun(address []netip.Prefix, mtu uint32) (tunAdapter, error) {
+ 		localAddresses = append(localAddresses, prefix.Addr())
+ 	}
+ 
+-	tun, conn, err := netstack.CreateNetTUN(localAddresses, []netip.Addr{}, int(mtu))
++	device, conn, err := netstack.CreateNetTUN(localAddresses, []netip.Addr{}, int(mtu))
+ 	if err != nil {
+ 		return nil, err
+ 	}
+ 
++	var initialEvent tun.Event
++	select {
++	case initialEvent = <-device.Events():
++	default:
++	}
++	if initialEvent != tun.EventUp {
++		device.Close()
++		return nil, errors.New("expected the userspace TUN startup event")
++	}
++
+ 	return &networkTun{
+-		Device: tun,
++		Device: device,
+ 		conn:   conn,
+ 	}, nil
+ }

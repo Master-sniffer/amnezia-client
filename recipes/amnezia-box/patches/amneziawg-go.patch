@@ -96,3 +96,46 @@ index 2b0a475..d944015 100644
  			elem.padding = padding
  
  			// lookup peer
+diff --git a/device/device.go b/device/device.go
+index 781a899..6194a7f 100644
+--- a/device/device.go
++++ b/device/device.go
+@@ -43,6 +43,7 @@ type Device struct {
+ 		bind          conn.Bind // bind interface
+ 		netlinkCancel *rwcancel.RWCancel
+ 		port          uint16 // listening port
++		requestedPort uint16
+ 		fwmark        uint32 // mark value (0 = disabled)
+ 		brokenRoaming bool
+ 	}
+@@ -543,14 +544,14 @@ func (device *Device) BindUpdate() error {
+ 
+ 	recvFns, netc.port, err = netc.bind.Open(netc.port)
+ 	if err != nil {
+-		netc.port = 0
++		netc.port = netc.requestedPort
+ 		return err
+ 	}
+ 
+ 	netc.netlinkCancel, err = device.startRouteListener(netc.bind)
+ 	if err != nil {
+ 		netc.bind.Close()
+-		netc.port = 0
++		netc.port = netc.requestedPort
+ 		return err
+ 	}
+ 
+diff --git a/device/uapi.go b/device/uapi.go
+index 4fc162e..5d8f3e7 100644
+--- a/device/uapi.go
++++ b/device/uapi.go
+@@ -323,7 +323,8 @@ func (device *Device) handleDeviceLine(ipcDev *ipcSetDevice, key, value string)
+ 		device.log.Verbosef("UAPI: Updating listen port")
+ 
+ 		device.net.Lock()
+-		device.net.port = uint16(port)
++		device.net.requestedPort = uint16(port)
++		device.net.port = device.net.requestedPort
+ 		device.net.Unlock()
+ 
+ 		if err := device.BindUpdate(); err != nil {
