@@ -5,6 +5,7 @@
 #include "windowsappinclude.h"
 
 #include <QLocalServer>
+#include <QRandomGenerator>
 #include <QRemoteObjectHost>
 
 class WindowsAppIncludeServer final : public WindowsAppIncludeInterfaceSource
@@ -15,18 +16,21 @@ public:
     explicit WindowsAppIncludeServer(QObject *parent = nullptr);
 
     bool isAvailable() override;
-    WindowsAppIncludeStart startAwg(const QStringList &applications, const QJsonObject &configuration) override;
+    quint64 instanceId() override;
+    WindowsAppIncludeStart startAwg(const QStringList &applications, const QJsonObject &configuration,
+                                    const QByteArray &owner, bool recovering) override;
     WindowsAppIncludeStart prepareXray(const QStringList &applications, quint16 port, const QString &username,
-                                       const QString &password) override;
+                                       const QString &password, const QByteArray &owner, bool recovering) override;
     bool attachXray(quint64 generation, qint64 ownerToken, quint16 port, const QString &username,
                     const QString &password, const QHostAddress &serverAddress) override;
-    bool stop(quint64 generation) override;
+    bool stop(const QByteArray &owner) override;
     int status(quint64 generation) override;
 
 private:
     WindowsAppInclude m_session;
     QLocalServer m_listener;
     QRemoteObjectHost m_host;
+    const quint64 m_instanceId = QRandomGenerator::system()->generate64() | 1;
     bool m_remotingEnabled = false;
 };
 

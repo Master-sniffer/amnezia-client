@@ -419,9 +419,9 @@ bool WindowsAppInclude::isAvailable()
             && driverAvailable(false);
 }
 
-quint64 WindowsAppInclude::begin(const QStringList &absoluteExePaths)
+quint64 WindowsAppInclude::begin(const QStringList &absoluteExePaths, const QByteArray &owner, bool recovering)
 {
-    if (m_state != State::Idle || absoluteExePaths.isEmpty() || absoluteExePaths.size() > 256) {
+    if (m_state != State::Idle || owner.size() != 16 || absoluteExePaths.isEmpty() || absoluteExePaths.size() > 256) {
         qWarning("Application include could not start a new session");
         return 0;
     }
@@ -435,24 +435,25 @@ quint64 WindowsAppInclude::begin(const QStringList &absoluteExePaths)
         qWarning("Application include could not load its networking components");
         return 0;
     }
-    if (!m_filters->arm(absoluteExePaths, reservedIpv4, reservedIpv6)) {
+    if (!m_filters->arm(absoluteExePaths, reservedIpv4, reservedIpv6, owner, recovering)) {
         qWarning("Application include could not arm the application guard");
         return 0;
     }
     m_network = std::move(network);
+    m_owner = owner;
     m_generation = QRandomGenerator::system()->generate64() | 1;
     setState(State::Guarded);
     return m_generation;
 }
 
 quint64 WindowsAppInclude::prepareXray(const QStringList &absoluteExePaths, quint16 port, const QString &username,
-                                       const QString &password)
+                                       const QString &password, const QByteArray &owner, bool recovering)
 {
     auto &xray = Xray::getInstance();
     if (m_state != State::Idle || !xray.reserveForAppInclude(port, username, password)) {
         return 0;
     }
-    const auto generation = begin(absoluteExePaths);
+    const auto generation = begin(absoluteExePaths, owner, recovering);
     if (generation == 0) {
         xray.releaseAppInclude();
     } else {
@@ -732,16 +733,24 @@ bool WindowsAppInclude::clearDataplane()
     return true;
 }
 
-bool WindowsAppInclude::stop(quint64 generation)
+bool WindowsAppInclude::stop(const QByteArray &owner)
 {
-    if (generation == 0 || generation != m_generation) {
-        return m_state == State::Idle && WindowsAppIncludeFilters::isDisarmed();
+    if (owner.size() != 16) {
+        return false;
+    }
+    if (m_state == State::Idle) {
+        return adapterAddressesAvailable() ? WindowsAppIncludeFilters::removeOwnedCatalog(owner)
+                                           : WindowsAppIncludeFilters::isDisarmed();
+    }
+    if (owner != m_owner) {
+        return false;
     }
     setState(State::Recovering);
     if (!clearDataplane() || !m_filters->disarm()) {
         return false;
     }
-    m_generation = 0;
+    const auto generation = std::exchange(m_generation, 0);
+    m_owner.clear();
     m_state = State::Idle;
     emit stateChanged(generation, State::Idle);
     return true;

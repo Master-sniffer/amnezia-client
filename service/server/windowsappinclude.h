@@ -41,12 +41,12 @@ public:
     ~WindowsAppInclude() override;
 
     static bool isAvailable();
-    quint64 begin(const QStringList &absoluteExePaths);
+    quint64 begin(const QStringList &absoluteExePaths, const QByteArray &owner, bool recovering);
     quint64 prepareXray(const QStringList &absoluteExePaths, quint16 port, const QString &username,
-                        const QString &password);
+                        const QString &password, const QByteArray &owner, bool recovering);
     bool startAwg(quint64 generation, windowsinclude::AwgProfile profile);
     bool startXray(quint64 generation, const XrayProxy &proxy);
-    bool stop(quint64 generation);
+    bool stop(const QByteArray &owner);
     State state(quint64 generation) const;
 
 signals:
@@ -70,6 +70,7 @@ private:
     void setState(State state);
 
     quint64 m_generation = 0;
+    QByteArray m_owner;
     qint64 m_xrayOwnerToken = 0;
     State m_state = State::Idle;
     QProcess m_box;

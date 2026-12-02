@@ -74,7 +74,7 @@ WindowsAppIncludeServer::WindowsAppIncludeServer(QObject *parent) : WindowsAppIn
         }
     });
     m_listener.setSocketOptions(QLocalServer::WorldAccessOption);
-    m_listener.listen(QStringLiteral("amnezia-windows-app-include-v1"));
+    m_listener.listen(QStringLiteral("amnezia-windows-app-include-v2"));
 }
 
 bool WindowsAppIncludeServer::isAvailable()
@@ -82,7 +82,14 @@ bool WindowsAppIncludeServer::isAvailable()
     return m_listener.isListening() && m_remotingEnabled && WindowsAppInclude::isAvailable();
 }
 
-WindowsAppIncludeStart WindowsAppIncludeServer::startAwg(const QStringList &applications, const QJsonObject &configuration)
+quint64 WindowsAppIncludeServer::instanceId()
+{
+    return m_instanceId;
+}
+
+WindowsAppIncludeStart WindowsAppIncludeServer::startAwg(const QStringList &applications,
+                                                         const QJsonObject &configuration, const QByteArray &owner,
+                                                         bool recovering)
 {
     if (KillSwitch::instance()->isStrictKillSwitchEnabled()) {
         qWarning("Application include cannot start AWG with strict KillSwitch enabled");
@@ -93,7 +100,7 @@ WindowsAppIncludeStart WindowsAppIncludeServer::startAwg(const QStringList &appl
         qWarning("Application include rejected the AWG profile");
         return WindowsAppIncludeStart(0, amnezia::ErrorCode::AppSplitIncludeUnsupportedProfile);
     }
-    const auto generation = m_session.begin(applications);
+    const auto generation = m_session.begin(applications, owner, recovering);
     if (generation == 0) {
         return WindowsAppIncludeStart(0, amnezia::ErrorCode::AppSplitIncludeUnavailable);
     }
@@ -104,7 +111,8 @@ WindowsAppIncludeStart WindowsAppIncludeServer::startAwg(const QStringList &appl
 }
 
 WindowsAppIncludeStart WindowsAppIncludeServer::prepareXray(const QStringList &applications, quint16 port,
-                                                            const QString &username, const QString &password)
+                                                            const QString &username, const QString &password,
+                                                            const QByteArray &owner, bool recovering)
 {
     if (KillSwitch::instance()->isStrictKillSwitchEnabled()) {
         return WindowsAppIncludeStart(0, amnezia::ErrorCode::AppSplitIncludeConflictingSettings);
@@ -112,7 +120,7 @@ WindowsAppIncludeStart WindowsAppIncludeServer::prepareXray(const QStringList &a
     if (Xray::getInstance().currentToken() != 0) {
         return WindowsAppIncludeStart(0, amnezia::ErrorCode::AppSplitIncludeProxyInUse);
     }
-    const auto generation = m_session.prepareXray(applications, port, username, password);
+    const auto generation = m_session.prepareXray(applications, port, username, password, owner, recovering);
     return WindowsAppIncludeStart(
             generation, generation != 0 ? amnezia::ErrorCode::NoError : amnezia::ErrorCode::AppSplitIncludeUnavailable);
 }
@@ -123,9 +131,9 @@ bool WindowsAppIncludeServer::attachXray(quint64 generation, qint64 ownerToken, 
     return m_session.startXray(generation, { ownerToken, port, username, password, serverAddress });
 }
 
-bool WindowsAppIncludeServer::stop(quint64 generation)
+bool WindowsAppIncludeServer::stop(const QByteArray &owner)
 {
-    return m_session.stop(generation);
+    return m_session.stop(owner);
 }
 
 int WindowsAppIncludeServer::status(quint64 generation)

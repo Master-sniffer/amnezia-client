@@ -15,6 +15,7 @@
 #include <QRegularExpression>
 #include <QTimer>
 #include <QUrl>
+#include <QUuid>
 
 #include <windows.h>
 
@@ -30,9 +31,11 @@ namespace
     using namespace amnezia::serialization::inbounds;
 
     constexpr int connectionTimeout = 1500;
+    constexpr int reconnectInterval = 2000;
+    constexpr int stopRetryLimit = 5;
     constexpr int requestTimeout = 15000;
     constexpr int maxXrayProfileSize = 1024 * 1024;
-    constexpr auto includePipe = "amnezia-windows-app-include-v1"_L1;
+    constexpr auto includePipe = "amnezia-windows-app-include-v2"_L1;
 
     DWORD runningServicePid()
     {
@@ -230,28 +233,41 @@ struct WindowsAppIncludeProtocol::Session
         Recovering
     };
 
+    struct Transport
+    {
+        ServicePipe<WindowsAppIncludeInterfaceReplica> include;
+        ServicePipe<IpcInterfaceReplica> xray;
+        QObject replies;
+    };
+
     explicit Session(WindowsAppIncludeProtocol &protocol) : protocol(protocol)
     {
+        reconnectTimer.setInterval(reconnectInterval);
+        reconnectTimer.setSingleShot(true);
+        QObject::connect(&reconnectTimer, &QTimer::timeout, &callbacks, [this] { restoreTransport(); });
     }
 
     ~Session()
     {
-        if (hostLookup >= 0) {
-            QHostInfo::abortHostLookup(hostLookup);
-        }
+        cancelHostLookup();
     }
 
     WindowsAppIncludeProtocol &protocol;
-    ServicePipe<WindowsAppIncludeInterfaceReplica> include;
-    ServicePipe<IpcInterfaceReplica> xray;
+    std::unique_ptr<Transport> transport;
+    QTimer reconnectTimer;
+    QByteArray owner;
     QByteArray xrayConfiguration;
     InboundCredentials socks {};
     QHostAddress peerAddress;
     quint64 generation = 0;
+    quint64 instanceId = 0;
+    quint64 stateRevision = 0;
     int hostLookup = -1;
+    int stopRetries = 0;
     bool opening = false;
     bool pending = false;
-    bool startMayHaveReachedService = false;
+    bool transportLost = false;
+    bool recovering = false;
     bool stopRequested = false;
     ErrorCode reportedError = ErrorCode::NoError;
     QObject callbacks;
@@ -260,8 +276,8 @@ struct WindowsAppIncludeProtocol::Session
     {
         Q_ASSERT(!pending);
         pending = true;
-        auto *watcher = new QRemoteObjectPendingCallWatcher(reply, &callbacks);
-        QObject::connect(watcher, &QRemoteObjectPendingCallWatcher::finished, &callbacks,
+        auto *watcher = new QRemoteObjectPendingCallWatcher(reply, &transport->replies);
+        QObject::connect(watcher, &QRemoteObjectPendingCallWatcher::finished, &transport->replies,
                          [this, completed](auto *finished) {
                              pending = false;
                              std::optional<Result> result;
@@ -269,10 +285,12 @@ struct WindowsAppIncludeProtocol::Session
                                  result = QRemoteObjectPendingReply<Result>(*finished).returnValue();
                              }
                              finished->deleteLater();
-                             completed(result);
+                             if (!transportLost) {
+                                 completed(result);
+                             }
                          });
         QTimer::singleShot(requestTimeout, watcher, [this, watcher] {
-            if (!watcher->isFinished()) {
+            if (!transportLost && !watcher->isFinished()) {
                 guardError(ErrorCode::AmneziaServiceConnectionFailed);
             }
         });
@@ -280,8 +298,9 @@ struct WindowsAppIncludeProtocol::Session
 
     void finish()
     {
+        reconnectTimer.stop();
         generation = 0;
-        startMayHaveReachedService = false;
+        owner.clear();
         xrayConfiguration.clear();
         socks = {};
         protocol.setConnectionState(Vpn::Disconnected);
@@ -305,11 +324,12 @@ struct WindowsAppIncludeProtocol::Session
         }
     }
 
-    void updateState(quint64 owner, int state)
+    void updateState(quint64 remoteGeneration, int state)
     {
-        if (generation == 0 || owner != generation || stopRequested) {
+        if (generation == 0 || remoteGeneration != generation || stopRequested || transportLost) {
             return;
         }
+        ++stateRevision;
         switch (state) {
         case Active:
             reportedError = ErrorCode::NoError;
@@ -323,29 +343,126 @@ struct WindowsAppIncludeProtocol::Session
         }
     }
 
-    void observe()
+    quint64 openTransport(bool usesXray)
     {
-        QObject::connect(include.replica.get(), &WindowsAppIncludeInterfaceReplica::stateChanged, &callbacks,
-                         [this](quint64 owner, int state) { updateState(owner, state); });
-        QObject::connect(&include.socket, &QLocalSocket::disconnected, &callbacks, [this] {
-            if (startMayHaveReachedService || generation != 0) {
-                guardError(ErrorCode::AmneziaServiceConnectionFailed);
+        opening = true;
+        transport = std::make_unique<Transport>();
+        const auto pid = runningServicePid();
+        quint64 connectedInstance = 0;
+        if (transport->include.open(includePipe, pid)
+            && (!usesXray || stopRequested || transport->xray.open(getIpcServiceUrl(), pid))) {
+            auto answer = transport->include.replica->instanceId();
+            if (answer.waitForFinished(connectionTimeout) && answer.error() == QRemoteObjectPendingCall::NoError
+                && transport->include.ready() && (!usesXray || stopRequested || transport->xray.ready())) {
+                connectedInstance = answer.returnValue();
             }
-        });
+        }
+        opening = false;
+        if (connectedInstance == 0) {
+            transport.reset();
+            return 0;
+        }
+        transportLost = false;
+        auto &replies = transport->replies;
+        QObject::connect(transport->include.replica.get(), &WindowsAppIncludeInterfaceReplica::stateChanged, &replies,
+                         [this](quint64 remoteGeneration, int state) { updateState(remoteGeneration, state); });
+        QObject::connect(&transport->include.socket, &QLocalSocket::disconnected, &replies, [this] { loseTransport(); });
+        QObject::connect(&transport->xray.socket, &QLocalSocket::disconnected, &replies, [this] { loseTransport(); });
+        return connectedInstance;
     }
 
-    bool receiveGeneration(std::optional<quint64> result, ErrorCode rejected)
+    void loseTransport()
+    {
+        if (owner.isEmpty()) {
+            return;
+        }
+        transportLost = true;
+        cancelHostLookup();
+        protocol.setConnectionState(stopRequested ? Vpn::Disconnecting : Vpn::Reconnecting);
+        reconnectTimer.start();
+    }
+
+    void restoreTransport()
+    {
+        pending = false;
+        const bool usesXray = protocol.m_container == DockerContainer::Xray;
+        const auto connectedInstance = openTransport(usesXray && !stopRequested);
+        if (connectedInstance == 0) {
+            reconnectTimer.start();
+            return;
+        }
+        if (stopRequested) {
+            stopOwned();
+            return;
+        }
+        if (connectedInstance != instanceId) {
+            generation = 0;
+            recovering = true;
+            instanceId = connectedInstance;
+        }
+        if (recovering) {
+            if (usesXray) {
+                auto profile = xrayProfile(protocol.m_rawConfig);
+                if (!profile) {
+                    guardError(ErrorCode::AppSplitIncludeUnsupportedProfile);
+                    return;
+                }
+                prepareXray(protocol.m_applications, std::move(*profile));
+            } else {
+                startAwg(protocol.m_applications, protocol.m_rawConfig);
+            }
+        } else if (generation != 0) {
+            checkStatus();
+        } else {
+            guardError(ErrorCode::AmneziaServiceConnectionFailed);
+        }
+    }
+
+    void cancelHostLookup()
+    {
+        if (hostLookup >= 0) {
+            QHostInfo::abortHostLookup(std::exchange(hostLookup, -1));
+        }
+    }
+
+    void startRejected(ErrorCode error)
+    {
+        if (!recovering) {
+            reject(error);
+        } else if (stopRequested) {
+            stopOwned();
+        } else {
+            guardError(error);
+            if (error == ErrorCode::AppSplitIncludeUnavailable) {
+                reconnectTimer.start();
+            }
+        }
+    }
+
+    void startFailed()
+    {
+        if (!transport->include.ready()) {
+            loseTransport();
+        } else if (stopRequested) {
+            stopOwned();
+        } else {
+            recovering = false;
+            guardError(ErrorCode::AmneziaServiceConnectionFailed);
+        }
+    }
+
+    bool receiveGeneration(const std::optional<WindowsAppIncludeStart> &result)
     {
         if (!result) {
-            guardError(ErrorCode::AmneziaServiceConnectionFailed);
+            startFailed();
             return false;
         }
-        generation = *result;
-        startMayHaveReachedService = false;
-        if (generation == 0) {
-            reject(rejected);
+        if (result->generation() == 0) {
+            startRejected(static_cast<ErrorCode>(result->error()));
             return false;
         }
+        generation = result->generation();
+        recovering = false;
         if (stopRequested) {
             stopOwned();
             return false;
@@ -355,30 +472,29 @@ struct WindowsAppIncludeProtocol::Session
 
     void checkStatus()
     {
-        if (!include.ready()) {
-            guardError(ErrorCode::AmneziaServiceConnectionFailed);
+        if (!transport->include.ready()) {
+            loseTransport();
             return;
         }
-        watch(include.replica->status(generation), [this](auto state) {
+        const auto revision = stateRevision;
+        watch(transport->include.replica->status(generation), [this, revision](auto state) {
             if (stopRequested) {
                 stopOwned();
-            } else if (state) {
-                updateState(generation, *state);
-            } else {
-                guardError(ErrorCode::AmneziaServiceConnectionFailed);
+            } else if (revision == stateRevision) {
+                if (state) {
+                    updateState(generation, *state);
+                } else {
+                    guardError(ErrorCode::AmneziaServiceConnectionFailed);
+                }
             }
         });
     }
 
     void startAwg(const QStringList &applications, const QJsonObject &configuration)
     {
-        startMayHaveReachedService = true;
-        watch(include.replica->startAwg(applications, configuration), [this](auto result) {
-            if (!result) {
-                guardError(ErrorCode::AmneziaServiceConnectionFailed);
-                return;
-            }
-            if (receiveGeneration(result->generation(), static_cast<ErrorCode>(result->error()))) {
+        auto reply = transport->include.replica->startAwg(applications, configuration, owner, recovering);
+        watch(reply, [this](auto result) {
+            if (receiveGeneration(result)) {
                 checkStatus();
             }
         });
@@ -386,29 +502,26 @@ struct WindowsAppIncludeProtocol::Session
 
     void prepareXray(const QStringList &applications, XrayProfile profile)
     {
-        if (!include.ready() || !xray.ready()) {
-            reject(ErrorCode::AmneziaServiceConnectionFailed);
+        if (!transport->include.ready() || !transport->xray.ready()) {
+            loseTransport();
             return;
         }
         try {
             socks = EnsureInboundAuth(profile.configuration);
         } catch (const std::exception &) {
-            reject(ErrorCode::XrayExecutableCrashed);
+            startRejected(ErrorCode::XrayExecutableCrashed);
             return;
         }
         xrayConfiguration = QJsonDocument(profile.configuration).toJson(QJsonDocument::Compact);
         if (socks.port < 1 || socks.port > std::numeric_limits<quint16>::max() || socks.username.isEmpty()
             || socks.password.isEmpty() || xrayConfiguration.size() > maxXrayProfileSize) {
-            reject(ErrorCode::AppSplitIncludeUnsupportedProfile);
+            startRejected(ErrorCode::AppSplitIncludeUnsupportedProfile);
             return;
         }
-        startMayHaveReachedService = true;
-        auto reply = include.replica->prepareXray(applications, static_cast<quint16>(socks.port), socks.username,
-                                                  socks.password);
+        auto reply = transport->include.replica->prepareXray(applications, static_cast<quint16>(socks.port),
+                                                             socks.username, socks.password, owner, recovering);
         watch(reply, [this, host = std::move(profile.peerHost)](auto result) {
-            if (!result) {
-                guardError(ErrorCode::AmneziaServiceConnectionFailed);
-            } else if (receiveGeneration(result->generation(), static_cast<ErrorCode>(result->error()))) {
+            if (receiveGeneration(result)) {
                 resolveXrayPeer(host);
             }
         });
@@ -422,7 +535,7 @@ struct WindowsAppIncludeProtocol::Session
             return;
         }
         hostLookup = QHostInfo::lookupHost(host, &callbacks, [this](const QHostInfo &result) {
-            if (hostLookup < 0) {
+            if (hostLookup != result.lookupId()) {
                 return;
             }
             hostLookup = -1;
@@ -439,14 +552,17 @@ struct WindowsAppIncludeProtocol::Session
 
     void startXrayLease()
     {
-        if (!xray.ready()) {
-            guardError(ErrorCode::AmneziaServiceConnectionFailed);
+        if (!transport->xray.ready()) {
+            loseTransport();
             return;
         }
-        watch(xray.replica->xrayStartOwned(QString::fromUtf8(std::exchange(xrayConfiguration, {}))), [this](auto token) {
+        auto reply = transport->xray.replica->xrayStartOwned(QString::fromUtf8(std::exchange(xrayConfiguration, {})));
+        watch(reply, [this](auto token) {
             if (stopRequested) {
                 stopOwned();
-            } else if (token && *token != 0 && include.ready()) {
+            } else if (!transport->include.ready()) {
+                loseTransport();
+            } else if (token && *token != 0) {
                 attachXray(*token);
             } else {
                 guardError(ErrorCode::XrayExecutableCrashed);
@@ -456,8 +572,8 @@ struct WindowsAppIncludeProtocol::Session
 
     void attachXray(qint64 token)
     {
-        auto reply = include.replica->attachXray(generation, token, static_cast<quint16>(socks.port), socks.username,
-                                                 socks.password, peerAddress);
+        auto reply = transport->include.replica->attachXray(generation, token, static_cast<quint16>(socks.port),
+                                                            socks.username, socks.password, peerAddress);
         socks = {};
         watch(reply, [this](auto attached) {
             if (stopRequested) {
@@ -475,20 +591,24 @@ struct WindowsAppIncludeProtocol::Session
         if (pending || opening) {
             return;
         }
-        if (hostLookup >= 0) {
-            QHostInfo::abortHostLookup(std::exchange(hostLookup, -1));
-        }
-        if (generation == 0 && !startMayHaveReachedService) {
+        cancelHostLookup();
+        if (owner.isEmpty()) {
             finish();
             return;
         }
-        if (generation == 0 || !include.ready()) {
-            guardError(ErrorCode::AmneziaServiceConnectionFailed);
+        if (!transport || transportLost || !transport->include.ready()) {
+            loseTransport();
             return;
         }
-        watch(include.replica->stop(generation), [this](auto stopped) {
+        reconnectTimer.stop();
+        watch(transport->include.replica->stop(owner), [this](auto stopped) {
             if (stopped && *stopped) {
                 finish();
+            } else if (!transport->include.ready()) {
+                loseTransport();
+            } else if (stopRetries < stopRetryLimit) {
+                ++stopRetries;
+                reconnectTimer.start();
             } else {
                 guardError(ErrorCode::AmneziaServiceConnectionFailed);
             }
@@ -537,24 +657,20 @@ ErrorCode WindowsAppIncludeProtocol::start()
         return ErrorCode::AppSplitIncludeUnsupportedProfile;
     }
 
-    m_session->opening = true;
-    const auto pid = runningServicePid();
-    const bool ready =
-            m_session->include.open(includePipe, pid) && (!usesXray || m_session->xray.open(getIpcServiceUrl(), pid));
-    m_session->opening = false;
+    m_session->instanceId = m_session->openTransport(usesXray);
     if (m_session->stopRequested) {
         m_session->stopOwned();
         return ErrorCode::NoError;
     }
-    if (!ready) {
+    if (m_session->instanceId == 0) {
         return ErrorCode::AmneziaServiceConnectionFailed;
     }
 
-    m_session->observe();
     setConnectionState(Vpn::Connecting);
     if (m_session->stopRequested) {
         return ErrorCode::NoError;
     }
+    m_session->owner = QUuid::createUuid().toRfc4122();
     if (usesXray) {
         m_session->prepareXray(m_applications, std::move(*profile));
     } else {
@@ -569,6 +685,7 @@ void WindowsAppIncludeProtocol::stop()
         return;
     }
     m_session->stopRequested = true;
+    m_session->stopRetries = 0;
     setConnectionState(Vpn::Disconnecting);
     m_session->stopOwned();
 }

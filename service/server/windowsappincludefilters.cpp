@@ -27,9 +27,12 @@ namespace
     constexpr GUID providerKey { 0x481e6ee9, 0xaab8, 0x4647, { 0xb0, 0x1a, 0xdf, 0x44, 0x8f, 0x44, 0x01, 0x4b } };
     constexpr GUID guardKey { 0x63da4a90, 0xd9ff, 0x49ac, { 0xb8, 0x01, 0x80, 0x96, 0xe8, 0xb9, 0x29, 0xc1 } };
     constexpr GUID reservationKey { 0xdf270c51, 0x4af9, 0x4e43, { 0x89, 0xc8, 0x35, 0xec, 0x44, 0x23, 0x85, 0x25 } };
+    constexpr GUID ownershipKey { 0x50badca7, 0xea78, 0x406e, { 0x81, 0x4b, 0xca, 0x21, 0x6f, 0xba, 0x81, 0x12 } };
     constexpr GUID redirectKey { 0xfe58adfc, 0x1804, 0x4736, { 0xbe, 0x75, 0xf0, 0xd3, 0x70, 0x35, 0x2d, 0x3c } };
     constexpr UINT16 guardWeight = 0x4a37;
     constexpr UINT16 reservationWeight = 0xbf00;
+    constexpr UINT16 ownershipWeight = 0;
+    constexpr qsizetype ownerSize = 16;
     constexpr UINT32 dynamicSessionFlag = 0x00000001;
     constexpr UINT32 filterHasProviderContext = 0x00000004;
     constexpr UINT32 filterIndexed = 0x00000040;
@@ -455,17 +458,44 @@ namespace
         return success(FwpmSubLayerAdd0(engine, &sublayer, nullptr), "add WFP sublayer");
     }
 
+    bool checkSublayerIdentity(const FWPM_SUBLAYER0 *layer, const GUID &key, UINT16 weight)
+    {
+        return catalogMatches(layer != nullptr, "sublayer object")
+                && catalogMatches(layer->subLayerKey == key, "sublayer identity")
+                && catalogMatches(layer->flags == 0, "sublayer flags")
+                && catalogMatches(layer->providerKey && *layer->providerKey == providerKey, "sublayer provider identity")
+                && catalogMatches(layer->weight == weight, "sublayer weight");
+    }
+
     bool checkSublayer(HANDLE engine, const GUID &key, UINT16 weight, const QByteArray &marker)
     {
         FWPM_SUBLAYER0 *raw = nullptr;
         const DWORD status = FwpmSubLayerGetByKey0(engine, &key, &raw);
         const WfpMemory<FWPM_SUBLAYER0> layer(raw);
-        return success(status, "read WFP sublayer") && catalogMatches(layer != nullptr, "sublayer object")
-                && catalogMatches(layer->subLayerKey == key, "sublayer identity")
-                && catalogMatches(layer->flags == 0, "sublayer flags")
-                && catalogMatches(layer->providerKey && *layer->providerKey == providerKey, "sublayer provider identity")
-                && catalogMatches(layer->weight == weight, "sublayer weight")
+        return success(status, "read WFP sublayer") && checkSublayerIdentity(layer.get(), key, weight)
                 && catalogMatches(sameBlob(layer->providerData, blob(marker)), "sublayer provider data");
+    }
+
+    std::optional<QByteArray> readCatalogOwnerDigest(HANDLE engine)
+    {
+        FWPM_SUBLAYER0 *raw = nullptr;
+        const DWORD status = FwpmSubLayerGetByKey0(engine, &ownershipKey, &raw);
+        const WfpMemory<FWPM_SUBLAYER0> layer(raw);
+        if (status == static_cast<DWORD>(FWP_E_SUBLAYER_NOT_FOUND)) {
+            return QByteArray {};
+        }
+        const auto size = static_cast<UINT32>(QCryptographicHash::hashLength(QCryptographicHash::Sha256));
+        if (!success(status, "read WFP ownership sublayer")
+            || !checkSublayerIdentity(layer.get(), ownershipKey, ownershipWeight)
+            || !catalogMatches(layer->providerData.data && layer->providerData.size == size, "owner digest length")) {
+            return std::nullopt;
+        }
+        return QByteArray(reinterpret_cast<const char *>(layer->providerData.data), layer->providerData.size);
+    }
+
+    bool removeOwnershipSublayer(HANDLE engine)
+    {
+        return success(FwpmSubLayerDeleteByKey0(engine, &ownershipKey), "remove owned WFP ownership sublayer");
     }
 
     bool addProvider(HANDLE engine, const QByteArray &marker)
@@ -653,17 +683,28 @@ namespace
                 && manageStaticFilters(engine, policy, CatalogAction::verify);
     }
 
-    bool armStaticCatalog(HANDLE engine, const Policy &policy)
+    bool verifyOwnedCatalog(HANDLE engine, const Policy &policy, const QByteArray &ownerDigest)
+    {
+        return verifyStaticCatalog(engine, policy) && checkSublayer(engine, ownershipKey, ownershipWeight, ownerDigest);
+    }
+
+    bool armStaticCatalog(HANDLE engine, const Policy &policy, const QByteArray &ownerDigest, bool recovering)
     {
         Transaction transaction(engine);
         if (!transaction) {
             return false;
         }
+        const auto previousOwner = readCatalogOwnerDigest(engine);
+        if (!previousOwner) {
+            return false;
+        }
         FWPM_PROVIDER0 *raw = nullptr;
         const DWORD status = FwpmProviderGetByKey0(engine, &providerKey, &raw);
         const WfpMemory<FWPM_PROVIDER0> existing(raw);
-        if (status == static_cast<DWORD>(FWP_E_PROVIDER_NOT_FOUND)) {
-            if (!addProvider(engine, policy.marker) || !addSublayer(engine, guardKey, guardWeight, &policy.marker)
+        const bool creating = status == static_cast<DWORD>(FWP_E_PROVIDER_NOT_FOUND);
+        if (creating) {
+            if (!catalogMatches(previousOwner->isEmpty(), "owner without provider")
+                || !addProvider(engine, policy.marker) || !addSublayer(engine, guardKey, guardWeight, &policy.marker)
                 || !addSublayer(engine, reservationKey, reservationWeight, &policy.marker)
                 || !manageStaticFilters(engine, policy, CatalogAction::add)) {
                 return false;
@@ -671,7 +712,19 @@ namespace
         } else if (!success(status, "find WFP policy provider")) {
             return false;
         }
-        return verifyStaticCatalog(engine, policy) && transaction.commit();
+        if (!verifyStaticCatalog(engine, policy)) {
+            return false;
+        }
+        if (!creating && recovering) {
+            return catalogMatches(*previousOwner == ownerDigest, "owner proof") && transaction.commit();
+        }
+        if (*previousOwner != ownerDigest
+            && ((!previousOwner->isEmpty() && !removeOwnershipSublayer(engine))
+                || !addSublayer(engine, ownershipKey, ownershipWeight, &ownerDigest)
+                || !checkSublayer(engine, ownershipKey, ownershipWeight, ownerDigest))) {
+            return false;
+        }
+        return transaction.commit();
     }
 
     bool checkCatalogFilterForRemoval(const FWPM_FILTER0 &filter, const QByteArray &marker)
@@ -764,9 +817,10 @@ namespace
                 "enumerate WFP layers");
     }
 
-    bool removeCatalogObjects(HANDLE engine)
+    bool removeCatalogObjects(HANDLE engine, bool hasOwner)
     {
-        return success(FwpmSubLayerDeleteByKey0(engine, &reservationKey), "remove owned WFP reservation sublayer")
+        return (!hasOwner || removeOwnershipSublayer(engine))
+                && success(FwpmSubLayerDeleteByKey0(engine, &reservationKey), "remove owned WFP reservation sublayer")
                 && success(FwpmSubLayerDeleteByKey0(engine, &guardKey), "remove owned WFP guard sublayer")
                 && success(FwpmProviderDeleteByKey0(engine, &providerKey), "remove owned WFP provider");
     }
@@ -910,6 +964,7 @@ struct WindowsAppIncludeFilters::State
     Engine guard;
     Engine active;
     Policy policy;
+    QByteArray ownerDigest;
 };
 
 WindowsAppIncludeFilters::WindowsAppIncludeFilters() : m_state(std::make_unique<State>())
@@ -922,28 +977,35 @@ WindowsAppIncludeFilters::~WindowsAppIncludeFilters()
 }
 
 bool WindowsAppIncludeFilters::arm(const QStringList &absoluteExePaths, const QHostAddress &reservedIpv4,
-                                   const QHostAddress &reservedIpv6)
+                                   const QHostAddress &reservedIpv6, const QByteArray &owner, bool recovering)
 {
     QMutexLocker lock(&m_state->mutex);
     auto policy = preparePolicy(absoluteExePaths, reservedIpv4, reservedIpv6);
-    if (!policy) {
-        return success(ERROR_INVALID_PARAMETER, "validate selected applications and reserved addresses");
+    if (!policy || owner.size() != ownerSize) {
+        return success(ERROR_INVALID_PARAMETER, "validate application include policy and owner");
     }
+    auto digest = QCryptographicHash::hash(owner, QCryptographicHash::Sha256);
     if (m_state->guard) {
-        return (policy->marker == m_state->policy.marker && verifyStaticCatalog(m_state->guard.get(), *policy))
+        if (policy->marker != m_state->policy.marker || digest != m_state->ownerDigest) {
+            return success(ERROR_INVALID_STATE, "verify existing application include policy");
+        }
+        const auto engine = m_state->guard.get();
+        Transaction transaction(engine);
+        return (transaction && verifyOwnedCatalog(engine, *policy, digest) && transaction.commit())
                 || success(ERROR_INVALID_STATE, "verify existing application include policy");
     }
-    auto owner = acquireOwnership();
-    if (!owner) {
+    auto ownership = acquireOwnership();
+    if (!ownership) {
         return false;
     }
     auto engine = openEngine(false);
-    if (!engine || !armStaticCatalog(engine.get(), *policy)) {
+    if (!engine || !armStaticCatalog(engine.get(), *policy, digest, recovering)) {
         return success(ERROR_INVALID_STATE, "arm application include guard");
     }
-    m_state->owner = std::move(owner);
+    m_state->owner = std::move(ownership);
     m_state->guard = std::move(engine);
     m_state->policy = std::move(*policy);
+    m_state->ownerDigest = std::move(digest);
     return true;
 }
 
@@ -965,7 +1027,7 @@ bool WindowsAppIncludeFilters::activate(quint64 tunnelLuid, const QHostAddress &
         return false;
     }
     Transaction transaction(engine.get());
-    if (!transaction || !verifyStaticCatalog(engine.get(), policy)
+    if (!transaction || !verifyOwnedCatalog(engine.get(), policy, m_state->ownerDigest)
         || !addSublayer(engine.get(), redirectKey, reservationWeight)) {
         return success(ERROR_INVALID_STATE, "verify static guard for WFP permit lease");
     }
@@ -1004,14 +1066,15 @@ bool WindowsAppIncludeFilters::disarm()
     }
     const auto engine = m_state->guard.get();
     Transaction transaction(engine);
-    if (!transaction || !verifyStaticCatalog(engine, m_state->policy)
-        || !manageStaticFilters(engine, m_state->policy, CatalogAction::remove) || !removeCatalogObjects(engine)
+    if (!transaction || !verifyOwnedCatalog(engine, m_state->policy, m_state->ownerDigest)
+        || !manageStaticFilters(engine, m_state->policy, CatalogAction::remove) || !removeCatalogObjects(engine, true)
         || !transaction.commit()) {
         return false;
     }
     m_state->guard.reset();
     m_state->owner.reset();
     m_state->policy = {};
+    m_state->ownerDigest.clear();
     return true;
 }
 
@@ -1027,10 +1090,13 @@ bool WindowsAppIncludeFilters::isDisarmed()
     return status == static_cast<DWORD>(FWP_E_PROVIDER_NOT_FOUND);
 }
 
-bool WindowsAppIncludeFilters::removeOwnedCatalog()
+bool WindowsAppIncludeFilters::removeOwnedCatalog(const QByteArray &owner)
 {
-    const auto owner = acquireOwnership();
-    const auto engine = owner ? openEngine(false) : Engine {};
+    if (!owner.isEmpty() && owner.size() != ownerSize) {
+        return success(ERROR_INVALID_PARAMETER, "validate application include owner");
+    }
+    const auto ownership = acquireOwnership();
+    const auto engine = ownership ? openEngine(false) : Engine {};
     if (!engine) {
         return false;
     }
@@ -1058,6 +1124,16 @@ bool WindowsAppIncludeFilters::removeOwnedCatalog()
         || !checkSublayer(engine.get(), reservationKey, reservationWeight, marker)) {
         return false;
     }
+    const auto ownerDigest = readCatalogOwnerDigest(engine.get());
+    if (!ownerDigest) {
+        return false;
+    }
+    if (!owner.isEmpty()) {
+        const auto proof = QCryptographicHash::hash(owner, QCryptographicHash::Sha256);
+        if (!catalogMatches(*ownerDigest == proof, "owner proof")) {
+            return false;
+        }
+    }
     std::vector<GUID> filters;
     if (!collectCatalogFilters(engine.get(), marker, filters)) {
         return false;
@@ -1067,5 +1143,5 @@ bool WindowsAppIncludeFilters::removeOwnedCatalog()
             return false;
         }
     }
-    return removeCatalogObjects(engine.get()) && transaction.commit();
+    return removeCatalogObjects(engine.get(), !ownerDigest->isEmpty()) && transaction.commit();
 }
