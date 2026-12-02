@@ -59,7 +59,7 @@ public slots:
     bool deactivateDevice(const QString &serverId);
     bool deactivateExternalDevice(const QString &serverId, const QString &uuid, const QString &serverCountryCode);
 
-    void validateConfig();
+    void validateConfig(quint64 attempt = 0);
 
     void setCurrentProtocol(const QString &serverId, const QString &protocolName);
     bool isVlessProtocol(const QString &serverId);
@@ -67,6 +67,7 @@ public slots:
     QStringList availableProtocols(const QString &serverId);
 
     bool isCaptchaAwaitingUser() const;
+    void cancelPendingConnectionCaptcha();
     void onCaptchaSolved(const QString &captchaId, const QString &solution);
     void onRefreshCaptchaRequested();
 
@@ -81,7 +82,7 @@ public slots:
     void updateApiDevicesModel();
 
 signals:
-    void configValidated(bool isValid);
+    void configValidated(bool isValid, quint64 attempt);
     void errorOccurred(ErrorCode errorCode);
     void trialEmailError(const QString &message);
     void subscriptionExpiredOnServer();
@@ -129,6 +130,7 @@ private:
         bool reloadServiceConfig = false;
         bool wasSubscriptionExpired = false;
         bool fromValidateConfig = false;
+        quint64 connectionAttempt = 0;
         SubscriptionController::ProtocolData updateProtocolData;
 
         bool isPending = false;
@@ -136,7 +138,7 @@ private:
 
 private:
     void emitUpdateSuccess(bool wasSubscriptionExpired, bool reloadServiceConfig, const QString &newCountryName);
-    void finishCaptchaFlow();
+    void finishCaptchaFlow(bool validated = false);
     void emitCaptchaUpdateSuccess();
     void resolveUpdateCaptcha(const QString &captchaId, const QString &solution);
 

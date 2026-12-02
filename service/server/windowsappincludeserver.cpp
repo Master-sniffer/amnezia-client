@@ -74,18 +74,37 @@ WindowsAppIncludeServer::WindowsAppIncludeServer(QObject *parent) : WindowsAppIn
             }
         }
     });
+    m_componentsAvailable = WindowsAppInclude::isAvailable();
     m_listener.setSocketOptions(QLocalServer::WorldAccessOption);
     m_listener.listen(windowsinclude::pipeName);
 }
 
 bool WindowsAppIncludeServer::isAvailable()
 {
-    return m_listener.isListening() && m_remotingEnabled && WindowsAppInclude::isAvailable();
+    if (!m_componentsAvailable) {
+        m_componentsAvailable = WindowsAppInclude::isAvailable();
+    }
+    return m_listener.isListening() && m_remotingEnabled && m_componentsAvailable;
 }
 
 quint64 WindowsAppIncludeServer::instanceId()
 {
     return m_instanceId;
+}
+
+WindowsAppIncludeStart WindowsAppIncludeServer::guardApplications(const QStringList &applications, const QByteArray &owner)
+{
+    if (KillSwitch::instance()->isStrictKillSwitchEnabled()) {
+        return WindowsAppIncludeStart(0, amnezia::ErrorCode::AppSplitIncludeConflictingSettings);
+    }
+    const auto generation = isAvailable() ? m_session.guardApplications(applications, owner) : 0;
+    return WindowsAppIncludeStart(
+            generation, generation != 0 ? amnezia::ErrorCode::NoError : amnezia::ErrorCode::AppSplitIncludeUnavailable);
+}
+
+bool WindowsAppIncludeServer::cancelPreparation(const QByteArray &owner)
+{
+    return m_session.cancelPreparation(owner);
 }
 
 WindowsAppIncludeStart WindowsAppIncludeServer::startAwg(const QStringList &applications, const QByteArray &encoded,

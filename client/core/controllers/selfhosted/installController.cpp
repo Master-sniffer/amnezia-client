@@ -513,24 +513,24 @@ ErrorCode InstallController::validateAndPrepareConfig(const QString &serverId)
     return ErrorCode::NoError;
 }
 
-void InstallController::validateConfig(const QString &serverId)
+void InstallController::validateConfig(const QString &serverId, quint64 attempt)
 {
     QFuture<ErrorCode> future = QtConcurrent::run([this, serverId]() {
         return validateAndPrepareConfig(serverId);
     });
 
     auto *watcher = new QFutureWatcher<ErrorCode>(this);
-    connect(watcher, &QFutureWatcher<ErrorCode>::finished, this, [this, watcher]() {
+    connect(watcher, &QFutureWatcher<ErrorCode>::finished, this, [this, watcher, attempt]() {
         ErrorCode errorCode = watcher->result();
         watcher->deleteLater();
 
         if (errorCode == ErrorCode::NoError) {
-            emit configValidated(true);
+            emit configValidated(true, attempt);
             return;
         }
 
         emit validationErrorOccurred(errorCode);
-        emit configValidated(false);
+        emit configValidated(false, attempt);
     });
     watcher->setFuture(future);
 }

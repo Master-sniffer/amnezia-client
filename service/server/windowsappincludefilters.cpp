@@ -55,6 +55,13 @@ namespace
     constexpr GUID arrivalKey { 0x618a9b6d, 0x386b, 0x4136, { 0xad, 0x6e, 0xb5, 0x15, 0x87, 0xcf, 0xb1, 0xcd } };
     constexpr GUID flagsKey { 0x632ce23b, 0x5167, 0x435c, { 0x86, 0xd7, 0xe9, 0x03, 0x68, 0x4a, 0xa8, 0x0c } };
 
+    using Claim = WindowsAppIncludeFilters::Claim;
+
+    QByteArray preparationProof(const QByteArray &ownerDigest)
+    {
+        return 'P' + ownerDigest;
+    }
+
     struct AuthorizationLayer
     {
         GUID key;
@@ -487,7 +494,11 @@ namespace
         const auto size = static_cast<UINT32>(QCryptographicHash::hashLength(QCryptographicHash::Sha256));
         if (!success(status, "read WFP ownership sublayer")
             || !checkSublayerIdentity(layer.get(), ownershipKey, ownershipWeight)
-            || !catalogMatches(layer->providerData.data && layer->providerData.size == size, "owner digest length")) {
+            || !catalogMatches(
+                    layer->providerData.data
+                            && (layer->providerData.size == size
+                                || (layer->providerData.size == size + 1 && layer->providerData.data[0] == 'P')),
+                    "owner digest length")) {
             return std::nullopt;
         }
         return QByteArray(reinterpret_cast<const char *>(layer->providerData.data), layer->providerData.size);
@@ -688,7 +699,25 @@ namespace
         return verifyStaticCatalog(engine, policy) && checkSublayer(engine, ownershipKey, ownershipWeight, ownerDigest);
     }
 
-    bool armStaticCatalog(HANDLE engine, const Policy &policy, const QByteArray &ownerDigest, bool recovering)
+    bool claimCatalogOwner(HANDLE engine, const QByteArray &previous, const QByteArray &ownerDigest, Claim claim,
+                           bool creating)
+    {
+        const auto preparation = preparationProof(ownerDigest);
+        const auto &wanted = claim == Claim::Prepare ? preparation : ownerDigest;
+        if (previous == wanted) {
+            return true;
+        }
+        if (!creating && (claim != Claim::Start || previous.size() > ownerDigest.size())) {
+            if (claim == Claim::Prepare || !catalogMatches(previous == preparation, "owner proof")) {
+                return false;
+            }
+        }
+        return (previous.isEmpty() || removeOwnershipSublayer(engine))
+                && addSublayer(engine, ownershipKey, ownershipWeight, &wanted)
+                && checkSublayer(engine, ownershipKey, ownershipWeight, wanted);
+    }
+
+    bool armStaticCatalog(HANDLE engine, const Policy &policy, const QByteArray &ownerDigest, Claim claim)
     {
         Transaction transaction(engine);
         if (!transaction) {
@@ -715,16 +744,7 @@ namespace
         if (!verifyStaticCatalog(engine, policy)) {
             return false;
         }
-        if (!creating && recovering) {
-            return catalogMatches(*previousOwner == ownerDigest, "owner proof") && transaction.commit();
-        }
-        if (*previousOwner != ownerDigest
-            && ((!previousOwner->isEmpty() && !removeOwnershipSublayer(engine))
-                || !addSublayer(engine, ownershipKey, ownershipWeight, &ownerDigest)
-                || !checkSublayer(engine, ownershipKey, ownershipWeight, ownerDigest))) {
-            return false;
-        }
-        return transaction.commit();
+        return claimCatalogOwner(engine, *previousOwner, ownerDigest, claim, creating) && transaction.commit();
     }
 
     bool checkCatalogFilterForRemoval(const FWPM_FILTER0 &filter, const QByteArray &marker)
@@ -977,35 +997,45 @@ WindowsAppIncludeFilters::~WindowsAppIncludeFilters()
 }
 
 bool WindowsAppIncludeFilters::arm(const QStringList &absoluteExePaths, const QHostAddress &reservedIpv4,
-                                   const QHostAddress &reservedIpv6, const QByteArray &owner, bool recovering)
+                                   const QHostAddress &reservedIpv6, const QByteArray &owner, Claim claim)
 {
     QMutexLocker lock(&m_state->mutex);
+    if (owner.size() != ownerSize) {
+        return false;
+    }
     auto policy = preparePolicy(absoluteExePaths, reservedIpv4, reservedIpv6);
-    if (!policy || owner.size() != ownerSize) {
+    if (!policy) {
         return success(ERROR_INVALID_PARAMETER, "validate application include policy and owner");
     }
-    auto digest = QCryptographicHash::hash(owner, QCryptographicHash::Sha256);
+    const auto digest = QCryptographicHash::hash(owner, QCryptographicHash::Sha256);
+    const auto preparation = preparationProof(digest);
+    const auto &wanted = claim == Claim::Prepare ? preparation : digest;
     if (m_state->guard) {
-        if (policy->marker != m_state->policy.marker || digest != m_state->ownerDigest) {
+        if (policy->marker != m_state->policy.marker
+            || (m_state->ownerDigest != wanted && (claim == Claim::Prepare || m_state->ownerDigest != preparation))) {
             return success(ERROR_INVALID_STATE, "verify existing application include policy");
         }
         const auto engine = m_state->guard.get();
         Transaction transaction(engine);
-        return (transaction && verifyOwnedCatalog(engine, *policy, digest) && transaction.commit())
-                || success(ERROR_INVALID_STATE, "verify existing application include policy");
+        if (!transaction || !verifyOwnedCatalog(engine, *policy, m_state->ownerDigest)
+            || !claimCatalogOwner(engine, m_state->ownerDigest, digest, claim, false) || !transaction.commit()) {
+            return success(ERROR_INVALID_STATE, "verify existing application include policy");
+        }
+        m_state->ownerDigest = wanted;
+        return true;
     }
     auto ownership = acquireOwnership();
     if (!ownership) {
         return false;
     }
     auto engine = openEngine(false);
-    if (!engine || !armStaticCatalog(engine.get(), *policy, digest, recovering)) {
+    if (!engine || !armStaticCatalog(engine.get(), *policy, digest, claim)) {
         return success(ERROR_INVALID_STATE, "arm application include guard");
     }
     m_state->owner = std::move(ownership);
     m_state->guard = std::move(engine);
     m_state->policy = std::move(*policy);
-    m_state->ownerDigest = std::move(digest);
+    m_state->ownerDigest = wanted;
     return true;
 }
 
@@ -1090,9 +1120,9 @@ bool WindowsAppIncludeFilters::isDisarmed()
     return status == static_cast<DWORD>(FWP_E_PROVIDER_NOT_FOUND);
 }
 
-bool WindowsAppIncludeFilters::removeOwnedCatalog(const QByteArray &owner)
+bool WindowsAppIncludeFilters::removeOwnedCatalog(const QByteArray &owner, bool preparationOnly)
 {
-    if (!owner.isEmpty() && owner.size() != ownerSize) {
+    if ((preparationOnly || !owner.isEmpty()) && owner.size() != ownerSize) {
         return success(ERROR_INVALID_PARAMETER, "validate application include owner");
     }
     const auto ownership = acquireOwnership();
@@ -1130,7 +1160,10 @@ bool WindowsAppIncludeFilters::removeOwnedCatalog(const QByteArray &owner)
     }
     if (!owner.isEmpty()) {
         const auto proof = QCryptographicHash::hash(owner, QCryptographicHash::Sha256);
-        if (!catalogMatches(*ownerDigest == proof, "owner proof")) {
+        if (preparationOnly && *ownerDigest == proof) {
+            return true;
+        }
+        if (!catalogMatches(*ownerDigest == proof || *ownerDigest == preparationProof(proof), "owner proof")) {
             return false;
         }
     }

@@ -19,6 +19,10 @@
 
 using namespace amnezia;
 
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+class WindowsAppIncludePreparation;
+#endif
+
 class ConnectionController : public QObject
 {
     Q_OBJECT
@@ -35,6 +39,9 @@ public:
                                DockerContainer& container);
 
     ErrorCode isConnectionSupported(const QString &serverId) const;
+    ErrorCode guardSelectedApps(const QString &serverId);
+    bool hasPreparedApps() const;
+    void cancelAppPreparation();
 
     ErrorCode openConnection(const QString &serverId);
 
@@ -67,7 +74,8 @@ public:
 signals:
     void connectionStateChanged(Vpn::ConnectionState state);
     void connectionRejected(amnezia::ErrorCode error);
-    void openConnectionRequested(const QString &serverId, DockerContainer container, const QJsonObject &vpnConfiguration);
+    void openConnectionRequested(const QString &serverId, DockerContainer container,
+                                 const QJsonObject &vpnConfiguration, const QByteArray &appIncludeOwner = {});
     void closeConnectionRequested();
     void killSwitchModeChangedRequested(bool enabled);
 
@@ -81,6 +89,9 @@ private:
     SecureServersRepository* m_serversRepository;
     SecureAppSettingsRepository* m_appSettingsRepository;
     VpnConnection* m_vpnConnection;
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+    WindowsAppIncludePreparation *m_appPreparation = nullptr;
+#endif
 };
 
 #endif

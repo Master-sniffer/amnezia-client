@@ -31,7 +31,10 @@ public:
     QString connectionStateText() const;
 
 public slots:
+    void prepareConnectPress();
+    void cancelConnectPress();
     void toggleConnection();
+    void completeConfigValidation(bool valid, quint64 attempt);
 
     void openConnection();
     void closeConnection();
@@ -50,7 +53,7 @@ signals:
 
     void connectButtonClicked();
     void preparingConfig();
-    void prepareConfig();
+    void prepareConfig(quint64 attempt = 0);
     void unsupportedConnectDrawerRequested();
     void noInstalledContainers();
 
@@ -64,6 +67,9 @@ private:
     bool m_isConnectionInProgress = false;
     QString m_connectionStateText = tr("Connect");
 
+    quint64 m_nextAttempt = 0;
+    quint64 m_pendingAttempt = 0;
+    QString m_validationServer;
     Vpn::ConnectionState m_state;
 };
 

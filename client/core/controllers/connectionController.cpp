@@ -1,5 +1,9 @@
 #include "connectionController.h"
 
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+    #include "core/protocols/windowsAppIncludeProtocol.h"
+#endif
+
 #include <QJsonDocument>
 
 #include "core/configurators/configuratorBase.h"
@@ -28,6 +32,27 @@ ConnectionController::ConnectionController(SecureServersRepository* serversRepos
       m_appSettingsRepository(appSettingsRepository),
       m_vpnConnection(vpnConnection)
 {
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+    m_appPreparation = new WindowsAppIncludePreparation(this);
+    if (m_appSettingsRepository) {
+        const auto warmUp = [this] {
+            if (m_appSettingsRepository->isAppsSplitTunnelingEnabled()
+                && m_appSettingsRepository->appsRouteMode() == AppsRouteMode::VpnOnlyForwardApps) {
+                m_appPreparation->warmUp();
+            }
+        };
+        connect(m_appSettingsRepository, &SecureAppSettingsRepository::appsSplitTunnelingEnabledChanged, this, warmUp,
+                Qt::QueuedConnection);
+        connect(m_appSettingsRepository, &SecureAppSettingsRepository::appsRouteModeChanged, this, warmUp,
+                Qt::QueuedConnection);
+        QTimer::singleShot(0, this, warmUp);
+    }
+    connect(m_vpnConnection, &VpnConnection::appPreparationFinished, this, [this](const QByteArray &owner) {
+        if (!owner.isEmpty() && m_appPreparation->owner() == owner) {
+            cancelAppPreparation();
+        }
+    });
+#endif
     connect(m_vpnConnection, &VpnConnection::connectionStateChanged, this, &ConnectionController::connectionStateChanged);
     connect(m_vpnConnection, &VpnConnection::connectionRejected, this, &ConnectionController::connectionRejected);
     connect(this, &ConnectionController::openConnectionRequested, m_vpnConnection, &VpnConnection::connectToVpn, Qt::QueuedConnection);
@@ -98,6 +123,70 @@ ErrorCode ConnectionController::defaultContainerForServer(const QString &serverI
     default:
         return ErrorCode::InternalError;
     }
+}
+
+ErrorCode ConnectionController::guardSelectedApps(const QString &serverId)
+{
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+    if (!m_appSettingsRepository) {
+        return ErrorCode::InternalError;
+    }
+    if (!m_appSettingsRepository->isAppsSplitTunnelingEnabled()
+        || m_appSettingsRepository->appsRouteMode() != AppsRouteMode::VpnOnlyForwardApps) {
+        return hasPreparedApps() ? ErrorCode::AppSplitIncludeUnavailable : ErrorCode::NoError;
+    }
+    const auto paths = WindowsAppIncludeProtocol::applicationPaths(
+            m_appSettingsRepository->vpnApps(AppsRouteMode::VpnOnlyForwardApps));
+    if (paths.isEmpty()) {
+        return ErrorCode::AppSplitIncludeEmpty;
+    }
+    if (m_appSettingsRepository->isSitesSplitTunnelingEnabled() || m_appSettingsRepository->isStrictKillSwitchEnabled()) {
+        return ErrorCode::AppSplitIncludeConflictingSettings;
+    }
+    if (hasPreparedApps()) {
+        return m_appPreparation->matches(serverId, paths) ? ErrorCode::NoError : ErrorCode::AppSplitIncludeUnavailable;
+    }
+    if (serverId.isEmpty() || !m_serversRepository) {
+        return ErrorCode::InternalError;
+    }
+    DockerContainer container = DockerContainer::None;
+    const auto kind = m_serversRepository->serverKind(serverId);
+    if (serverConfigUtils::isLegacyApiSubscription(kind)) {
+        return ErrorCode::LegacyApiV1NotSupportedError;
+    }
+    if (const auto error = defaultContainerForServer(serverId, container); error != ErrorCode::NoError) {
+        const auto capability =
+                m_vpnConnection ? m_vpnConnection->appSplitTunnelingError() : ErrorCode::AppSplitIncludeUnavailable;
+        return capability == ErrorCode::NoError ? error : capability;
+    }
+    if (container == DockerContainer::None) {
+        if (!serverConfigUtils::isApiV2Subscription(kind)) {
+            return ErrorCode::NoInstalledContainersError;
+        }
+    } else if (!WindowsAppIncludeProtocol::supports(container)) {
+        return ErrorCode::AppSplitIncludeUnsupportedProfile;
+    }
+    return m_appPreparation->reserve(serverId, paths);
+#else
+    Q_UNUSED(serverId)
+    return ErrorCode::NoError;
+#endif
+}
+
+bool ConnectionController::hasPreparedApps() const
+{
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+    return !m_appPreparation->owner().isEmpty();
+#else
+    return false;
+#endif
+}
+
+void ConnectionController::cancelAppPreparation()
+{
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+    m_appPreparation->cancel();
+#endif
 }
 
 ErrorCode ConnectionController::isConnectionSupported(const QString &serverId) const
@@ -223,8 +312,13 @@ ErrorCode ConnectionController::prepareConnection(const QString &serverId,
 
 ErrorCode ConnectionController::openConnection(const QString &serverId)
 {
+    if (const auto error = guardSelectedApps(serverId); error != ErrorCode::NoError) {
+        cancelAppPreparation();
+        return error;
+    }
     if (m_vpnConnection) {
         if (const auto error = m_vpnConnection->appSplitTunnelingError(); error != ErrorCode::NoError) {
+            cancelAppPreparation();
             return error;
         }
     }
@@ -234,12 +328,14 @@ ErrorCode ConnectionController::openConnection(const QString &serverId)
 
     ErrorCode errorCode = prepareConnection(serverId, vpnConfiguration, container);
     if (errorCode != ErrorCode::NoError) {
+        cancelAppPreparation();
         return errorCode;
     }
 
     if (m_vpnConnection) {
         errorCode = m_vpnConnection->appSplitTunnelingError(container);
         if (errorCode != ErrorCode::NoError) {
+            cancelAppPreparation();
             return errorCode;
         }
     }
@@ -248,7 +344,12 @@ ErrorCode ConnectionController::openConnection(const QString &serverId)
         PayloadSender::sendAll(apiV2->sendPayload);
     }
 
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+    const auto owner = m_appPreparation->owner();
+    emit openConnectionRequested(serverId, container, vpnConfiguration, owner);
+#else
     emit openConnectionRequested(serverId, container, vpnConfiguration);
+#endif
     return ErrorCode::NoError;
 }
 

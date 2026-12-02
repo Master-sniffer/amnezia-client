@@ -375,6 +375,7 @@ struct WindowsAppInclude::NetworkState
 
 WindowsAppInclude::WindowsAppInclude(QObject *parent)
     : QObject(parent),
+      m_generation(QRandomGenerator::system()->generate64() | 1),
       m_filters(std::make_unique<WindowsAppIncludeFilters>()),
       m_network(std::make_unique<NetworkState>())
 {
@@ -419,9 +420,46 @@ bool WindowsAppInclude::isAvailable()
             && driverAvailable(false);
 }
 
+bool WindowsAppInclude::canPrepare(const QByteArray &owner) const
+{
+    return owner.size() == 16
+            && (m_state == State::Idle || (m_state == State::Guarded && m_preparing && m_owner == owner));
+}
+
+void WindowsAppInclude::claimGuard(const QByteArray &owner)
+{
+    if (m_state == State::Idle) {
+        m_generation += 2;
+        m_owner = owner;
+        setState(State::Guarded);
+    }
+}
+
+quint64 WindowsAppInclude::guardApplications(const QStringList &absoluteExePaths, const QByteArray &owner)
+{
+    if (!canPrepare(owner)
+        || !m_filters->arm(absoluteExePaths, reservedIpv4, reservedIpv6, owner, WindowsAppIncludeFilters::Claim::Prepare)) {
+        return 0;
+    }
+    m_preparing = true;
+    claimGuard(owner);
+    return m_generation;
+}
+
+bool WindowsAppInclude::cancelPreparation(const QByteArray &owner)
+{
+    if (owner.size() != 16) {
+        return false;
+    }
+    if (m_state == State::Idle) {
+        return WindowsAppIncludeFilters::removeOwnedCatalog(owner, true);
+    }
+    return owner == m_owner && (!m_preparing || stop(owner));
+}
+
 quint64 WindowsAppInclude::begin(const QStringList &absoluteExePaths, const QByteArray &owner, bool recovering)
 {
-    if (m_state != State::Idle || owner.size() != 16 || absoluteExePaths.isEmpty() || absoluteExePaths.size() > 256) {
+    if (!canPrepare(owner) || absoluteExePaths.isEmpty() || absoluteExePaths.size() > 256) {
         qWarning("Application include could not start a new session");
         return 0;
     }
@@ -435,14 +473,14 @@ quint64 WindowsAppInclude::begin(const QStringList &absoluteExePaths, const QByt
         qWarning("Application include could not load its networking components");
         return 0;
     }
-    if (!m_filters->arm(absoluteExePaths, reservedIpv4, reservedIpv6, owner, recovering)) {
+    if (!m_filters->arm(absoluteExePaths, reservedIpv4, reservedIpv6, owner,
+                        recovering ? WindowsAppIncludeFilters::Claim::Recover : WindowsAppIncludeFilters::Claim::Start)) {
         qWarning("Application include could not arm the application guard");
         return 0;
     }
     m_network = std::move(network);
-    m_owner = owner;
-    m_generation = QRandomGenerator::system()->generate64() | 1;
-    setState(State::Guarded);
+    m_preparing = false;
+    claimGuard(owner);
     return m_generation;
 }
 
@@ -450,7 +488,7 @@ quint64 WindowsAppInclude::prepareXray(const QStringList &absoluteExePaths, quin
                                        const QString &password, const QByteArray &owner, bool recovering)
 {
     auto &xray = Xray::getInstance();
-    if (m_state != State::Idle || !xray.reserveForAppInclude(port, username, password)) {
+    if (!canPrepare(owner) || !xray.reserveForAppInclude(port, username, password)) {
         return 0;
     }
     const auto generation = begin(absoluteExePaths, owner, recovering);
@@ -749,10 +787,9 @@ bool WindowsAppInclude::stop(const QByteArray &owner)
     if (!clearDataplane() || !m_filters->disarm()) {
         return false;
     }
-    const auto generation = std::exchange(m_generation, 0);
+    m_preparing = false;
     m_owner.clear();
-    m_state = State::Idle;
-    emit stateChanged(generation, State::Idle);
+    setState(State::Idle);
     return true;
 }
 

@@ -8,7 +8,7 @@
 
 namespace windowsinclude
 {
-    inline constexpr QLatin1String pipeName("amnezia-windows-app-include-v3");
+    inline constexpr QLatin1String pipeName("amnezia-windows-app-include-v4");
     inline constexpr QLatin1String awgListenPort("ListenPort");
     inline constexpr qsizetype maxAwgProfileBytes = 1024 * 1024;
 

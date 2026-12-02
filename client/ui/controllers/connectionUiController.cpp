@@ -22,15 +22,23 @@ ConnectionUiController::ConnectionUiController(ConnectionController* connectionC
     connect(m_connectionController, &ConnectionController::connectionRejected, this,
             &ConnectionUiController::notifyConnectionBlocked);
 
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+    connect(this, &ConnectionUiController::connectButtonClicked, this, &ConnectionUiController::toggleConnection);
+#else
     connect(this, &ConnectionUiController::connectButtonClicked, this, &ConnectionUiController::toggleConnection, Qt::QueuedConnection);
+#endif
 
     m_state = Vpn::ConnectionState::Disconnected;
 }
 
 void ConnectionUiController::openConnection()
 {
+    if (m_pendingAttempt != 0 && m_state == Vpn::ConnectionState::Preparing) {
+        return;
+    }
     const QString serverId = m_serversController->getDefaultServerId();
     if (serverId.isEmpty()) {
+        m_connectionController->cancelAppPreparation();
         m_connectionController->setConnectionState(Vpn::ConnectionState::Disconnected);
         return;
     }
@@ -39,12 +47,18 @@ void ConnectionUiController::openConnection()
 
     if (errorCode != ErrorCode::NoError) {
         notifyConnectionBlocked(errorCode);
-        return;
     }
 }
 
 void ConnectionUiController::closeConnection()
 {
+    if (m_pendingAttempt != 0) {
+        m_pendingAttempt = 0;
+        m_validationServer.clear();
+        m_connectionController->cancelAppPreparation();
+        m_connectionController->setConnectionState(Vpn::ConnectionState::Disconnected);
+        return;
+    }
     m_connectionController->closeConnection();
 }
 
@@ -123,35 +137,93 @@ QString ConnectionUiController::connectionStateText() const
     return m_connectionStateText;
 }
 
+void ConnectionUiController::prepareConnectPress()
+{
+    if (!isConnected() && !isConnectionInProgress()) {
+        m_connectionController->guardSelectedApps(m_serversController->getDefaultServerId());
+    }
+}
+
+void ConnectionUiController::cancelConnectPress()
+{
+    if (!isConnected() && !isConnectionInProgress()) {
+        m_connectionController->cancelAppPreparation();
+    }
+}
+
 void ConnectionUiController::toggleConnection()
 {
     if (m_state == Vpn::ConnectionState::Preparing) {
-        emit preparingConfig();
+        if (m_pendingAttempt != 0 || m_connectionController->hasPreparedApps()) {
+            closeConnection();
+        } else {
+            emit preparingConfig();
+        }
+        return;
+    }
+    if (isConnectionInProgress() || isConnected()) {
+        closeConnection();
         return;
     }
 
-    if (isConnectionInProgress()) {
-        closeConnection();
-    } else if (isConnected()) {
-        closeConnection();
-    } else {
-        const QString serverId = m_serversController->getDefaultServerId();
-        if (serverId.isEmpty()) {
-            return;
-        }
-
-        const ErrorCode errorCode = m_connectionController->isConnectionSupported(serverId);
-        if (errorCode != ErrorCode::NoError) {
-            notifyConnectionBlocked(errorCode);
-            return;
-        }
-
-        emit prepareConfig();
+    m_pendingAttempt = 0;
+    m_validationServer.clear();
+    const QString serverId = m_serversController->getDefaultServerId();
+    if (serverId.isEmpty()) {
+        m_connectionController->cancelAppPreparation();
+        return;
     }
+
+    auto error = m_connectionController->guardSelectedApps(serverId);
+    if (error == ErrorCode::NoError) {
+        error = m_connectionController->isConnectionSupported(serverId);
+    }
+    if (error != ErrorCode::NoError) {
+        m_connectionController->cancelAppPreparation();
+        notifyConnectionBlocked(error);
+        return;
+    }
+    if (m_connectionController->hasPreparedApps()) {
+        m_pendingAttempt = ++m_nextAttempt;
+        m_validationServer = serverId;
+    }
+    emit prepareConfig(m_pendingAttempt);
+}
+
+void ConnectionUiController::completeConfigValidation(bool valid, quint64 attempt)
+{
+    if (attempt != m_pendingAttempt) {
+        return;
+    }
+    if (attempt != 0 && m_validationServer != m_serversController->getDefaultServerId()) {
+        closeConnection();
+        return;
+    }
+    if (!valid) {
+        m_pendingAttempt = 0;
+        m_validationServer.clear();
+        m_connectionController->cancelAppPreparation();
+        m_connectionController->setConnectionState(Vpn::ConnectionState::Disconnected);
+        return;
+    }
+    if (attempt != 0) {
+        const auto error = m_connectionController->guardSelectedApps(m_validationServer);
+        if (error != ErrorCode::NoError || !m_connectionController->hasPreparedApps()) {
+            closeConnection();
+            notifyConnectionBlocked(error == ErrorCode::NoError ? ErrorCode::AppSplitIncludeUnavailable : error);
+            return;
+        }
+    }
+    m_pendingAttempt = 0;
+    m_validationServer.clear();
+    openConnection();
 }
 
 void ConnectionUiController::notifyConnectionBlocked(ErrorCode errorCode)
 {
+    if (m_state == Vpn::ConnectionState::Preparing && m_pendingAttempt == 0) {
+        m_connectionController->setConnectionState(Vpn::ConnectionState::Disconnected);
+    }
     if (errorCode == ErrorCode::LegacyApiV1NotSupportedError) {
         emit unsupportedConnectDrawerRequested();
         return;

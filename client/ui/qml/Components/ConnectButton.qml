@@ -157,6 +157,16 @@ Button {
         cursorShape: Qt.PointingHandCursor
     }
 
+    onPressed: {
+        if (Qt.platform.os === "windows")
+            ConnectionController.prepareConnectPress()
+    }
+
+    onCanceled: {
+        if (Qt.platform.os === "windows")
+            ConnectionController.cancelConnectPress()
+    }
+
     onClicked: {
         ConnectionController.connectButtonClicked()
     }

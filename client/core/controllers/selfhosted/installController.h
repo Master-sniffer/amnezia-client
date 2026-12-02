@@ -86,12 +86,12 @@ public:
 
     ErrorCode validateAndPrepareConfig(const QString &serverId);
 
-    void validateConfig(const QString &serverId);
+    void validateConfig(const QString &serverId, quint64 attempt = 0);
 
     void addEmptyServer(const ServerCredentials &credentials);
 
 signals:
-    void configValidated(bool isValid);
+    void configValidated(bool isValid, quint64 attempt);
     void validationErrorOccurred(ErrorCode errorCode);
 
     void serverIsBusy(const bool isBusy);

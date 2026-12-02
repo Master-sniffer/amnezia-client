@@ -678,14 +678,14 @@ void InstallUiController::addEmptyServer()
     emit installServerFinished(tr("Server added successfully"));
 }
 
-void InstallUiController::validateConfig()
+void InstallUiController::validateConfig(quint64 attempt)
 {
     const QString serverId = m_serversController->getDefaultServerId();
     if (serverId.isEmpty()) {
-        emit configValidated(false);
+        emit configValidated(false, attempt);
         return;
     }
-    m_installController->validateConfig(serverId);
+    m_installController->validateConfig(serverId, attempt);
 }
 
 void InstallUiController::updateProtocols(const QString &serverId, int containerIndex)

@@ -672,23 +672,36 @@ void SubscriptionUiController::emitUpdateSuccess(bool wasSubscriptionExpired, bo
     }
 }
 
-void SubscriptionUiController::finishCaptchaFlow()
+void SubscriptionUiController::cancelPendingConnectionCaptcha()
 {
+    if (m_captchaState.isPending && m_captchaState.connectionAttempt != 0) {
+        finishCaptchaFlow();
+    }
+}
+
+void SubscriptionUiController::finishCaptchaFlow(bool validated)
+{
+    const auto attempt = m_captchaState.connectionAttempt;
     m_captchaState.isPending = false;
+    m_captchaState.connectionAttempt = 0;
     emit captchaFlowDismissRequested();
+    if (attempt != 0 && !validated) {
+        emit configValidated(false, attempt);
+    }
 }
 
 void SubscriptionUiController::emitCaptchaUpdateSuccess()
 {
     const bool fromValidateConfig = m_captchaState.fromValidateConfig;
+    const auto attempt = m_captchaState.connectionAttempt;
     const bool wasSubscriptionExpired = m_captchaState.wasSubscriptionExpired;
     const bool reloadServiceConfig = m_captchaState.reloadServiceConfig;
     const QString newCountryName = m_captchaState.newCountryName;
 
-    finishCaptchaFlow();
+    finishCaptchaFlow(true);
 
     if (fromValidateConfig) {
-        emit configValidated(true);
+        emit configValidated(true, attempt);
         return;
     }
     emitUpdateSuccess(wasSubscriptionExpired, reloadServiceConfig, newCountryName);
@@ -718,12 +731,11 @@ bool SubscriptionUiController::deactivateExternalDevice(const QString &serverId,
     return true;
 }
 
-
-void SubscriptionUiController::validateConfig()
+void SubscriptionUiController::validateConfig(quint64 attempt)
 {
     const QString serverId = m_serversController->getDefaultServerId();
     if (serverId.isEmpty()) {
-        emit configValidated(false);
+        emit configValidated(false, attempt);
         return;
     }
 
@@ -738,6 +750,7 @@ void SubscriptionUiController::validateConfig()
         m_captchaState = CaptchaState{};
         m_captchaState.flow = CaptchaFlow::Update;
         m_captchaState.fromValidateConfig = true;
+        m_captchaState.connectionAttempt = attempt;
         m_captchaState.serverId = serverId;
         if (const auto apiV2 = m_serversController->apiV2Config(serverId)) {
             m_captchaState.serverCountryCode = apiV2->apiConfig.serverCountryCode;
@@ -748,7 +761,9 @@ void SubscriptionUiController::validateConfig()
 
         emit captchaRequired(captchaInfo.captchaId, captchaInfo.captchaImageBase64,
                              captchaInfo.hint.isEmpty() ? tr("Enter the digits from the image to continue") : captchaInfo.hint);
-        emit configValidated(false);
+        if (attempt == 0) {
+            emit configValidated(false, attempt);
+        }
         return;
     }
 
@@ -758,10 +773,10 @@ void SubscriptionUiController::validateConfig()
         } else {
             emit errorOccurred(errorCode);
         }
-        emit configValidated(false);
+        emit configValidated(false, attempt);
         return;
     }
-    emit configValidated(true);
+    emit configValidated(true, attempt);
 }
 
 void SubscriptionUiController::setCurrentProtocol(const QString &serverId, const QString &protocolName)

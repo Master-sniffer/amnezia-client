@@ -92,7 +92,7 @@ public slots:
 
     void addEmptyServer();
 
-    void validateConfig();
+    void validateConfig(quint64 attempt = 0);
 
     Q_INVOKABLE void updateProtocols(const QString &serverId, int containerIndex);
 
@@ -140,7 +140,7 @@ signals:
     void cachedProfileCleared(const QString &message);
     void apiConfigRemoved(const QString &message);
 
-    void configValidated(bool isValid);
+    void configValidated(bool isValid, quint64 attempt);
 
 private:
 

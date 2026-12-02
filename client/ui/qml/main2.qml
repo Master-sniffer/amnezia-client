@@ -141,6 +141,8 @@ Window  {
     CaptchaDialogType {
         id: captchaDialog
 
+        onClosed: SubscriptionUiController.cancelPendingConnectionCaptcha()
+
         onCaptchaSolved: function(captchaId, solution) {
             PageController.showBusyIndicator(true)
             Qt.callLater(function() {

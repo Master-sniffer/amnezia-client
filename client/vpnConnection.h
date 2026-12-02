@@ -52,7 +52,8 @@ public:
 
 public slots:
     void setRepositories(SecureServersRepository* serversRepository, SecureAppSettingsRepository* appSettingsRepository);
-    void connectToVpn(const QString &serverId, DockerContainer container, const QJsonObject &vpnConfiguration);
+    void connectToVpn(const QString &serverId, DockerContainer container, const QJsonObject &vpnConfiguration,
+                      const QByteArray &appIncludeOwner = {});
     void reconnectToVpn();
     void disconnectFromVpn();
 
@@ -62,6 +63,9 @@ public slots:
     void setConnectionState(Vpn::ConnectionState state);
 
 signals:
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+    void appPreparationFinished(const QByteArray &owner);
+#endif
     void bytesChanged(quint64 receivedBytes, quint64 sentBytes);
     void connectionStateChanged(Vpn::ConnectionState state);
     void connectionRejected(amnezia::ErrorCode error);

@@ -17,6 +17,8 @@ public:
 
     bool isAvailable() override;
     quint64 instanceId() override;
+    WindowsAppIncludeStart guardApplications(const QStringList &applications, const QByteArray &owner) override;
+    bool cancelPreparation(const QByteArray &owner) override;
     WindowsAppIncludeStart startAwg(const QStringList &applications, const QByteArray &encoded, const QByteArray &owner,
                                     bool recovering) override;
     WindowsAppIncludeStart prepareXray(const QStringList &applications, quint16 port, const QString &username,
@@ -32,6 +34,7 @@ private:
     QRemoteObjectHost m_host;
     const quint64 m_instanceId = QRandomGenerator::system()->generate64() | 1;
     bool m_remotingEnabled = false;
+    bool m_componentsAvailable = false;
 };
 
 #endif

@@ -8,6 +8,8 @@ class WindowsAppIncludeInterface
 {
     SLOT(bool isAvailable());
     SLOT(quint64 instanceId());
+    SLOT(WindowsAppIncludeStart guardApplications(const QStringList &applications, const QByteArray &owner));
+    SLOT(bool cancelPreparation(const QByteArray &owner));
     SLOT(WindowsAppIncludeStart startAwg(const QStringList &applications, const QByteArray &profile,
                                        const QByteArray &owner, bool recovering));
     SLOT(WindowsAppIncludeStart prepareXray(const QStringList &applications, quint16 port, const QString &username,

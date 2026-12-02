@@ -424,41 +424,29 @@ void CoreSignalHandlers::initAppSplitTunnelingModelUpdateHandler()
 
 void CoreSignalHandlers::initPrepareConfigHandler()
 {
-    connect(m_coreController->m_connectionUiController, &ConnectionUiController::prepareConfig, this, [this]() {
-        m_coreController->m_connectionController->setConnectionState(Vpn::ConnectionState::Preparing);
+    connect(m_coreController->m_connectionUiController, &ConnectionUiController::prepareConfig, this,
+            [this](quint64 attempt) {
+                m_coreController->m_connectionController->setConnectionState(Vpn::ConnectionState::Preparing);
 
-        const QString serverId = m_coreController->m_serversController->getDefaultServerId();
-        if (serverId.isEmpty()) {
-            m_coreController->m_connectionController->setConnectionState(Vpn::ConnectionState::Disconnected);
-            return;
-        }
+                const QString serverId = m_coreController->m_serversController->getDefaultServerId();
+                if (serverId.isEmpty()) {
+                    m_coreController->m_connectionUiController->completeConfigValidation(false, attempt);
+                    return;
+                }
 
-        const serverConfigUtils::ConfigType kind = m_coreController->m_serversRepository->serverKind(serverId);
+                const serverConfigUtils::ConfigType kind = m_coreController->m_serversRepository->serverKind(serverId);
 
-        if (serverConfigUtils::isApiV2Subscription(kind) || serverConfigUtils::isLegacyApiSubscription(kind)) {
-            m_coreController->m_subscriptionUiController->validateConfig();
-        } else {
-            m_coreController->m_installUiController->validateConfig();
-        }
-    });
+                if (serverConfigUtils::isApiV2Subscription(kind) || serverConfigUtils::isLegacyApiSubscription(kind)) {
+                    m_coreController->m_subscriptionUiController->validateConfig(attempt);
+                } else {
+                    m_coreController->m_installUiController->validateConfig(attempt);
+                }
+            });
 
-    connect(m_coreController->m_subscriptionUiController, &SubscriptionUiController::configValidated, this, [this](bool isValid) {
-        if (!isValid) {
-            m_coreController->m_connectionController->setConnectionState(Vpn::ConnectionState::Disconnected);
-            return;
-        }
-
-        m_coreController->m_connectionUiController->openConnection();
-    });
-
-    connect(m_coreController->m_installUiController, &InstallUiController::configValidated, this, [this](bool isValid) {
-        if (!isValid) {
-            m_coreController->m_connectionController->setConnectionState(Vpn::ConnectionState::Disconnected);
-            return;
-        }
-
-        m_coreController->m_connectionUiController->openConnection();
-    });
+    connect(m_coreController->m_subscriptionUiController, &SubscriptionUiController::configValidated,
+            m_coreController->m_connectionUiController, &ConnectionUiController::completeConfigValidation);
+    connect(m_coreController->m_installUiController, &InstallUiController::configValidated,
+            m_coreController->m_connectionUiController, &ConnectionUiController::completeConfigValidation);
 }
 
 void CoreSignalHandlers::initUnsupportedConnectDrawerHandler()

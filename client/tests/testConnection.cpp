@@ -61,6 +61,44 @@ private slots:
         }
     }
 
+    void testStaleValidationDoesNotAffectOrdinaryAttempt()
+    {
+        auto *controller = m_coreController->findChild<ConnectionController *>();
+        QVERIFY(controller);
+        auto *ui = m_coreController->m_connectionUiController;
+        auto *installer = m_coreController->m_installUiController;
+        QVERIFY(m_coreController->m_serversController->getDefaultServerId().isEmpty());
+
+        QSignalSpy state(controller, &ConnectionController::connectionStateChanged);
+        QSignalSpy open(controller, &ConnectionController::openConnectionRequested);
+        QSignalSpy error(ui, &ConnectionUiController::connectionErrorOccurred);
+        QSignalSpy validated(installer, &InstallUiController::configValidated);
+        controller->setConnectionState(Vpn::Preparing);
+        QCOMPARE(ui->getCurrentConnectionState(), Vpn::Preparing);
+        state.clear();
+
+        constexpr quint64 staleAttempt = 17;
+        installer->validateConfig(staleAttempt);
+        QCOMPARE(validated.size(), 1);
+        QCOMPARE(validated.first().at(0).toBool(), false);
+        QCOMPARE(validated.first().at(1).toULongLong(), staleAttempt);
+        ui->completeConfigValidation(true, staleAttempt);
+        QCOMPARE(ui->getCurrentConnectionState(), Vpn::Preparing);
+        QVERIFY(state.isEmpty());
+        QVERIFY(open.isEmpty());
+        QVERIFY(error.isEmpty());
+
+        installer->validateConfig();
+        QCOMPARE(validated.size(), 2);
+        QCOMPARE(validated.last().at(1).toULongLong(), quint64 { 0 });
+        QCOMPARE(ui->getCurrentConnectionState(), Vpn::Disconnected);
+        QCOMPARE(state.size(), 1);
+        ui->completeConfigValidation(true, staleAttempt);
+        QCOMPARE(state.size(), 1);
+        QVERIFY(open.isEmpty());
+        QVERIFY(error.isEmpty());
+    }
+
     void testConnect()
     {
         const char *fixtures[] = { "THIRD_PARTY_AWG_VPN_KEY", "THIRD_PARTY_XRAY_VPN_KEY",

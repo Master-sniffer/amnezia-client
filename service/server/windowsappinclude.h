@@ -41,6 +41,8 @@ public:
     ~WindowsAppInclude() override;
 
     static bool isAvailable();
+    quint64 guardApplications(const QStringList &absoluteExePaths, const QByteArray &owner);
+    bool cancelPreparation(const QByteArray &owner);
     quint64 begin(const QStringList &absoluteExePaths, const QByteArray &owner, bool recovering);
     quint64 prepareXray(const QStringList &absoluteExePaths, quint16 port, const QString &username,
                         const QString &password, const QByteArray &owner, bool recovering);
@@ -55,6 +57,8 @@ signals:
 private:
     struct NetworkState;
 
+    bool canPrepare(const QByteArray &owner) const;
+    void claimGuard(const QByteArray &owner);
     void resolveAwgPeer();
     void applyAwgPeer(const QList<QHostAddress> &addresses);
     void cancelAwgLookup();
@@ -69,7 +73,7 @@ private:
     bool clearDataplane();
     void setState(State state);
 
-    quint64 m_generation = 0;
+    quint64 m_generation;
     QByteArray m_owner;
     qint64 m_xrayOwnerToken = 0;
     State m_state = State::Idle;
@@ -86,6 +90,7 @@ private:
     int m_startupChecks = 0;
     bool m_tunnelIpv6 = false;
     bool m_xrayReserved = false;
+    bool m_preparing = false;
     std::optional<windowsinclude::AwgProfile> m_awgProfile;
     std::unique_ptr<WindowsAppIncludeFilters> m_filters;
     std::unique_ptr<NetworkState> m_network;
