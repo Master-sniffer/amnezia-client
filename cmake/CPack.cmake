@@ -66,6 +66,24 @@ if(LINUX AND NOT ANDROID)
 endif()
 
 if(WIN32)
+    add_executable(amnezia_ifw_launcher WIN32
+        ${CMAKE_SOURCE_DIR}/deploy/installer/windows/ifwLauncher.cpp
+        ${CMAKE_SOURCE_DIR}/deploy/installer/windows/ifwPackage.cpp
+        ${CMAKE_SOURCE_DIR}/deploy/installer/windows/ifwPreviousRelease.cpp
+    )
+    set_target_properties(amnezia_ifw_launcher PROPERTIES
+        CXX_STANDARD 17
+        CXX_STANDARD_REQUIRED ON
+        MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+    )
+    target_compile_definitions(amnezia_ifw_launcher PRIVATE
+        UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN
+        AMNEZIA_PACKAGE_VERSION=L"${AMNEZIAVPN_VERSION}"
+    )
+    target_link_libraries(amnezia_ifw_launcher PRIVATE advapi32 bcrypt ole32 shell32 uuid winhttp wintrust)
+    set(CPACK_AMNEZIA_IFW_LAUNCHER_DIR "${CMAKE_CURRENT_BINARY_DIR}")
+    set(CPACK_AMNEZIA_IFW_LAUNCHER_NAME "amnezia_ifw_launcher${CMAKE_EXECUTABLE_SUFFIX}")
+
     install(FILES
         ${CMAKE_SOURCE_DIR}/deploy/data/windows/post_install.cmd
         ${CMAKE_SOURCE_DIR}/deploy/data/windows/post_uninstall.cmd

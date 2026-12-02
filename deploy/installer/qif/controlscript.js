@@ -32,6 +32,17 @@ function appInstalled()
     return installer.fileExists(appInstalledUninstallerPath) || installer.fileExists(appInstalledUninstallerPath_x86);
 }
 
+function previousInstallationRemoved(uninstallers)
+{
+    if (!runningOnWindows()) {
+        return !installer.fileExists(appInstalledUninstallerPath);
+    }
+
+    return uninstallers.every(function(path) {
+        return !installer.fileExists(path.substring(0, path.lastIndexOf("/")));
+    });
+}
+
 function endsWith(str, suffix)
 {
     return str.indexOf(suffix, str.length - suffix.length) !== -1;
@@ -119,7 +130,7 @@ function requestToQuit(installer,gui)
     gui.clickButton(buttons.CancelButton);
 
     if (runningOnWindows()) {
-        installer.setCancelled();
+        installer.setCanceled();
     }
 }
 
@@ -261,14 +272,17 @@ function Controller () {
 
                 if (appInstalled()) {
                     var resultArray = [];
+                    var uninstallers = [];
 
                     if (installer.fileExists(appInstalledUninstallerPath_x86)) {
                         console.log("Starting uninstallation " + appInstalledUninstallerPath_x86);
+                        uninstallers.push(appInstalledUninstallerPath_x86);
                         resultArray = installer.execute(appInstalledUninstallerPath_x86);
                     }
 
                     if (installer.fileExists(appInstalledUninstallerPath)) {
                         console.log("Starting uninstallation " + appInstalledUninstallerPath);
+                        uninstallers.push(appInstalledUninstallerPath);
                         resultArray = installer.execute(appInstalledUninstallerPath);
                     }
 
@@ -276,14 +290,18 @@ function Controller () {
 
                     if (Number(resultArray[1]) !== 0) {
                         console.log("Uninstallation aborted by user");
-                        installer.setCancelled();
+                        installer.setCanceled();
                         return;
                     } else {
                         for (var i = 0; i < 300; i++) {
                             sleep(100);
-                            if (!installer.fileExists(appInstalledUninstallerPath)) {
+                            if (previousInstallationRemoved(uninstallers)) {
                                 break;
                             }
+                        }
+                        if (runningOnWindows() && !previousInstallationRemoved(uninstallers)) {
+                            installer.setCanceled();
+                            return;
                         }
                     }
                 }
@@ -292,7 +310,7 @@ function Controller () {
 
             } else {
                 console.log("Request to quit from user");
-                installer.setCancelled();
+                installer.setCanceled();
                 return;
             }
         }
