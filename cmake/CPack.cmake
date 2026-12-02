@@ -81,6 +81,9 @@ if(WIN32)
         AMNEZIA_PACKAGE_VERSION=L"${AMNEZIAVPN_VERSION}"
     )
     target_link_libraries(amnezia_ifw_launcher PRIVATE advapi32 bcrypt ole32 shell32 uuid winhttp wintrust)
+    if(MSVC)
+        target_link_options(amnezia_ifw_launcher PRIVATE /DEPENDENTLOADFLAG:0x800)
+    endif()
     set(CPACK_AMNEZIA_IFW_LAUNCHER_DIR "${CMAKE_CURRENT_BINARY_DIR}")
     set(CPACK_AMNEZIA_IFW_LAUNCHER_NAME "amnezia_ifw_launcher${CMAKE_EXECUTABLE_SUFFIX}")
 

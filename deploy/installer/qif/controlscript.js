@@ -43,6 +43,33 @@ function previousInstallationRemoved(uninstallers)
     });
 }
 
+function runPreviousUninstaller(path, purgePrevious)
+{
+    if (!purgePrevious) {
+        return installer.execute(path);
+    }
+
+    if (!installer.gainAdminRights()) {
+        throw new Error(qsTr("Administrator approval is required to remove the previous installation."));
+    }
+    try {
+        var result = installer.execute(path, ["--default-answer", "--confirm-command", "purge"]);
+        if (Number(result[1]) !== 0) {
+            throw new Error(qsTr("The previous installation could not be removed."));
+        }
+        var previousDirectory = path.substring(0, path.lastIndexOf("/"));
+        for (var i = 0; i < 300 && installer.fileExists(previousDirectory); i++) {
+            sleep(100);
+        }
+        if (installer.fileExists(previousDirectory)) {
+            throw new Error(qsTr("The previous installation could not be removed."));
+        }
+        return result;
+    } finally {
+        installer.dropAdminRights();
+    }
+}
+
 function endsWith(str, suffix)
 {
     return str.indexOf(suffix, str.length - suffix.length) !== -1;
@@ -255,6 +282,9 @@ function Controller () {
         isDesktopAppProcessRunningMessageLoop();
 
         if (requestToQuitFromApp === true) {
+            if (runningOnWindows()) {
+                throw new Error(qsTr("Installation canceled."));
+            }
             requestToQuit(installer, gui);
             return;
         }
@@ -264,6 +294,7 @@ function Controller () {
         }
 
         if (appInstalled()) {
+            var purgePrevious = runningOnWindows() && installer.value("AmneziaPurgePrevious") === "true";
             if (QMessageBox.Ok === QMessageBox.information("os.information", appName(),
                                                            qsTr("The application is already installed.") + " " +
                                                            qsTr("We need to remove the old installation first. Do you wish to proceed?"),
@@ -277,22 +308,25 @@ function Controller () {
                     if (installer.fileExists(appInstalledUninstallerPath_x86)) {
                         console.log("Starting uninstallation " + appInstalledUninstallerPath_x86);
                         uninstallers.push(appInstalledUninstallerPath_x86);
-                        resultArray = installer.execute(appInstalledUninstallerPath_x86);
+                        resultArray = runPreviousUninstaller(appInstalledUninstallerPath_x86, purgePrevious);
                     }
 
                     if (installer.fileExists(appInstalledUninstallerPath)) {
                         console.log("Starting uninstallation " + appInstalledUninstallerPath);
                         uninstallers.push(appInstalledUninstallerPath);
-                        resultArray = installer.execute(appInstalledUninstallerPath);
+                        resultArray = runPreviousUninstaller(appInstalledUninstallerPath, purgePrevious);
                     }
 
                     console.log("Uninstaller finished with code: " + resultArray[1])
 
                     if (Number(resultArray[1]) !== 0) {
                         console.log("Uninstallation aborted by user");
+                        if (runningOnWindows()) {
+                            throw new Error(qsTr("The previous installation could not be removed."));
+                        }
                         installer.setCanceled();
                         return;
-                    } else {
+                    } else if (!purgePrevious) {
                         for (var i = 0; i < 300; i++) {
                             sleep(100);
                             if (previousInstallationRemoved(uninstallers)) {
@@ -300,8 +334,7 @@ function Controller () {
                             }
                         }
                         if (runningOnWindows() && !previousInstallationRemoved(uninstallers)) {
-                            installer.setCanceled();
-                            return;
+                            throw new Error(qsTr("The previous installation could not be removed."));
                         }
                     }
                 }
@@ -310,6 +343,9 @@ function Controller () {
 
             } else {
                 console.log("Request to quit from user");
+                if (runningOnWindows()) {
+                    throw new Error(qsTr("Installation canceled."));
+                }
                 installer.setCanceled();
                 return;
             }
