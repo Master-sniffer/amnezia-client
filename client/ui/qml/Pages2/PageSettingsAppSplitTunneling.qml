@@ -38,6 +38,10 @@ PageType {
 
     readonly property int routeModeIndex: AppSplitTunnelingController.routeMode === 2 ? 1 : 0
     readonly property bool windowsIncludeAvailable: Qt.platform.os === "windows" && AppSplitTunnelingController.includeAvailable()
+    readonly property bool displayExecutablePaths: AppSplitTunnelingController.displayExecutablePaths
+    readonly property string appFilterPattern: root.displayExecutablePaths
+                                               ? AppSplitTunnelingController.executablePathFilter(searchField.textField.text)
+                                               : ".*" + searchField.textField.text + ".*"
 
     ListViewType {
         id: listView
@@ -50,10 +54,18 @@ PageType {
         model: SortFilterProxyModel {
             id: proxyAppSplitTunnelingModel
             sourceModel: AppSplitTunnelingModel
-            filters: RegExpFilter {
-                roleName: "appPath"
-                pattern: ".*" + searchField.textField.text + ".*"
-                caseSensitivity: Qt.CaseInsensitive
+            filters: AnyOf {
+                RegExpFilter {
+                    roleName: "appPath"
+                    pattern: root.appFilterPattern
+                    caseSensitivity: Qt.CaseInsensitive
+                }
+                RegExpFilter {
+                    enabled: root.displayExecutablePaths
+                    roleName: "executablePath"
+                    pattern: root.appFilterPattern
+                    caseSensitivity: Qt.CaseInsensitive
+                }
             }
             sorters: [
                 RoleSorter { roleName: "appPath"; sortOrder: Qt.AscendingOrder }
@@ -174,21 +186,28 @@ PageType {
                 anchors.leftMargin: 16
                 anchors.rightMargin: 16
 
-                text: appPath
+                text: root.displayExecutablePaths && executablePath !== "" ? executablePath : appPath
+                titleWrapMode: root.displayExecutablePaths && executablePath !== ""
+                               ? Text.WrapAtWordBoundaryOrAnywhere : Text.WordWrap
                 trailingIconSource: "qrc:/images/controls/trash.svg"
 
                 onClicked: {
-                    var headerText = qsTr("Remove ") + appPath + "?"
+                    const selectedPath = root.displayExecutablePaths ? executablePath : ""
+                    const controller = AppSplitTunnelingController
+                    var headerText = qsTr("Remove ") + appItem.text + "?"
                     var yesButtonText = qsTr("Continue")
                     var noButtonText = qsTr("Cancel")
 
-                    var yesButtonFunction = function() {
-                        AppSplitTunnelingController.removeApp(proxyAppSplitTunnelingModel.mapToSource(index))
+                    var yesButtonFunction = selectedPath ? function() {
+                        controller.removeAppByPath(selectedPath)
+                    } : function() {
+                        controller.removeApp(proxyAppSplitTunnelingModel.mapToSource(index))
                     }
                     var noButtonFunction = function() {
                     }
 
-                    Dialogs.askQuestion(headerText, "", yesButtonText, noButtonText, yesButtonFunction, noButtonFunction)
+                    Dialogs.askQuestion(headerText, "", yesButtonText, noButtonText, yesButtonFunction, noButtonFunction,
+                                        appItem.titleWrapMode)
                 }
             }
         }

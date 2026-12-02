@@ -5,6 +5,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcessEnvironment>
+#include <QRegularExpression>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -94,6 +95,72 @@ private slots:
         m_coreController->m_appSplitTunnelingUiController->updateModel();
         QVERIFY2(finishedSpy.count() == 2, "finished signal should be emitted");
         QVERIFY2(m_coreController->m_appSplitTunnelingModel->rowCount() == 0, "AppSplitTunnelingModel should have 0 rows");
+    }
+
+    void testExecutablePathsAndRemoval()
+    {
+        constexpr auto include = AppsRouteMode::VpnOnlyForwardApps;
+        constexpr auto exclude = AppsRouteMode::VpnAllExceptApps;
+        const QString firstPath = QStringLiteral("R:/Fixture/First [1]/\u041F\u0443\u0442\u044C/flowprobe.exe");
+        const QString secondPath = QStringLiteral(R"(R:\Fixture\Second\flowprobe.exe)");
+        const InstalledAppInfo first { {}, {}, firstPath };
+        const InstalledAppInfo second { QStringLiteral("flowprobe.exe"), {}, secondPath };
+        const InstalledAppInfo legacy { QStringLiteral("Legacy name"), {}, {} };
+        auto *settings = m_coreController->m_appSettingsRepository;
+        settings->setVpnApps(include, { first, second, legacy });
+        settings->setVpnApps(exclude, { first });
+        settings->setAppsRouteMode(include);
+
+        AppSplitTunnelingController apps(settings);
+        AppSplitTunnelingModel model;
+        AppSplitTunnelingUiController controller(&apps, &model);
+#ifdef Q_OS_WIN
+        QVERIFY(controller.displayExecutablePaths());
+#else
+        QVERIFY(!controller.displayExecutablePaths());
+#endif
+        QCOMPARE(model.rowCount(), 3);
+        const auto firstIndex = model.index(0);
+        const auto secondIndex = model.index(1);
+        const auto legacyIndex = model.index(2);
+        QCOMPARE(model.data(firstIndex, AppSplitTunnelingModel::AppPathRole).toString(), QString());
+        QCOMPARE(model.data(secondIndex, AppSplitTunnelingModel::AppPathRole).toString(), second.appName);
+        QCOMPARE(model.data(legacyIndex, AppSplitTunnelingModel::AppPathRole).toString(), legacy.appName);
+        QCOMPARE(model.data(secondIndex, AppSplitTunnelingModel::ExecutablePathRole).toString(), secondPath);
+        QCOMPARE(model.data(legacyIndex, AppSplitTunnelingModel::ExecutablePathRole).toString(), QString());
+
+        const QString selectedPath = model.data(firstIndex, AppSplitTunnelingModel::ExecutablePathRole).toString();
+        QCOMPARE(selectedPath, firstPath);
+        settings->setVpnApps(include, { second, first, legacy });
+        controller.setRouteMode(include);
+        controller.updateModel();
+        controller.removeAppByPath(selectedPath);
+
+        const auto included = settings->vpnApps(include);
+        QCOMPARE(included.size(), 2);
+        QCOMPARE(included[0].appPath, secondPath);
+        QCOMPARE(included[0].appName, second.appName);
+        QCOMPARE(included[1].appName, legacy.appName);
+        QCOMPARE(included[1].appPath, QString());
+        QCOMPARE(settings->vpnApps(exclude).first().appPath, firstPath);
+
+        controller.setRouteMode(exclude);
+        QVERIFY(!controller.displayExecutablePaths());
+        controller.removeAppByPath(firstPath);
+        QCOMPARE(settings->vpnApps(exclude).size(), 1);
+        QCOMPARE(settings->vpnApps(exclude).first().appPath, firstPath);
+    }
+
+    void testExecutablePathFilter()
+    {
+        const auto *controller = m_coreController->m_appSplitTunnelingUiController;
+        const auto pattern = controller->executablePathFilter(QStringLiteral(R"(r:\fixture (+)\[1]\flowprobe.exe)"));
+        const QRegularExpression filter(pattern, QRegularExpression::CaseInsensitiveOption);
+        QVERIFY(filter.isValid());
+        QVERIFY(filter.match(QStringLiteral("R:/Fixture (+)/[1]/flowprobe.exe")).hasMatch());
+        QVERIFY(filter.match(QStringLiteral(R"(R:\Fixture (+)\[1]\flowprobe.exe)")).hasMatch());
+        QVERIFY(!filter.match(QStringLiteral("R:/Fixture (+)/[2]/flowprobe.exe")).hasMatch());
+        QVERIFY(!filter.match(QStringLiteral("R:/Fixture (+)/[1]/flowprobeZexe")).hasMatch());
     }
 
     void testWindowsRestoreKeepsIncludedApps_data()

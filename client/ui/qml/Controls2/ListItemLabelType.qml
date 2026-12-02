@@ -14,6 +14,7 @@ ColumnLayout {
     property color titleColor: AmneziaStyle.color.textPrimary
     property color subtitleColor: AmneziaStyle.color.textTertiary
     property int maximumLineCount: 2
+    property int titleWrapMode: Text.WordWrap
     property int subtitleLineHeight: 20
     property real textOpacity: 1.0
     property bool dense: false
@@ -44,6 +45,7 @@ ColumnLayout {
         color: AmneziaStyle.color.textSecondary
         opacity: root.textOpacity
         maximumLineCount: root.maximumLineCount
+        wrapMode: root.titleWrapMode
         elide: Text.ElideRight
     }
 
@@ -53,6 +55,7 @@ ColumnLayout {
         visible: !root.dense && text !== ""
         text: root.title
         color: root.titleColor
+        wrapMode: root.titleWrapMode
         opacity: root.textOpacity
 
         Behavior on color {

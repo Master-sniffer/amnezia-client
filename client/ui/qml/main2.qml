@@ -300,13 +300,14 @@ Window  {
     Connections {
         target: Dialogs
 
-        function onQuestionRequested(headerText, descriptionText, yesButtonText, noButtonText, yesButtonFunction, noButtonFunction) {
-            root.showQuestionDrawer(headerText, descriptionText, yesButtonText, noButtonText, yesButtonFunction, noButtonFunction)
+        function onQuestionRequested(headerText, descriptionText, yesButtonText, noButtonText, yesButtonFunction, noButtonFunction, headerWrapMode) {
+            root.showQuestionDrawer(headerText, descriptionText, yesButtonText, noButtonText, yesButtonFunction, noButtonFunction, headerWrapMode)
         }
     }
 
-    function showQuestionDrawer(headerText, descriptionText, yesButtonText, noButtonText, yesButtonFunction, noButtonFunction) {
+    function showQuestionDrawer(headerText, descriptionText, yesButtonText, noButtonText, yesButtonFunction, noButtonFunction, headerWrapMode) {
         questionDrawer.headerText = headerText
+        questionDrawer.headerWrapMode = headerWrapMode === undefined ? Text.WordWrap : headerWrapMode
         questionDrawer.descriptionText = descriptionText
         questionDrawer.yesButtonText = yesButtonText
         questionDrawer.noButtonText = noButtonText

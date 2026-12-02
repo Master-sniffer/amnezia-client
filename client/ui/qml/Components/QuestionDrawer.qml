@@ -15,6 +15,7 @@ SheetType {
     id: root
 
     property string headerText
+    property int headerWrapMode: Text.WordWrap
     property string descriptionText
     property string yesButtonText
     property string noButtonText
@@ -41,6 +42,7 @@ SheetType {
             Layout.leftMargin: 16
 
             headerText: root.headerText
+            headerWrapMode: root.headerWrapMode
             descriptionText: root.descriptionText
         }
 

@@ -20,6 +20,9 @@ QVariant AppSplitTunnelingModel::data(const QModelIndex &index, int role) const
         case AppPathRole: {
             return m_apps.at(index.row()).appName;
         }
+        case ExecutablePathRole: {
+            return m_apps.at(index.row()).appPath;
+        }
         default: {
             return true;
         }
@@ -39,5 +42,6 @@ QHash<int, QByteArray> AppSplitTunnelingModel::roleNames() const
 {
     QHash<int, QByteArray> roles;
     roles[AppPathRole] = "appPath";
+    roles[ExecutablePathRole] = "executablePath";
     return roles;
 }

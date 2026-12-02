@@ -15,6 +15,7 @@ class AppSplitTunnelingUiController : public QObject
     Q_OBJECT
 
     Q_PROPERTY(int routeMode READ getRouteMode WRITE setRouteMode NOTIFY routeModeChanged)
+    Q_PROPERTY(bool displayExecutablePaths READ displayExecutablePaths NOTIFY routeModeChanged)
     Q_PROPERTY(bool isSplitTunnelingEnabled READ isSplitTunnelingEnabled NOTIFY isSplitTunnelingEnabledChanged)
 
 public:
@@ -26,12 +27,15 @@ public slots:
     void addApp(const QString &appPath);
     void addApps(QVector<QPair<QString, QString>> apps);
     void removeApp(const int index);
+    void removeAppByPath(const QString &appPath);
     void toggleSplitTunneling(bool enabled);
     void setRouteMode(int routeMode);
 
     int getRouteMode() const;
     bool isSplitTunnelingEnabled() const;
     bool includeAvailable() const;
+    bool displayExecutablePaths() const;
+    QString executablePathFilter(const QString &text) const;
 
     void updateModel();
 

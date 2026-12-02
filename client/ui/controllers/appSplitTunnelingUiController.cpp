@@ -1,6 +1,11 @@
 #include "appSplitTunnelingUiController.h"
 
 #include <QFileInfo>
+#include <QRegularExpression>
+#include <QStringList>
+
+#include <algorithm>
+#include <iterator>
 
 #include "core/utils/errorCodes.h"
 #include "core/utils/routeModes.h"
@@ -53,6 +58,20 @@ void AppSplitTunnelingUiController::removeApp(const int index)
     emit finished(tr("Application removed: %1").arg(fileInfo.fileName()));
 }
 
+void AppSplitTunnelingUiController::removeAppByPath(const QString &appPath)
+{
+    if (appPath.isEmpty() || m_appSplitTunnelingController->getRouteMode() != amnezia::AppsRouteMode::VpnOnlyForwardApps) {
+        return;
+    }
+
+    const auto apps = m_appSplitTunnelingController->getApps();
+    const auto match = std::find_if(apps.cbegin(), apps.cend(),
+                                    [&appPath](const amnezia::InstalledAppInfo &app) { return app.appPath == appPath; });
+    if (match != apps.cend()) {
+        removeApp(static_cast<int>(std::distance(apps.cbegin(), match)));
+    }
+}
+
 void AppSplitTunnelingUiController::toggleSplitTunneling(bool enabled)
 {
     m_appSplitTunnelingController->toggleSplitTunneling(enabled);
@@ -82,6 +101,25 @@ bool AppSplitTunnelingUiController::includeAvailable() const
 #else
     return false;
 #endif
+}
+
+bool AppSplitTunnelingUiController::displayExecutablePaths() const
+{
+#ifdef Q_OS_WIN
+    return m_appSplitTunnelingController->getRouteMode() == amnezia::AppsRouteMode::VpnOnlyForwardApps;
+#else
+    return false;
+#endif
+}
+
+QString AppSplitTunnelingUiController::executablePathFilter(const QString &text) const
+{
+    const auto separator = QStringLiteral(R"([\\/])");
+    auto parts = text.split(QRegularExpression(separator));
+    for (QString &part : parts) {
+        part = QRegularExpression::escape(part);
+    }
+    return parts.join(separator);
 }
 
 void AppSplitTunnelingUiController::updateModel()

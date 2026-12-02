@@ -12,6 +12,7 @@ Item {
     enum Level { Title, Section }
 
     property string headerText
+    property int headerWrapMode: Text.WordWrap
     property string descriptionText
     property int level: SectionHeaderType.Title
 
@@ -45,6 +46,7 @@ Item {
                 visible: root.level === SectionHeaderType.Title
 
                 text: root.headerText
+                wrapMode: root.headerWrapMode
             }
 
             H3TextType {
@@ -54,6 +56,7 @@ Item {
                 visible: root.level === SectionHeaderType.Section
 
                 text: root.headerText
+                wrapMode: root.headerWrapMode
             }
 
             IconButtonType {

@@ -14,6 +14,7 @@ ItemDelegate {
     property string trailingIconSource
     property string flagCode
     property int maximumLineCount: 2
+    property int titleWrapMode: Text.WordWrap
     property bool destructive: false
     property bool locked: false
     property bool showSeparator: true
@@ -99,6 +100,7 @@ ItemDelegate {
             subtitle: root.subtitle
             subtitleColor: root.subtitleColor
             maximumLineCount: root.maximumLineCount
+            titleWrapMode: root.titleWrapMode
             textOpacity: root.locked ? 0.65 : 1.0
             titleColor: {
                 if (root.destructive) {
