@@ -54,6 +54,10 @@ target_link_libraries(test_common PUBLIC
 
 target_compile_definitions(test_common PUBLIC AMNEZIA_BUILD_TESTS)
 
+if(WIN32)
+    target_compile_definitions(test_common PRIVATE MZ_WINDOWS)
+endif()
+
 target_include_directories(test_common PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/..

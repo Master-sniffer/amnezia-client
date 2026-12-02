@@ -1,16 +1,18 @@
-#include <QJsonDocument>
-#include <QJsonObject>
 #include <QDebug>
-#include <QUuid>
+#include <QJsonObject>
 #include <QSignalSpy>
+#include <QStandardPaths>
 #include <QTest>
+#include <QUuid>
 
+#include "amneziaApplication.h"
+#include "core/controllers/connectionController.h"
+#include "core/utils/utilities.h"
+#include "secureQSettings.h"
 #include "utils/testCoreController.h"
 #include "utils/testUtils.h"
-#include "vpnConnection.h"
-#include "secureQSettings.h"
-#include "core/utils/utilities.h"
 #include "version.h"
+#include "vpnConnection.h"
 
 using namespace amnezia;
 using namespace amnezia::test;
@@ -20,26 +22,38 @@ class TestConnection : public QObject
     Q_OBJECT
 
 private:
-    TestCoreController* m_coreController;
-    SecureQSettings* m_settings;
+    TestCoreController *m_coreController;
+    SecureQSettings *m_settings;
+    QSharedPointer<VpnConnection> m_vpnConnection;
 
 private slots:
-    void initTestCase() {
+    void initTestCase()
+    {
         QString testOrg = "AmneziaVPN-Test-" + QUuid::createUuid().toString();
         m_settings = new SecureQSettings(testOrg, "amnezia-client", nullptr, false);
-
-        auto vpnConnection = QSharedPointer<VpnConnection>::create(nullptr, nullptr);
-
-        m_coreController = new TestCoreController(vpnConnection, m_settings, nullptr, this);
+        m_vpnConnection = QSharedPointer<VpnConnection>::create(nullptr, nullptr);
+        m_coreController = new TestCoreController(m_vpnConnection, m_settings, nullptr, this);
     }
 
-    void cleanupTestCase() {
+    void cleanupTestCase()
+    {
+        auto *ui = m_coreController->m_connectionUiController;
+        const auto disconnected = [this, ui] {
+            return !m_vpnConnection->vpnProtocol() && ui->getCurrentConnectionState() == Vpn::Disconnected;
+        };
+        if (!disconnected()) {
+            ui->closeConnection();
+        }
+        const bool closed = QTest::qWaitFor(disconnected, 15000);
         m_settings->clearSettings();
         delete m_coreController;
+        m_vpnConnection.reset();
         delete m_settings;
+        QVERIFY(closed);
     }
 
-    void init() {
+    void init()
+    {
         m_settings->clearSettings();
         m_coreController->m_serversRepository->invalidateCache();
         if (m_coreController->m_serversModel) {
@@ -47,18 +61,14 @@ private slots:
         }
     }
 
-    void testConnect() {
-        QString awgKey = getEnvValue("THIRD_PARTY_AWG_VPN_KEY");
-        QString xrayKey = getEnvValue("THIRD_PARTY_XRAY_VPN_KEY");
-        QString wgKey = getEnvValue("THIRD_PARTY_WIRE_GUARD_VPN_KEY");
-        QString ovpnKey = getEnvValue("THIRD_PARTY_OPEN_VPN_KEY");
-        QString ikevKey = getEnvValue("THIRD_PARTY_IKEV_VPN_KEY");
-
-        logEnvValueState("THIRD_PARTY_AWG_VPN_KEY");
-        logEnvValueState("THIRD_PARTY_XRAY_VPN_KEY");
-        logEnvValueState("THIRD_PARTY_WIRE_GUARD_VPN_KEY");
-        logEnvValueState("THIRD_PARTY_OPEN_VPN_KEY");
-        logEnvValueState("THIRD_PARTY_IKEV_VPN_KEY");
+    void testConnect()
+    {
+        const char *fixtures[] = { "THIRD_PARTY_AWG_VPN_KEY", "THIRD_PARTY_XRAY_VPN_KEY",
+                                   "THIRD_PARTY_WIRE_GUARD_VPN_KEY", "THIRD_PARTY_OPEN_VPN_KEY",
+                                   "THIRD_PARTY_IKEV_VPN_KEY" };
+        for (const char *fixture : fixtures) {
+            logEnvValueState(fixture);
+        }
 
         // toggleConnection() silently refuses to emit prepareConfig when the
         // AmneziaVPN service process is not running (isConnectionSupported returns
@@ -67,75 +77,89 @@ private slots:
             QSKIP("AmneziaVPN service is not running - connection flow cannot be tested");
         }
 
-        QSignalSpy prepareConfigSpy(m_coreController->m_connectionUiController, &ConnectionUiController::prepareConfig);
+        auto *controller = m_coreController->findChild<ConnectionController *>();
+        QVERIFY(controller);
+        auto *ui = m_coreController->m_connectionUiController;
+        auto *importer = m_coreController->m_importCoreController;
+        auto *servers = m_coreController->m_serversController;
+        bool verified = false;
 
-        auto importResult0 = m_coreController->m_importCoreController->extractConfigFromData(awgKey);
-        if (importResult0.errorCode == ErrorCode::NoError) {
-            m_coreController->m_importCoreController->importConfig(importResult0.config);
+        for (const char *fixture : fixtures) {
+            const QString key = getEnvValue(fixture);
+            if (key.isEmpty()) {
+                qInfo().noquote() << "Unconfigured connection fixture:" << fixture;
+                continue;
+            }
 
-            m_coreController->m_connectionUiController->toggleConnection();
-            QVERIFY2(prepareConfigSpy.count() == 1, "prepareConfig signal should be emitted once");
+            const auto imported = importer->extractConfigFromData(key);
+            QCOMPARE(imported.errorCode, ErrorCode::NoError);
+            const int count = servers->getServersCount();
+            importer->importConfig(imported.config);
+            QCOMPARE(servers->getServersCount(), count + 1);
+            const auto serverId = servers->getServerId(count);
+            QVERIFY(!serverId.isEmpty());
+            servers->setDefaultServer(serverId);
+            QCOMPARE(servers->getDefaultServerId(), serverId);
+            const auto container = servers->getDefaultContainer(serverId);
+            QVERIFY(container != DockerContainer::None);
 
-            m_coreController->m_connectionUiController->toggleConnection();
-            QVERIFY2(m_coreController->m_connectionUiController->isConnected() == false, "Connection should NOT be active");
-        } else {
-            qWarning() << "Error on AWG key import";
+            QSignalSpy prepare(ui, &ConnectionUiController::prepareConfig);
+            QSignalSpy preparing(ui, &ConnectionUiController::preparingConfig);
+            QSignalSpy open(controller, &ConnectionController::openConnectionRequested);
+            QSignalSpy close(controller, &ConnectionController::closeConnectionRequested);
+            QSignalSpy states(controller, &ConnectionController::connectionStateChanged);
+            QSignalSpy errors(ui, &ConnectionUiController::connectionErrorOccurred);
+            QSignalSpy protocolErrors(m_vpnConnection.get(), &VpnConnection::vpnProtocolError);
+
+            ui->toggleConnection();
+            QCOMPARE(prepare.size(), 1);
+            QCOMPARE(ui->getCurrentConnectionState(), Vpn::Preparing);
+            ui->toggleConnection();
+            QCOMPARE(prepare.size(), 1);
+            QCOMPARE(preparing.size(), 1);
+
+            QTRY_VERIFY_WITH_TIMEOUT(!open.isEmpty() || !errors.isEmpty(), 7500);
+            QCOMPARE(open.size(), 1);
+            QCOMPARE(open.first().at(0).toString(), serverId);
+            QCOMPARE(open.first().at(1).value<DockerContainer>(), container);
+            QVERIFY(!open.first().at(2).toJsonObject().isEmpty());
+
+            const QList<QVariant> connecting { QVariant::fromValue(Vpn::Connecting) };
+            QTRY_VERIFY_WITH_TIMEOUT(
+                    ui->isConnected() || !errors.isEmpty() || !protocolErrors.isEmpty()
+                            || (states.contains(connecting) && ui->getCurrentConnectionState() == Vpn::Disconnected),
+                    15000);
+            QVERIFY(errors.isEmpty());
+            QVERIFY(protocolErrors.isEmpty());
+            QVERIFY(states.contains(connecting));
+            QVERIFY2(ui->isConnected(), "Configured protocol returned to Disconnected before Connected");
+            QCOMPARE(ui->getCurrentConnectionState(), Vpn::Connected);
+
+            emit ui->connectButtonClicked();
+            QTRY_COMPARE(close.size(), 1);
+            QTRY_COMPARE_WITH_TIMEOUT(ui->getCurrentConnectionState(), Vpn::Disconnected, 15000);
+            QVERIFY(!ui->isConnected());
+            QCOMPARE(prepare.size(), 1);
+            QCOMPARE(open.size(), 1);
+            QVERIFY(errors.isEmpty());
+            QVERIFY(protocolErrors.isEmpty());
+            verified = true;
+            qInfo().noquote() << "Verified connection fixture:" << fixture;
         }
 
-        auto importResult1 = m_coreController->m_importCoreController->extractConfigFromData(xrayKey);
-        if (importResult1.errorCode == ErrorCode::NoError) {
-            m_coreController->m_importCoreController->importConfig(importResult1.config);
-
-            m_coreController->m_connectionUiController->toggleConnection();
-            QVERIFY2(prepareConfigSpy.count() == 3, "prepareConfig signal should be emitted three times");
-
-            m_coreController->m_connectionUiController->toggleConnection();
-            QVERIFY2(m_coreController->m_connectionUiController->isConnected() == false, "Connection should NOT be active");
-        } else {
-            qWarning() << "Error on XRay key import";
-        }
-
-        auto importResult2 = m_coreController->m_importCoreController->extractConfigFromData(wgKey);
-        if (importResult2.errorCode == ErrorCode::NoError) {
-            m_coreController->m_importCoreController->importConfig(importResult2.config);
-
-            m_coreController->m_connectionUiController->toggleConnection();
-            QVERIFY2(prepareConfigSpy.count() == 5, "prepareConfig signal should be emitted five times");
-
-            m_coreController->m_connectionUiController->toggleConnection();
-            QVERIFY2(m_coreController->m_connectionUiController->isConnected() == false, "Connection should NOT be active");
-        } else {
-            qWarning() << "Error on WG key import";
-        }
-
-        auto importResult3 = m_coreController->m_importCoreController->extractConfigFromData(ovpnKey);
-        if (importResult3.errorCode == ErrorCode::NoError) {
-            m_coreController->m_importCoreController->importConfig(importResult3.config);
-
-            m_coreController->m_connectionUiController->toggleConnection();
-            QVERIFY2(prepareConfigSpy.count() == 7, "prepareConfig signal should be emitted seven times");
-
-            m_coreController->m_connectionUiController->toggleConnection();
-            QVERIFY2(m_coreController->m_connectionUiController->isConnected() == false, "Connection should NOT be active");
-        } else {
-            qWarning() << "Error on OpenVPN key import";
-        }
-
-        auto importResult4 = m_coreController->m_importCoreController->extractConfigFromData(ikevKey);
-        if (importResult4.errorCode == ErrorCode::NoError) {
-            m_coreController->m_importCoreController->importConfig(importResult4.config);
-
-            m_coreController->m_connectionUiController->toggleConnection();
-            QVERIFY2(prepareConfigSpy.count() == 9, "prepareConfig signal should be emitted nine times");
-
-            m_coreController->m_connectionUiController->toggleConnection();
-            QVERIFY2(m_coreController->m_connectionUiController->isConnected() == false, "Connection should NOT be active");
-        }
-        else {
-            qWarning() << "Error on IKEV key import";
+        if (!verified) {
+            QSKIP("No third-party connection fixtures configured");
         }
     }
 };
 
-QTEST_MAIN(TestConnection)
+int main(int argc, char *argv[])
+{
+    QStandardPaths::setTestModeEnabled(true);
+    AmneziaApplication application(argc, argv);
+    TestConnection test;
+    QTEST_SET_MAIN_SOURCE_PATH
+    return QTest::qExec(&test, argc, argv);
+}
+
 #include "testConnection.moc"
