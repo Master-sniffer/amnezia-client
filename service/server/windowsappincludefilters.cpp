@@ -31,7 +31,7 @@ namespace
     constexpr GUID redirectKey { 0xfe58adfc, 0x1804, 0x4736, { 0xbe, 0x75, 0xf0, 0xd3, 0x70, 0x35, 0x2d, 0x3c } };
     constexpr UINT16 guardWeight = 0x4a37;
     constexpr UINT16 reservationWeight = 0xbf00;
-    constexpr UINT16 ownershipWeight = 0;
+    constexpr UINT16 ownershipWeight = 0x4a36;
     constexpr qsizetype ownerSize = 16;
     constexpr UINT32 dynamicSessionFlag = 0x00000001;
     constexpr UINT32 filterHasProviderContext = 0x00000004;
