@@ -20,6 +20,12 @@ function(amnezia_copy_runtime_dlls)
     endforeach()
 endfunction()
 
+if(WIN32)
+    add_executable(test_ifw_service_start testIfwServiceStart.cpp)
+    target_compile_definitions(test_ifw_service_start PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+    add_test(NAME IfwServiceStartTest COMMAND test_ifw_service_start)
+endif()
+
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)

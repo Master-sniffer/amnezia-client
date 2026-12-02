@@ -1,5 +1,6 @@
 #include "ifwPackage.h"
 #include "ifwPreviousRelease.h"
+#include "ifwServiceStart.h"
 
 #include <windows.h>
 
@@ -302,22 +303,21 @@ namespace
         if (!service) {
             return false;
         }
-        SERVICE_STATUS status {};
-        if (start && (!QueryServiceStatus(service.get(), &status) || status.dwCurrentState == SERVICE_STOPPED)) {
-            if (!StartServiceW(service.get(), 0, nullptr) && GetLastError() != ERROR_SERVICE_ALREADY_RUNNING) {
-                return false;
-            }
+        if (!start) {
+            SERVICE_STATUS status {};
+            return QueryServiceStatus(service.get(), &status) && status.dwCurrentState == SERVICE_RUNNING;
         }
-        const auto deadline = std::chrono::steady_clock::now() + (start ? 30s : 0s);
-        do {
-            if (QueryServiceStatus(service.get(), &status) && status.dwCurrentState == SERVICE_RUNNING) {
-                return true;
-            }
-            if (start) {
-                std::this_thread::sleep_for(250ms);
-            }
-        } while (std::chrono::steady_clock::now() < deadline);
-        return false;
+        return ifw::ensurePreviousServiceRunning(
+                [&](SERVICE_STATUS &status) { return QueryServiceStatus(service.get(), &status) != FALSE; },
+                [&](bool retry) -> DWORD {
+                    if (retry
+                        && (!samePath(serviceImage(), root / L"AmneziaVPN-service.exe")
+                            || !ifw::hasKnownPreviousRelease(root))) {
+                        return ERROR_INSTALL_PACKAGE_REJECTED;
+                    }
+                    return StartServiceW(service.get(), 0, nullptr) ? ERROR_SUCCESS : GetLastError();
+                },
+                [] { std::this_thread::sleep_for(250ms); });
     }
 
     std::wstring joinArguments(const std::vector<std::wstring> &arguments)
