@@ -7,6 +7,7 @@
 #include "ipc.h"
 #include "rep_ipc_interface_replica.h"
 #include "rep_windows_app_include_interface_replica.h"
+#include "windows_app_include_ipc.h"
 
 #include <QHostInfo>
 #include <QJsonArray>
@@ -35,7 +36,6 @@ namespace
     constexpr int stopRetryLimit = 5;
     constexpr int requestTimeout = 15000;
     constexpr int maxXrayProfileSize = 1024 * 1024;
-    constexpr auto includePipe = "amnezia-windows-app-include-v2"_L1;
 
     DWORD runningServicePid()
     {
@@ -349,7 +349,7 @@ struct WindowsAppIncludeProtocol::Session
         transport = std::make_unique<Transport>();
         const auto pid = runningServicePid();
         quint64 connectedInstance = 0;
-        if (transport->include.open(includePipe, pid)
+        if (transport->include.open(windowsinclude::pipeName, pid)
             && (!usesXray || stopRequested || transport->xray.open(getIpcServiceUrl(), pid))) {
             auto answer = transport->include.replica->instanceId();
             if (answer.waitForFinished(connectionTimeout) && answer.error() == QRemoteObjectPendingCall::NoError
@@ -409,7 +409,12 @@ struct WindowsAppIncludeProtocol::Session
                 }
                 prepareXray(protocol.m_applications, std::move(*profile));
             } else {
-                startAwg(protocol.m_applications, protocol.m_rawConfig);
+                const auto profile = windowsinclude::encodeAwgProfile(protocol.m_rawConfig);
+                if (!profile) {
+                    guardError(ErrorCode::AppSplitIncludeUnsupportedProfile);
+                    return;
+                }
+                startAwg(protocol.m_applications, *profile);
             }
         } else if (generation != 0) {
             checkStatus();
@@ -490,9 +495,9 @@ struct WindowsAppIncludeProtocol::Session
         });
     }
 
-    void startAwg(const QStringList &applications, const QJsonObject &configuration)
+    void startAwg(const QStringList &applications, const QByteArray &profile)
     {
-        auto reply = transport->include.replica->startAwg(applications, configuration, owner, recovering);
+        auto reply = transport->include.replica->startAwg(applications, profile, owner, recovering);
         watch(reply, [this](auto result) {
             if (receiveGeneration(result)) {
                 checkStatus();
@@ -630,7 +635,7 @@ WindowsAppIncludeProtocol::~WindowsAppIncludeProtocol() = default;
 bool WindowsAppIncludeProtocol::isAvailable()
 {
     ServicePipe<WindowsAppIncludeInterfaceReplica> session;
-    if (!session.open(includePipe, runningServicePid())) {
+    if (!session.open(windowsinclude::pipeName, runningServicePid())) {
         return false;
     }
     auto answer = session.replica->isAvailable();
@@ -652,8 +657,9 @@ ErrorCode WindowsAppIncludeProtocol::start()
         return ErrorCode::AppSplitIncludeEmpty;
     }
     const bool usesXray = m_container == DockerContainer::Xray;
-    auto profile = usesXray ? xrayProfile(m_rawConfig) : std::nullopt;
-    if (usesXray && !profile) {
+    auto xray = usesXray ? xrayProfile(m_rawConfig) : std::nullopt;
+    const auto awg = usesXray ? std::nullopt : windowsinclude::encodeAwgProfile(m_rawConfig);
+    if (!xray && !awg) {
         return ErrorCode::AppSplitIncludeUnsupportedProfile;
     }
 
@@ -671,10 +677,10 @@ ErrorCode WindowsAppIncludeProtocol::start()
         return ErrorCode::NoError;
     }
     m_session->owner = QUuid::createUuid().toRfc4122();
-    if (usesXray) {
-        m_session->prepareXray(m_applications, std::move(*profile));
+    if (xray) {
+        m_session->prepareXray(m_applications, std::move(*xray));
     } else {
-        m_session->startAwg(m_applications, m_rawConfig);
+        m_session->startAwg(m_applications, *awg);
     }
     return ErrorCode::NoError;
 }

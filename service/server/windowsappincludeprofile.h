@@ -1,6 +1,7 @@
 #ifndef WINDOWSAPPINCLUDEPROFILE_H
 #define WINDOWSAPPINCLUDEPROFILE_H
 
+#include <QByteArray>
 #include <QHostAddress>
 #include <QJsonObject>
 #include <QList>
@@ -17,7 +18,7 @@ namespace windowsinclude
         bool usesTunnelIpv6;
     };
 
-    std::optional<AwgProfile> buildAwgProfile(const QJsonObject &connectionConfig);
+    std::optional<AwgProfile> buildAwgProfile(const QByteArray &encoded);
     QHostAddress selectAwgPeerAddress(const QList<QHostAddress> &addresses);
 }
 

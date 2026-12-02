@@ -1,5 +1,5 @@
+#include <QByteArray>
 #include <QHostAddress>
-#include <QJsonObject>
 #include <QStringList>
 
 POD WindowsAppIncludeStart(quint64 generation, int error)
@@ -8,7 +8,7 @@ class WindowsAppIncludeInterface
 {
     SLOT(bool isAvailable());
     SLOT(quint64 instanceId());
-    SLOT(WindowsAppIncludeStart startAwg(const QStringList &applications, const QJsonObject &configuration,
+    SLOT(WindowsAppIncludeStart startAwg(const QStringList &applications, const QByteArray &profile,
                                        const QByteArray &owner, bool recovering));
     SLOT(WindowsAppIncludeStart prepareXray(const QStringList &applications, quint16 port, const QString &username,
                                           const QString &password, const QByteArray &owner, bool recovering));

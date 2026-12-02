@@ -2,9 +2,11 @@
 
 #include "core/utils/constants/configKeys.h"
 #include "core/utils/constants/protocolConstants.h"
+#include "windows_app_include_ipc.h"
 
 #include <QJsonArray>
 #include <QRegularExpression>
+#include <QStringTokenizer>
 #include <QUrl>
 
 #include <algorithm>
@@ -14,8 +16,6 @@ namespace
 {
     using namespace amnezia;
     using namespace Qt::Literals::StringLiterals;
-
-    constexpr auto listenPort = "ListenPort"_L1;
 
     enum class ValueKind {
         Uint16,
@@ -35,7 +35,7 @@ namespace
     };
 
     constexpr InterfaceOption interfaceOptions[] = {
-        { listenPort, "listen_port"_L1, ValueKind::Uint16 },
+        { windowsinclude::awgListenPort, "listen_port"_L1, ValueKind::Uint16 },
         { configKey::junkPacketCount, "jc"_L1, ValueKind::Uint32 },
         { configKey::junkPacketMinSize, "jmin"_L1, ValueKind::Uint32 },
         { configKey::junkPacketMaxSize, "jmax"_L1, ValueKind::Uint32 },
@@ -325,7 +325,7 @@ namespace
         }
         bool interface = false;
         bool peer = false;
-        for (auto line : QStringView(text).split(u'\n')) {
+        for (auto line : qTokenize(QStringView(text), u'\n')) {
             if (const auto comment = line.indexOf(u'#'); comment >= 0) {
                 line = line.first(comment);
             }
@@ -354,19 +354,6 @@ namespace
             return std::nullopt;
         }
         return raw;
-    }
-
-    bool isKnownTypedField(const QString &key)
-    {
-        return key == configKey::config || key == configKey::clientPubKey || key == configKey::clientId
-                || key == configKey::hostName || key == configKey::port || key == configKey::cascadeEndpoint
-                || key == configKey::cascadePort
-                || std::any_of(std::begin(interfaceFields), std::end(interfaceFields),
-                               [&](auto field) { return key == field.modelKey && key != "DNS"_L1; })
-                || std::any_of(std::begin(peerFields), std::end(peerFields),
-                               [&](auto field) { return key == field.modelKey; })
-                || std::any_of(std::begin(interfaceOptions), std::end(interfaceOptions),
-                               [&](auto option) { return key == option.key; });
     }
 
     struct Prefixes
@@ -486,17 +473,13 @@ namespace windowsinclude
         return {};
     }
 
-    std::optional<AwgProfile> buildAwgProfile(const QJsonObject &connectionConfig)
+    std::optional<AwgProfile> buildAwgProfile(const QByteArray &encoded)
     {
-        if (connectionConfig.value(configKey::vpnProto).toString() != configKey::awg) {
+        const auto profile = decodeAwgProfile(encoded);
+        if (!profile) {
             return std::nullopt;
         }
-        const auto typed = connectionConfig.value(configKey::awg + "_config_data"_L1).toObject();
-        for (auto it = typed.constBegin(); it != typed.constEnd(); ++it) {
-            if (!isKnownTypedField(it.key())) {
-                return std::nullopt;
-            }
-        }
+        const auto &typed = *profile;
         if ((typed.contains(configKey::clientPubKey)
              && !optionValue(typed.value(configKey::clientPubKey), ValueKind::Key).isString())
             || (typed.contains(configKey::clientId) && !profileText(typed.value(configKey::clientId)))) {
@@ -547,7 +530,7 @@ namespace windowsinclude
         };
         const bool flattened = typed.contains(configKey::clientPrivKey) && typed.contains(configKey::serverPubKey);
         for (const auto &option : interfaceOptions) {
-            if (flattened && option.key != listenPort && !typed.contains(option.key)
+            if (flattened && option.key != awgListenPort && !typed.contains(option.key)
                 && !optionValue(raw->value(option.key), option.kind).isUndefined()) {
                 return std::nullopt;
             }

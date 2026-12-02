@@ -80,7 +80,10 @@ endif()
 if(AMNEZIA_WINDOWS_APP_INCLUDE)
     target_compile_definitions(${PROJECT} PRIVATE AMNEZIA_WINDOWS_APP_INCLUDE)
     target_link_libraries(${PROJECT} PRIVATE Advapi32)
-    target_sources(${PROJECT} PRIVATE core/protocols/windowsAppIncludeProtocol.cpp core/protocols/windowsAppIncludeProtocol.h)
+    target_sources(${PROJECT} PRIVATE
+        core/protocols/windowsAppIncludeProtocol.cpp core/protocols/windowsAppIncludeProtocol.h
+        ../ipc/windows_app_include_ipc.cpp ../ipc/windows_app_include_ipc.h
+    )
     qt_add_repc_replicas(${PROJECT} ${CMAKE_CURRENT_LIST_DIR}/../ipc/windows_app_include_interface.rep)
 endif()
 

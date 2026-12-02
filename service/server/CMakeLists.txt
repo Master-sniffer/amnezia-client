@@ -341,6 +341,7 @@ if(AMNEZIA_WINDOWS_APP_INCLUDE)
         windowsappincludefilters.cpp windowsappincludefilters.h
         windowsappincludeprofile.cpp windowsappincludeprofile.h
         windowsappincludeserver.cpp windowsappincludeserver.h
+        ../../ipc/windows_app_include_ipc.cpp ../../ipc/windows_app_include_ipc.h
     )
     target_link_libraries(${PROJECT} PRIVATE fwpuclnt Rpcrt4)
     qt_add_repc_sources(${PROJECT} ${CMAKE_CURRENT_LIST_DIR}/../../ipc/windows_app_include_interface.rep)

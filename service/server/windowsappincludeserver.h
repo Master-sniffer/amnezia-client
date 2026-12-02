@@ -17,8 +17,8 @@ public:
 
     bool isAvailable() override;
     quint64 instanceId() override;
-    WindowsAppIncludeStart startAwg(const QStringList &applications, const QJsonObject &configuration,
-                                    const QByteArray &owner, bool recovering) override;
+    WindowsAppIncludeStart startAwg(const QStringList &applications, const QByteArray &encoded, const QByteArray &owner,
+                                    bool recovering) override;
     WindowsAppIncludeStart prepareXray(const QStringList &applications, quint16 port, const QString &username,
                                        const QString &password, const QByteArray &owner, bool recovering) override;
     bool attachXray(quint64 generation, qint64 ownerToken, quint16 port, const QString &username,

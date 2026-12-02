@@ -4,6 +4,7 @@
 
 #include "core/utils/errorCodes.h"
 #include "killswitch.h"
+#include "windows_app_include_ipc.h"
 #include "windowsappincludeprofile.h"
 #include "windowsappincludeserver.h"
 #include "xray.h"
@@ -74,7 +75,7 @@ WindowsAppIncludeServer::WindowsAppIncludeServer(QObject *parent) : WindowsAppIn
         }
     });
     m_listener.setSocketOptions(QLocalServer::WorldAccessOption);
-    m_listener.listen(QStringLiteral("amnezia-windows-app-include-v2"));
+    m_listener.listen(windowsinclude::pipeName);
 }
 
 bool WindowsAppIncludeServer::isAvailable()
@@ -87,15 +88,14 @@ quint64 WindowsAppIncludeServer::instanceId()
     return m_instanceId;
 }
 
-WindowsAppIncludeStart WindowsAppIncludeServer::startAwg(const QStringList &applications,
-                                                         const QJsonObject &configuration, const QByteArray &owner,
-                                                         bool recovering)
+WindowsAppIncludeStart WindowsAppIncludeServer::startAwg(const QStringList &applications, const QByteArray &encoded,
+                                                         const QByteArray &owner, bool recovering)
 {
     if (KillSwitch::instance()->isStrictKillSwitchEnabled()) {
         qWarning("Application include cannot start AWG with strict KillSwitch enabled");
         return WindowsAppIncludeStart(0, amnezia::ErrorCode::AppSplitIncludeConflictingSettings);
     }
-    auto profile = windowsinclude::buildAwgProfile(configuration);
+    auto profile = windowsinclude::buildAwgProfile(encoded);
     if (!profile) {
         qWarning("Application include rejected the AWG profile");
         return WindowsAppIncludeStart(0, amnezia::ErrorCode::AppSplitIncludeUnsupportedProfile);
