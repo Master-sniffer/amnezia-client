@@ -33,6 +33,7 @@ public:
 public slots:
     void prepareConnectPress();
     void cancelConnectPress();
+    void finishConnectPress();
     void toggleConnection();
     void completeConfigValidation(bool valid, quint64 attempt);
 
@@ -71,6 +72,7 @@ private:
     quint64 m_pendingAttempt = 0;
     QString m_validationServer;
     Vpn::ConnectionState m_state;
+    ErrorCode m_connectPressError = ErrorCode::NoError;
 };
 
 #endif

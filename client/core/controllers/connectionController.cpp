@@ -34,17 +34,27 @@ ConnectionController::ConnectionController(SecureServersRepository* serversRepos
 {
 #ifdef AMNEZIA_WINDOWS_APP_INCLUDE
     m_appPreparation = new WindowsAppIncludePreparation(this);
-    if (m_appSettingsRepository) {
+    if (m_appSettingsRepository && m_serversRepository) {
         const auto warmUp = [this] {
-            if (m_appSettingsRepository->isAppsSplitTunnelingEnabled()
-                && m_appSettingsRepository->appsRouteMode() == AppsRouteMode::VpnOnlyForwardApps) {
-                m_appPreparation->warmUp();
+            if (connectionState() != Vpn::ConnectionState::Disconnected) {
+                return;
             }
+            const bool enabled = m_appSettingsRepository->isAppsSplitTunnelingEnabled()
+                    && m_appSettingsRepository->appsRouteMode() == AppsRouteMode::VpnOnlyForwardApps;
+            const auto paths = enabled ? WindowsAppIncludeProtocol::applicationPaths(
+                                                 m_appSettingsRepository->vpnApps(AppsRouteMode::VpnOnlyForwardApps))
+                                       : QStringList {};
+            m_appPreparation->warmUp(m_serversRepository->defaultServerId(), paths);
         };
         connect(m_appSettingsRepository, &SecureAppSettingsRepository::appsSplitTunnelingEnabledChanged, this, warmUp,
                 Qt::QueuedConnection);
         connect(m_appSettingsRepository, &SecureAppSettingsRepository::appsRouteModeChanged, this, warmUp,
                 Qt::QueuedConnection);
+        connect(m_appSettingsRepository, &SecureAppSettingsRepository::appsChanged, this, warmUp, Qt::QueuedConnection);
+        connect(m_appSettingsRepository, &SecureAppSettingsRepository::settingsCleared, this, warmUp,
+                Qt::QueuedConnection);
+        connect(m_serversRepository, &SecureServersRepository::defaultServerChanged, this, warmUp, Qt::QueuedConnection);
+        connect(m_vpnConnection, &VpnConnection::connectionStateChanged, this, warmUp, Qt::QueuedConnection);
         QTimer::singleShot(0, this, warmUp);
     }
     connect(m_vpnConnection, &VpnConnection::appPreparationFinished, this, [this](const QByteArray &owner) {

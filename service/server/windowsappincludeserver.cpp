@@ -74,7 +74,7 @@ WindowsAppIncludeServer::WindowsAppIncludeServer(QObject *parent) : WindowsAppIn
             }
         }
     });
-    m_componentsAvailable = WindowsAppInclude::isAvailable();
+    m_componentsAvailable = m_session.isAvailable();
     m_listener.setSocketOptions(QLocalServer::WorldAccessOption);
     m_listener.listen(windowsinclude::pipeName);
 }
@@ -82,7 +82,7 @@ WindowsAppIncludeServer::WindowsAppIncludeServer(QObject *parent) : WindowsAppIn
 bool WindowsAppIncludeServer::isAvailable()
 {
     if (!m_componentsAvailable) {
-        m_componentsAvailable = WindowsAppInclude::isAvailable();
+        m_componentsAvailable = m_session.isAvailable();
     }
     return m_listener.isListening() && m_remotingEnabled && m_componentsAvailable;
 }

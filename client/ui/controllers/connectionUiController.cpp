@@ -139,16 +139,30 @@ QString ConnectionUiController::connectionStateText() const
 
 void ConnectionUiController::prepareConnectPress()
 {
+    m_connectPressError = ErrorCode::NoError;
     if (!isConnected() && !isConnectionInProgress()) {
-        m_connectionController->guardSelectedApps(m_serversController->getDefaultServerId());
+        m_connectPressError = m_connectionController->guardSelectedApps(m_serversController->getDefaultServerId());
     }
 }
 
 void ConnectionUiController::cancelConnectPress()
 {
+    m_connectPressError = ErrorCode::NoError;
     if (!isConnected() && !isConnectionInProgress()) {
         m_connectionController->cancelAppPreparation();
     }
+}
+
+void ConnectionUiController::finishConnectPress()
+{
+    const auto error = m_connectPressError;
+    m_connectPressError = ErrorCode::NoError;
+    if (error != ErrorCode::NoError) {
+        m_connectionController->cancelAppPreparation();
+        notifyConnectionBlocked(error);
+        return;
+    }
+    emit connectButtonClicked();
 }
 
 void ConnectionUiController::toggleConnection()

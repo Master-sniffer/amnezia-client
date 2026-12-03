@@ -738,10 +738,7 @@ namespace
                 || !manageStaticFilters(engine, policy, CatalogAction::add)) {
                 return false;
             }
-        } else if (!success(status, "find WFP policy provider")) {
-            return false;
-        }
-        if (!verifyStaticCatalog(engine, policy)) {
+        } else if (!success(status, "find WFP policy provider") || !verifyStaticCatalog(engine, policy)) {
             return false;
         }
         return claimCatalogOwner(engine, *previousOwner, ownerDigest, claim, creating) && transaction.commit();
@@ -981,6 +978,7 @@ struct WindowsAppIncludeFilters::State
 {
     QMutex mutex;
     NativeHandle owner;
+    Engine idle;
     Engine guard;
     Engine active;
     Policy policy;
@@ -994,6 +992,15 @@ WindowsAppIncludeFilters::WindowsAppIncludeFilters() : m_state(std::make_unique<
 WindowsAppIncludeFilters::~WindowsAppIncludeFilters()
 {
     suspend();
+}
+
+bool WindowsAppIncludeFilters::prepareEngine()
+{
+    QMutexLocker lock(&m_state->mutex);
+    if (!m_state->guard && !m_state->idle) {
+        m_state->idle = openEngine(false);
+    }
+    return m_state->guard || m_state->idle;
 }
 
 bool WindowsAppIncludeFilters::arm(const QStringList &absoluteExePaths, const QHostAddress &reservedIpv4,
@@ -1028,7 +1035,7 @@ bool WindowsAppIncludeFilters::arm(const QStringList &absoluteExePaths, const QH
     if (!ownership) {
         return false;
     }
-    auto engine = openEngine(false);
+    auto engine = m_state->idle ? std::move(m_state->idle) : openEngine(false);
     if (!engine || !armStaticCatalog(engine.get(), *policy, digest, claim)) {
         return success(ERROR_INVALID_STATE, "arm application include guard");
     }
@@ -1101,7 +1108,7 @@ bool WindowsAppIncludeFilters::disarm()
         || !transaction.commit()) {
         return false;
     }
-    m_state->guard.reset();
+    m_state->idle = std::move(m_state->guard);
     m_state->owner.reset();
     m_state->policy = {};
     m_state->ownerDigest.clear();

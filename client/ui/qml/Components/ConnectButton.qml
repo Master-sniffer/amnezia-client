@@ -168,7 +168,10 @@ Button {
     }
 
     onClicked: {
-        ConnectionController.connectButtonClicked()
+        if (Qt.platform.os === "windows")
+            ConnectionController.finishConnectPress()
+        else
+            ConnectionController.connectButtonClicked()
     }
 
     Keys.onEnterPressed: root.clicked()

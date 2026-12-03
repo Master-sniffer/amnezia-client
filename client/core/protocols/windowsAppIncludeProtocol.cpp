@@ -19,6 +19,7 @@
 #include <QLockFile>
 #include <QRegularExpression>
 #include <QScopeGuard>
+#include <QScopedValueRollback>
 #include <QStandardPaths>
 #include <QTimer>
 #include <QUrl>
@@ -338,24 +339,79 @@ WindowsAppIncludePreparation::WindowsAppIncludePreparation(QObject *parent)
 WindowsAppIncludePreparation::~WindowsAppIncludePreparation()
 {
     cancel();
+    clearStandby();
 }
 
-void WindowsAppIncludePreparation::warmUp()
+void WindowsAppIncludePreparation::clearStandby()
 {
-    m_channel->connect();
-    readPreparation();
+    if (!m_standbyOwner.isEmpty()) {
+        forgetPreparation(std::exchange(m_standbyOwner, {}));
+        m_channel->credentialLock.unlock();
+    }
+}
+
+void WindowsAppIncludePreparation::warmUp(const QString &server, const QStringList &applications)
+{
+    const auto revision = ++m_warmUpRevision;
+    const bool empty = server.isEmpty() || applications.isEmpty();
+    if (m_operation == Operation::WarmUp && empty) {
+        clearStandby();
+    }
+    if (m_operation != Operation::Idle || !m_owner.isEmpty()) {
+        return;
+    }
+    const QScopedValueRollback operation(m_operation, Operation::WarmUp);
+    if (empty) {
+        clearStandby();
+        return;
+    }
+    if (!m_channel->connect() || revision != m_warmUpRevision || !m_channel->lockCredential()) {
+        return;
+    }
+    const auto releaseUnclaimed = qScopeGuard([this] {
+        if (m_standbyOwner.isEmpty()) {
+            m_channel->credentialLock.unlock();
+        }
+    });
+    const auto saved = readPreparation();
+    if (!saved) {
+        return;
+    }
+    const auto intent = preparationIntent(server, applications);
+    if (!saved->isEmpty()) {
+        const bool sameIntent = saved->sliced(ownerSize) == intent;
+        const bool ownStandby = !m_standbyOwner.isEmpty() && saved->startsWith(m_standbyOwner);
+        if (sameIntent || !ownStandby) {
+            return;
+        }
+    }
+    const auto owner = QUuid::createUuid().toRfc4122();
+    if (!writePreparation(owner + intent)) {
+        return;
+    }
+    m_standbyOwner = owner;
 }
 
 ErrorCode WindowsAppIncludePreparation::reserve(const QString &server, const QStringList &applications)
 {
+    if (m_operation != Operation::Idle) {
+        return ErrorCode::AppSplitIncludeUnavailable;
+    }
     if (!m_owner.isEmpty()) {
         return matches(server, applications) ? ErrorCode::NoError : ErrorCode::AppSplitIncludeUnavailable;
     }
+    m_operation = Operation::Reserve;
+    const auto finishReserve = qScopeGuard([this] {
+        m_operation = Operation::Idle;
+        if (std::exchange(m_cancelAfterReserve, false)) {
+            cancel();
+        }
+    });
     if (!m_channel->lockCredential()) {
         return ErrorCode::AppSplitIncludeUnavailable;
     }
     const auto releaseUnclaimed = qScopeGuard([this] {
-        if (m_owner.isEmpty() && m_channel->credentialLock.isLocked()) {
+        if (m_owner.isEmpty() && m_standbyOwner.isEmpty() && m_channel->credentialLock.isLocked()) {
             m_channel->credentialLock.unlock();
         }
     });
@@ -364,35 +420,40 @@ ErrorCode WindowsAppIncludePreparation::reserve(const QString &server, const QSt
         return ErrorCode::AppSplitIncludeUnavailable;
     }
     const auto intent = preparationIntent(server, applications);
+    const auto previous = saved->left(ownerSize);
+    const bool ownStandby = !m_standbyOwner.isEmpty() && previous == m_standbyOwner;
     const bool resuming = !saved->isEmpty() && saved->sliced(ownerSize) == intent;
-    if (!resuming && !saved->isEmpty()) {
-        const auto previous = saved->first(ownerSize);
+    if (!resuming && !saved->isEmpty() && !ownStandby) {
         if (!m_channel->cancelOwner(previous) || !forgetPreparation(previous)) {
             return ErrorCode::AppSplitIncludeUnavailable;
         }
     }
     auto *service = m_channel->connect();
-    if (!service) {
+    if (!service || m_cancelAfterReserve) {
         return ErrorCode::AppSplitIncludeUnavailable;
     }
-    const auto owner = resuming ? saved->first(ownerSize) : QUuid::createUuid().toRfc4122();
+    const auto owner = resuming ? previous : QUuid::createUuid().toRfc4122();
     if (!resuming && !writePreparation(owner + intent)) {
         return ErrorCode::AppSplitIncludeUnavailable;
     }
+    m_standbyOwner.clear();
     m_owner = owner;
     auto request = service->guardApplications(applications, owner);
     if (!request.waitForFinished(requestTimeout) || request.error() != QRemoteObjectPendingCall::NoError) {
-        cancel();
+        m_cancelAfterReserve = true;
         return ErrorCode::AmneziaServiceConnectionFailed;
     }
     const auto result = request.returnValue();
     if (result.generation() == 0 || result.error() != ErrorCode::NoError) {
-        if (!resuming) {
+        if (!resuming || ownStandby) {
             forgetPreparation(owner);
         }
         m_owner.clear();
         return result.error() == ErrorCode::NoError ? ErrorCode::AppSplitIncludeUnavailable
                                                     : static_cast<ErrorCode>(result.error());
+    }
+    if (m_cancelAfterReserve) {
+        return ErrorCode::AppSplitIncludeUnavailable;
     }
     m_intent = intent;
     return ErrorCode::NoError;
@@ -410,9 +471,14 @@ const QByteArray &WindowsAppIncludePreparation::owner() const
 
 void WindowsAppIncludePreparation::cancel()
 {
-    if (m_owner.isEmpty()) {
+    if (m_operation == Operation::Reserve) {
+        m_cancelAfterReserve = true;
         return;
     }
+    if (m_operation != Operation::Idle || m_owner.isEmpty()) {
+        return;
+    }
+    const QScopedValueRollback operation(m_operation, Operation::Cancel);
     m_intent.clear();
     if (m_channel->cancelOwner(m_owner) && forgetPreparation(m_owner)) {
         m_retry.stop();

@@ -40,7 +40,7 @@ public:
     explicit WindowsAppInclude(QObject *parent = nullptr);
     ~WindowsAppInclude() override;
 
-    static bool isAvailable();
+    bool isAvailable();
     quint64 guardApplications(const QStringList &absoluteExePaths, const QByteArray &owner);
     bool cancelPreparation(const QByteArray &owner);
     quint64 begin(const QStringList &absoluteExePaths, const QByteArray &owner, bool recovering);

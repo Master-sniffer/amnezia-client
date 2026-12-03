@@ -417,7 +417,7 @@ bool WindowsAppInclude::isAvailable()
     FileHandle box;
     FileHandle wintun;
     return box.openVerified(boxPath(), AMNEZIA_INCLUDE_BOX_SHA256) && wintun.openVerified(wintunPath(), wintunHash)
-            && driverAvailable(false);
+            && driverAvailable(false) && m_filters->prepareEngine();
 }
 
 bool WindowsAppInclude::canPrepare(const QByteArray &owner) const

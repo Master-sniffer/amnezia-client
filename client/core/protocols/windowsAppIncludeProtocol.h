@@ -14,7 +14,7 @@ public:
     explicit WindowsAppIncludePreparation(QObject *parent);
     ~WindowsAppIncludePreparation() override;
 
-    void warmUp();
+    void warmUp(const QString &server, const QStringList &applications);
     ErrorCode reserve(const QString &server, const QStringList &applications);
     void cancel();
     bool matches(const QString &server, const QStringList &applications) const;
@@ -22,9 +22,21 @@ public:
 
 private:
     struct Channel;
+    enum class Operation {
+        Idle,
+        WarmUp,
+        Reserve,
+        Cancel
+    };
+    void clearStandby();
+
     const std::unique_ptr<Channel> m_channel;
     QByteArray m_intent;
     QByteArray m_owner;
+    QByteArray m_standbyOwner;
+    Operation m_operation = Operation::Idle;
+    quint64 m_warmUpRevision = 0;
+    bool m_cancelAfterReserve = false;
     QTimer m_retry;
 };
 

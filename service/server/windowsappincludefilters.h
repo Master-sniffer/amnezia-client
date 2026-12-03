@@ -22,6 +22,7 @@ public:
     WindowsAppIncludeFilters(const WindowsAppIncludeFilters &) = delete;
     WindowsAppIncludeFilters &operator=(const WindowsAppIncludeFilters &) = delete;
 
+    bool prepareEngine();
     bool arm(const QStringList &absoluteExePaths, const QHostAddress &reservedIpv4, const QHostAddress &reservedIpv6,
              const QByteArray &owner, Claim claim);
     bool activate(quint64 tunnelLuid, const QHostAddress &reservedIpv4, const QHostAddress &tunnelIpv6);
