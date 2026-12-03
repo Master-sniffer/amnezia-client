@@ -127,11 +127,17 @@ namespace
 
         bool open(const QString &name, DWORD expectedPid)
         {
+            return attach(name, expectedPid, true) && waitForSource();
+        }
+
+        bool attach(const QString &name, DWORD expectedPid, bool waitForConnection)
+        {
             if (expectedPid == 0) {
                 return false;
             }
             socket.connectToServer(name);
-            if (socket.state() != QLocalSocket::ConnectedState && !socket.waitForConnected(connectionTimeout)) {
+            if (socket.state() != QLocalSocket::ConnectedState
+                && (!waitForConnection || !socket.waitForConnected(connectionTimeout))) {
                 return false;
             }
 
@@ -145,7 +151,12 @@ namespace
 
             node.addClientSideConnection(&socket);
             replica.reset(node.acquire<Replica>());
-            return replica && replica->waitForSource(connectionTimeout) && ready();
+            return replica != nullptr;
+        }
+
+        bool waitForSource()
+        {
+            return ready() || (replica && replica->waitForSource(connectionTimeout) && ready());
         }
 
         bool ready() const
@@ -309,20 +320,29 @@ struct WindowsAppIncludePreparation::Channel
         return false;
     }
 
-    WindowsAppIncludeInterfaceReplica *connect()
+    bool openPipe(bool waitForConnection)
     {
         const auto pid = runningServicePid();
         if (pid == 0) {
             pipe.reset();
-            return nullptr;
+            return false;
         }
-        if (!pipe || servicePid != pid || !pipe->ready()) {
+        if (!pipe || servicePid != pid || pipe->socket.state() != QLocalSocket::ConnectedState) {
             pipe = std::make_unique<ServicePipe<WindowsAppIncludeInterfaceReplica>>();
-            if (!pipe->open(windowsinclude::pipeName, pid)) {
+            if (!pipe->attach(windowsinclude::pipeName, pid, waitForConnection)) {
                 pipe.reset();
-                return nullptr;
+                return false;
             }
             servicePid = pid;
+        }
+        return true;
+    }
+
+    WindowsAppIncludeInterfaceReplica *connect()
+    {
+        if (!openPipe(true) || !pipe->waitForSource()) {
+            pipe.reset();
+            return nullptr;
         }
         return pipe->replica.get();
     }
@@ -352,20 +372,14 @@ void WindowsAppIncludePreparation::clearStandby()
 
 void WindowsAppIncludePreparation::warmUp(const QString &server, const QStringList &applications)
 {
-    const auto revision = ++m_warmUpRevision;
-    const bool empty = server.isEmpty() || applications.isEmpty();
-    if (m_operation == Operation::WarmUp && empty) {
-        clearStandby();
-    }
     if (m_operation != Operation::Idle || !m_owner.isEmpty()) {
         return;
     }
-    const QScopedValueRollback operation(m_operation, Operation::WarmUp);
-    if (empty) {
+    if (server.isEmpty() || applications.isEmpty()) {
         clearStandby();
         return;
     }
-    if (!m_channel->connect() || revision != m_warmUpRevision || !m_channel->lockCredential()) {
+    if (!m_channel->openPipe(false) || !m_channel->lockCredential()) {
         return;
     }
     const auto releaseUnclaimed = qScopeGuard([this] {

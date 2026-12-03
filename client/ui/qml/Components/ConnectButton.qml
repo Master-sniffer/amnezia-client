@@ -32,6 +32,15 @@ Button {
     QtObject {
         id: d
 
+        property int connectKey: 0
+
+        function cancelKeyPress() {
+            if (connectKey !== 0) {
+                connectKey = 0
+                ConnectionController.cancelConnectPress()
+            }
+        }
+
         readonly property real ringRadius: (Math.min(root.width, root.height) - 2) / 2
         readonly property color ringColor: root.connected && !root.inProgress ? AmneziaStyle.color.accentLight
                                                                                : AmneziaStyle.color.borderEmphasis
@@ -158,22 +167,53 @@ Button {
     }
 
     onPressed: {
-        if (Qt.platform.os === "windows")
+        if (Qt.platform.os === "windows" && d.connectKey === 0)
             ConnectionController.prepareConnectPress()
     }
 
     onCanceled: {
-        if (Qt.platform.os === "windows")
+        if (Qt.platform.os === "windows" && d.connectKey === 0)
             ConnectionController.cancelConnectPress()
     }
 
     onClicked: {
-        if (Qt.platform.os === "windows")
-            ConnectionController.finishConnectPress()
-        else
+        if (Qt.platform.os !== "windows")
             ConnectionController.connectButtonClicked()
+        else if (d.connectKey === 0)
+            ConnectionController.finishConnectPress()
     }
 
-    Keys.onEnterPressed: root.clicked()
-    Keys.onReturnPressed: root.clicked()
+    onActiveFocusChanged: {
+        if (!activeFocus)
+            d.cancelKeyPress()
+    }
+
+    onEnabledChanged: {
+        if (!enabled)
+            d.cancelKeyPress()
+    }
+
+    Keys.onPressed: function(event) {
+        if (event.key !== Qt.Key_Enter && event.key !== Qt.Key_Return)
+            return
+
+        event.accepted = true
+        if (Qt.platform.os !== "windows") {
+            root.clicked()
+        } else if (!event.isAutoRepeat && d.connectKey === 0 && !root.pressed) {
+            d.connectKey = event.key
+            ConnectionController.prepareConnectPress()
+        }
+    }
+
+    Keys.onReleased: function(event) {
+        if (d.connectKey === 0 || event.key !== d.connectKey)
+            return
+
+        event.accepted = true
+        if (!event.isAutoRepeat) {
+            d.connectKey = 0
+            root.clicked()
+        }
+    }
 }

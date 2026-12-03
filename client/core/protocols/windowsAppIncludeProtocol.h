@@ -24,7 +24,6 @@ private:
     struct Channel;
     enum class Operation {
         Idle,
-        WarmUp,
         Reserve,
         Cancel
     };
@@ -35,7 +34,6 @@ private:
     QByteArray m_owner;
     QByteArray m_standbyOwner;
     Operation m_operation = Operation::Idle;
-    quint64 m_warmUpRevision = 0;
     bool m_cancelAfterReserve = false;
     QTimer m_retry;
 };
