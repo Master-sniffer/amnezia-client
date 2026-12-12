@@ -4,6 +4,8 @@
 #include <QString>
 #ifdef Q_OS_WIN
     #include <QByteArray>
+    #include <QHostAddress>
+    #include <QPair>
     #include <atomic>
 #endif
 
@@ -30,6 +32,7 @@ public:
                         const QString &uplink) const;
     bool prepareAppIncludeSockets(bool ipv6);
     bool appIncludeSocketFailed() const;
+    QString appIncludeDomain(const QHostAddress &address) const;
     bool releaseAppInclude();
 #endif
 
@@ -41,6 +44,7 @@ private:
     qint64 m_lastToken = 0;
 #ifdef Q_OS_WIN
     QByteArray m_appIncludeReservation;
+    QPair<QString, QHostAddress> m_appIncludePin;
     bool m_appIncludeStartAttempted = false;
     std::atomic<int> m_appIncludeFamily { 0 };
     std::atomic_bool m_appIncludeSocketFailed { false };

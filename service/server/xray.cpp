@@ -27,6 +27,7 @@
     #include <QJsonArray>
     #include <QJsonDocument>
     #include <QJsonObject>
+    #include <QUrl>
     #include <limits>
     #include <winsock2.h>
     #include <ws2tcpip.h>
@@ -58,7 +59,26 @@ namespace
         return QCryptographicHash::hash(QByteArray::number(port) + ':' + user + secret, QCryptographicHash::Sha256);
     }
 
-    QByteArray appIncludeCredentials(const QString &configuration, int &interfaceIndex)
+    QPair<QString, QHostAddress> appIncludePin(const QJsonObject &config, const QJsonObject &outbound)
+    {
+        const auto hosts = config.value(QStringLiteral("dns")).toObject().value(QStringLiteral("hosts")).toObject();
+        if (hosts.size() != 1 || outbound.value(QStringLiteral("protocol")) != QStringLiteral("vless")) {
+            return {};
+        }
+        const auto peers = outbound.value(QStringLiteral("settings")).toObject().value(QStringLiteral("vnext")).toArray();
+        if (peers.size() != 1) {
+            return {};
+        }
+        const auto name = peers.first().toObject().value(QStringLiteral("address")).toString();
+        const auto domain = QString::fromLatin1(QUrl::toAce(name));
+        const QHostAddress address(hosts.value(QStringLiteral("full:") + domain).toString());
+        if (domain.isEmpty() || !QHostAddress(name).isNull() || address.isNull()) {
+            return {};
+        }
+        return { domain, address };
+    }
+
+    QByteArray appIncludeCredentials(const QString &configuration, int &interfaceIndex, QPair<QString, QHostAddress> &pin)
     {
         constexpr int maximumSize = 1024 * 1024 + 4096;
         if (configuration.size() > maximumSize) {
@@ -74,6 +94,7 @@ namespace
         if (inbounds.size() != 1 || outbounds.size() != 1) {
             return {};
         }
+        pin = appIncludePin(config, outbounds.first().toObject());
         const auto stream = outbounds.first().toObject().value(QStringLiteral("streamSettings")).toObject();
         const auto uplink =
                 stream.value(QStringLiteral("sockopt")).toObject().value(QStringLiteral("interface")).toString();
@@ -110,9 +131,11 @@ qint64 Xray::start(const QString &cfg)
 #ifdef Q_OS_WIN
     if (!m_appIncludeReservation.isEmpty()) {
         int interfaceIndex = 0;
-        if (m_appIncludeStartAttempted || appIncludeCredentials(cfg, interfaceIndex) != m_appIncludeReservation) {
+        QPair<QString, QHostAddress> pin;
+        if (m_appIncludeStartAttempted || appIncludeCredentials(cfg, interfaceIndex, pin) != m_appIncludeReservation) {
             return 0;
         }
+        m_appIncludePin = pin;
         m_defaultIfaceIdx = interfaceIndex;
         m_appIncludeStartAttempted = true;
     }
@@ -214,6 +237,11 @@ bool Xray::appIncludeSocketFailed() const
     return m_appIncludeSocketFailed;
 }
 
+QString Xray::appIncludeDomain(const QHostAddress &address) const
+{
+    return address == m_appIncludePin.second ? m_appIncludePin.first : QString();
+}
+
 bool Xray::releaseAppInclude()
 {
     if (m_appIncludeReservation.isEmpty() || (m_appIncludeStartAttempted && !stopXray())) {
@@ -221,6 +249,7 @@ bool Xray::releaseAppInclude()
     }
     m_currentToken = 0;
     m_appIncludeReservation.clear();
+    m_appIncludePin = {};
     m_appIncludeFamily = AF_UNSPEC;
     m_appIncludeSocketFailed = false;
     m_appIncludeStartAttempted = false;

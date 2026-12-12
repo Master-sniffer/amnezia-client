@@ -72,6 +72,7 @@ private:
     void driverCheckFinished();
     void startBoxInput();
     void checkStartup();
+    void checkPeerDomain();
     void enterRecovery();
     void retryBox();
     bool clearBox();
@@ -93,6 +94,10 @@ private:
     QTimer m_startupTimer;
     QTimer m_recoveryTimer;
     QTimer m_awgLookupTimer;
+    QTimer m_peerCheckTimer;
+    QString m_peerDomain;
+    int m_peerLookupId = -1;
+    bool m_peerMissing = false;
     int m_awgLookupId = -1;
     int m_startupChecks = 0;
     bool m_tunnelIpv6 = false;

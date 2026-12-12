@@ -40,6 +40,7 @@ namespace
     constexpr int recoveryIntervalMs = 4000;
     constexpr int driverInstallTimeoutMs = 90000;
     constexpr int awgLookupTimeoutMs = 15000;
+    constexpr int peerCheckIntervalMs = 75000;
     constexpr QByteArrayView boxReadyNotice("amnezia-include-ready-v3\n");
     constexpr auto wintunHash = AMNEZIA_INCLUDE_WINTUN_SHA256;
     constexpr auto driverHash = AMNEZIA_INCLUDE_DRIVER_SHA256;
@@ -229,6 +230,34 @@ namespace
         return true;
     }
 
+    enum class AddressMode {
+        Prepare,
+        Check
+    };
+
+    bool tunnelAddressesReady(NET_LUID luid, bool ipv6, AddressMode mode)
+    {
+        const auto check = [luid, mode](const QHostAddress &address, bool reserved) {
+            MIB_UNICASTIPADDRESS_ROW row {};
+            InitializeUnicastIpAddressEntry(&row);
+            row.InterfaceLuid = luid;
+            row.Address = socketAddress(address);
+            if (GetUnicastIpAddressEntry(&row) != NO_ERROR || row.DadState != IpDadStatePreferred) {
+                return false;
+            }
+            if (row.SkipAsSource == reserved) {
+                return true;
+            }
+            if (mode == AddressMode::Check) {
+                return false;
+            }
+            row.SkipAsSource = reserved;
+            return SetUnicastIpAddressEntry(&row) == NO_ERROR;
+        };
+        return check(reservedIpv4, true) && check(primaryIpv4, false)
+                && (!ipv6 || (check(reservedIpv6, true) && check(primaryIpv6, false)));
+    }
+
     bool authenticatesLocally(const WindowsAppInclude::XrayProxy &proxy)
     {
         QTcpSocket socket;
@@ -377,6 +406,28 @@ struct WindowsAppInclude::NetworkState
         return true;
     }
 
+    bool tunnelReady(bool ipv6) const
+    {
+        if (routes.size() != (ipv6 ? 4u : 2u)) {
+            return false;
+        }
+        const auto luid = routes.front().InterfaceLuid;
+        MIB_IF_ROW2 adapter {};
+        adapter.InterfaceLuid = luid;
+        if (GetIfEntry2(&adapter) != NO_ERROR || adapter.OperStatus != IfOperStatusUp
+            || !tunnelAddressesReady(luid, ipv6, AddressMode::Check)) {
+            return false;
+        }
+        for (const auto &owned : routes) {
+            MIB_IPFORWARD_ROW2 current = owned;
+            if (owned.InterfaceLuid.Value != luid.Value || GetIpForwardEntry2(&current) != NO_ERROR
+                || current.Metric != owned.Metric || current.Protocol != owned.Protocol) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     bool removeRoutes()
     {
         std::erase_if(routes, [](const auto &owned) {
@@ -408,6 +459,8 @@ WindowsAppInclude::WindowsAppInclude(QObject *parent)
     m_startupTimer.setInterval(startupIntervalMs);
     m_recoveryTimer.setInterval(recoveryIntervalMs);
     m_recoveryTimer.setSingleShot(true);
+    m_peerCheckTimer.setInterval(peerCheckIntervalMs);
+    connect(&m_peerCheckTimer, &QTimer::timeout, this, &WindowsAppInclude::checkPeerDomain);
     m_awgLookupTimer.setInterval(awgLookupTimeoutMs);
     m_awgLookupTimer.setSingleShot(true);
     connect(&m_startupTimer, &QTimer::timeout, this, &WindowsAppInclude::checkStartup);
@@ -742,7 +795,7 @@ void WindowsAppInclude::checkStartup()
     if (m_state == State::Active) {
         if (++m_startupChecks >= recoveryIntervalMs / startupIntervalMs) {
             m_startupChecks = 0;
-            if (uplinkName(m_serverAddress, m_uplink) != m_uplink) {
+            if (uplinkName(m_serverAddress, m_uplink) != m_uplink || !m_network->tunnelReady(m_tunnelIpv6)) {
                 enterRecovery();
             }
         }
@@ -763,22 +816,7 @@ void WindowsAppInclude::checkStartup()
     if (ConvertInterfaceAliasToLuid(reinterpret_cast<LPCWSTR>(adapterName.utf16()), &luid) != NO_ERROR) {
         return;
     }
-    const auto prepareAddress = [luid](const QHostAddress &address, bool reserved) {
-        MIB_UNICASTIPADDRESS_ROW row {};
-        InitializeUnicastIpAddressEntry(&row);
-        row.InterfaceLuid = luid;
-        row.Address = socketAddress(address);
-        if (GetUnicastIpAddressEntry(&row) != NO_ERROR || row.DadState != IpDadStatePreferred) {
-            return false;
-        }
-        if (row.SkipAsSource == reserved) {
-            return true;
-        }
-        row.SkipAsSource = reserved;
-        return SetUnicastIpAddressEntry(&row) == NO_ERROR;
-    };
-    if (!prepareAddress(reservedIpv4, true) || !prepareAddress(primaryIpv4, false)
-        || (m_tunnelIpv6 && (!prepareAddress(reservedIpv6, true) || !prepareAddress(primaryIpv6, false)))) {
+    if (!tunnelAddressesReady(luid, m_tunnelIpv6, AddressMode::Prepare)) {
         return;
     }
     if (!m_filters->activate(luid.Value, { reservedIpv4, m_tunnelIpv6 ? reservedIpv6 : QHostAddress() },
@@ -793,7 +831,49 @@ void WindowsAppInclude::checkStartup()
         return;
     }
     m_startupChecks = 0;
+    m_peerDomain = m_awgProfile ? m_awgProfile->serverHost : Xray::getInstance().appIncludeDomain(m_serverAddress);
+    if (!m_peerDomain.isEmpty() && QHostAddress(m_peerDomain).isNull()) {
+        m_peerCheckTimer.start();
+    }
     setState(State::Active);
+}
+
+void WindowsAppInclude::checkPeerDomain()
+{
+    if (m_state != State::Active || m_stopping || !m_peerCheckTimer.isActive()) {
+        return;
+    }
+    if (m_peerLookupId >= 0) {
+        QHostInfo::abortHostLookup(std::exchange(m_peerLookupId, -1));
+        m_peerMissing = false;
+    }
+    m_peerLookupId = QHostInfo::lookupHost(m_peerDomain, this, [this, generation = m_generation](const QHostInfo &result) {
+        if (generation != m_generation || m_state != State::Active || m_stopping || result.lookupId() != m_peerLookupId) {
+            return;
+        }
+        m_peerLookupId = -1;
+        const bool confirmed = std::exchange(m_peerMissing, false);
+        const auto addresses = result.addresses();
+        if (result.error() != QHostInfo::NoError || addresses.contains(m_serverAddress)) {
+            return;
+        }
+        for (const auto &candidate : addresses) {
+            if (candidate.isLoopback() || candidate.isLinkLocal()
+                || windowsinclude::selectAwgPeerAddress({ candidate }).isNull()
+                || uplinkName(candidate, m_uplink) != m_uplink) {
+                continue;
+            }
+            if (!confirmed) {
+                m_peerMissing = true;
+                return;
+            }
+            if (!m_awgProfile) {
+                m_boxConfiguration = {};
+            }
+            enterRecovery();
+            return;
+        }
+    });
 }
 
 void WindowsAppInclude::enterRecovery()
@@ -839,6 +919,12 @@ void WindowsAppInclude::retryBox()
 bool WindowsAppInclude::clearBox()
 {
     m_startupTimer.stop();
+    m_peerCheckTimer.stop();
+    if (m_peerLookupId >= 0) {
+        QHostInfo::abortHostLookup(std::exchange(m_peerLookupId, -1));
+    }
+    m_peerMissing = false;
+    m_peerDomain.clear();
     m_boxInput.clear();
     m_boxNotice.clear();
     m_filters->suspend();
