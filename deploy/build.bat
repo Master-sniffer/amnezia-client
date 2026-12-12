@@ -1,22 +1,54 @@
 @echo off
-setlocal EnableDelayedExpansion
+setlocal DisableDelayedExpansion
 
 set "PROJECT_DIR=%cd%"
 set "BUILD_DIR=%PROJECT_DIR%\deploy\build"
+set "_sign_option="
 
 :parse_args
 if "%~1"=="" goto :done_args
-if /i "%~1" == "-i"             set "ARG_BUILD_INSTALLERS=!ARG_BUILD_INSTALLERS! %~2" & shift
-if /i "%~1" == "--installer"    set "ARG_BUILD_INSTALLERS=!ARG_BUILD_INSTALLERS! %~2" & shift
-if /i "%~1" == "-arch"          set "ARCH=%~2" & shift
-if /i "%~1" == "--architecture" set "ARCH=%~2" & shift
-if /i "%~1" == "--sign-cloud"   set "SIGNTOOL_SUBJECT_NAME=%~2" & shift
-if /i "%~1" == "--sign-phys"    set "SIGNTOOL_SUBJECT_NAME=%~2" & set "SIGNTOOL_CERT_HAS_UI=true" & shift
+set "_value=%~2"
+if not defined _value goto :bad_args
+if "%_value: =%"=="" goto :bad_args
+if "%_value:~0,1%"=="-" goto :bad_args
+if /i "%~1" == "-i"             goto :installer_arg
+if /i "%~1" == "--installer"    goto :installer_arg
+if /i "%~1" == "-arch"          goto :arch_arg
+if /i "%~1" == "--architecture" goto :arch_arg
+if /i "%~1" == "--sign-cloud"   goto :sign_arg
+if /i "%~1" == "--sign-phys"    goto :sign_arg
+goto :bad_args
+
+:installer_arg
+if /i not "%~2"=="ifw" if /i not "%~2"=="wix" if /i not "%~2"=="all" goto :bad_args
+set "ARG_BUILD_INSTALLERS=%ARG_BUILD_INSTALLERS% %~2"
+goto :next_arg
+
+:arch_arg
+if /i not "%~2"=="x64" if /i not "%~2"=="amd64" if /i not "%~2"=="arm64" goto :bad_args
+set "ARCH=%~2"
+goto :next_arg
+
+:sign_arg
+if defined _sign_option goto :bad_args
+set "_sign_option=%~1"
+set "SIGNTOOL_SUBJECT_NAME=%~2"
+set "SIGNTOOL_CERT_HAS_UI=false"
+if /i "%~1"=="--sign-phys" set "SIGNTOOL_CERT_HAS_UI=true"
+
+:next_arg
+shift
 shift
 goto :parse_args
-:done_args
 
+:bad_args
+echo Usage: build.bat [--installer ifw^|wix^|all] [--architecture x64^|amd64^|arm64] [--sign-cloud subject^|--sign-phys subject] 1>&2
+exit /b 1
+
+:done_args
+if not "%1"=="" goto :bad_args
 if defined ARG_BUILD_INSTALLERS set "ARG_BUILD_INSTALLERS=%ARG_BUILD_INSTALLERS:all=ifw wix%"
+setlocal EnableDelayedExpansion
 
 :: understand toolchain arch (host_target) and Qt prefix path
 if not defined ARCH set "ARCH=%PROCESSOR_ARCHITECTURE%"
@@ -112,14 +144,14 @@ goto :eof
 :: bakes IFW installer
 :do_ifw
 @echo on
-cd "%BUILD_DIR%" && cpack -G IFW -D "QTIFWDIR=%QIF_ROOT_PATH%" || goto :fail
+cd "%BUILD_DIR%" && cpack -C Release -G IFW -D "QTIFWDIR=%QIF_ROOT_PATH%" || goto :fail
 @echo off
 goto :eof
 
 :: bakes WIX installer
 :do_wix
 @echo on
-cd "%BUILD_DIR%" && cpack -G WIX -D "WIX_BIN_DIR=%WIX_ROOT_PATH%" || goto :fail
+cd "%BUILD_DIR%" && cpack -C Release -G WIX -D "WIX_BIN_DIR=%WIX_ROOT_PATH%" || goto :fail
 @echo off
 goto :eof
 
