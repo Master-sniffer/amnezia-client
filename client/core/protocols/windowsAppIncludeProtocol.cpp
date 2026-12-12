@@ -42,11 +42,12 @@ namespace
 
     constexpr int connectionTimeout = 1500;
     constexpr int reconnectInterval = 2000;
-    constexpr int stopRetryLimit = 5;
+    constexpr int stopWarningThreshold = 5;
     constexpr int requestTimeout = 15000;
     constexpr int maxXrayProfileSize = 1024 * 1024;
 
     wchar_t preparationCredentialName[] = L"AmneziaVPN/WindowsAppInclude/Preparation.v1";
+    wchar_t sessionCredentialName[] = L"AmneziaVPN/WindowsAppInclude/Session.v1";
     wchar_t pendingStopCredentialName[] = L"AmneziaVPN/WindowsAppInclude/PendingStop.v1";
     constexpr qsizetype ownerSize = 16;
     constexpr qsizetype preparationSize = ownerSize + 32;
@@ -63,6 +64,12 @@ namespace
         stream.setVersion(QDataStream::Qt_6_0);
         stream << server << applications;
         return QCryptographicHash::hash(encoded, QCryptographicHash::Sha256);
+    }
+
+    QByteArray sessionIntent(const QByteArray &intent, const QJsonObject &configuration)
+    {
+        return QCryptographicHash::hash(intent + QJsonDocument(configuration).toJson(QJsonDocument::Compact),
+                                        QCryptographicHash::Sha256);
     }
 
     struct SessionCredential
@@ -111,7 +118,13 @@ namespace
     };
 
     const SessionCredential preparation { preparationCredentialName, preparationSize };
+    const SessionCredential activeSession { sessionCredentialName, preparationSize };
     const SessionCredential pendingStop { pendingStopCredentialName, ownerSize };
+
+    bool forgetSession(const QByteArray &owner)
+    {
+        return preparation.forget(owner) && activeSession.forget(owner) && pendingStop.forget(owner);
+    }
 
     DWORD runningServicePid()
     {
@@ -372,6 +385,18 @@ struct WindowsAppIncludePreparation::Channel
     bool releaseOwner(const QByteArray &owner, Operation operation)
     {
         if (auto *service = connect()) {
+            if (operation == Operation::PendingStop) {
+                auto session = service->currentSession(owner);
+                if (!session.waitForFinished(connectionTimeout) || session.error() != QRemoteObjectPendingCall::NoError) {
+                    return false;
+                }
+                if (!session.returnValue().verified()) {
+                    return false;
+                }
+                if (!session.returnValue().guarded()) {
+                    return true;
+                }
+            }
             auto request = operation == Operation::PendingStop ? service->stop(owner) : service->cancelPreparation(owner);
             return request.waitForFinished(connectionTimeout) && request.error() == QRemoteObjectPendingCall::NoError
                     && request.returnValue();
@@ -413,11 +438,34 @@ WindowsAppIncludePreparation::WindowsAppIncludePreparation(QObject *parent)
     m_retry.setInterval(reconnectInterval);
     m_retry.setSingleShot(true);
     connect(&m_retry, &QTimer::timeout, this, &WindowsAppIncludePreparation::cancel);
+    checkSession();
+}
+
+bool WindowsAppIncludePreparation::checkSession()
+{
     const auto owner = pendingStop.read();
-    if (owner && !owner->isEmpty()) {
+    const auto session = activeSession.read();
+    if ((owner && !owner->isEmpty()) || (session && !session->isEmpty())) {
         m_operation = Operation::PendingStop;
-        QTimer::singleShot(0, this, &WindowsAppIncludePreparation::retryPendingStop);
+        QTimer::singleShot(0, this, &WindowsAppIncludePreparation::restoreSession);
+        return true;
     }
+    return !owner || !session;
+}
+
+bool WindowsAppIncludePreparation::lockPreparation()
+{
+    if (m_channel->credentialLock.isLocked()) {
+        return true;
+    }
+    if (!m_channel->lockCredential()) {
+        return false;
+    }
+    if (checkSession()) {
+        m_channel->credentialLock.unlock();
+        return false;
+    }
+    return true;
 }
 
 WindowsAppIncludePreparation::~WindowsAppIncludePreparation()
@@ -426,18 +474,29 @@ WindowsAppIncludePreparation::~WindowsAppIncludePreparation()
     clearStandby();
 }
 
-void WindowsAppIncludePreparation::retryPendingStop()
+void WindowsAppIncludePreparation::restoreSession()
 {
     if (m_channel->lockCredential()) {
-        const auto unlock = qScopeGuard([this] { m_channel->credentialLock.unlock(); });
+        auto unlock = qScopeGuard([this] { m_channel->credentialLock.unlock(); });
         const auto owner = pendingStop.read();
-        if (owner && (owner->isEmpty() || (m_channel->releaseOwner(*owner, Operation::PendingStop)
-                                           && preparation.forget(*owner) && pendingStop.forget(*owner)))) {
-            m_operation = Operation::Idle;
-            return;
+        if (owner
+            && (owner->isEmpty() || (m_channel->releaseOwner(*owner, Operation::PendingStop) && forgetSession(*owner)))) {
+            const auto record = activeSession.read();
+            if (record) {
+                if (record->isEmpty()) {
+                    m_operation = Operation::Idle;
+                } else {
+                    unlock.dismiss();
+                    m_operation = Operation::Session;
+                    m_owner = record->left(ownerSize);
+                    m_intent = record->sliced(ownerSize);
+                    emit sessionFound();
+                }
+                return;
+            }
         }
     }
-    QTimer::singleShot(reconnectInterval, this, &WindowsAppIncludePreparation::retryPendingStop);
+    QTimer::singleShot(reconnectInterval, this, &WindowsAppIncludePreparation::restoreSession);
 }
 
 void WindowsAppIncludePreparation::clearStandby()
@@ -457,7 +516,7 @@ void WindowsAppIncludePreparation::warmUp(const QString &server, const QStringLi
         clearStandby();
         return;
     }
-    if (!m_channel->openPipe(false) || !m_channel->lockCredential()) {
+    if (!m_channel->openPipe(false) || !lockPreparation()) {
         return;
     }
     const auto releaseUnclaimed = qScopeGuard([this] {
@@ -492,6 +551,9 @@ ErrorCode WindowsAppIncludePreparation::reserve(const QString &server, const QSt
     if (!m_owner.isEmpty()) {
         return matches(server, applications) ? ErrorCode::NoError : ErrorCode::AppSplitIncludeUnavailable;
     }
+    if (!lockPreparation()) {
+        return ErrorCode::AppSplitIncludeUnavailable;
+    }
     m_operation = Operation::Reserve;
     const auto finishReserve = qScopeGuard([this] {
         m_operation = Operation::Idle;
@@ -499,9 +561,6 @@ ErrorCode WindowsAppIncludePreparation::reserve(const QString &server, const QSt
             cancel();
         }
     });
-    if (!m_channel->lockCredential()) {
-        return ErrorCode::AppSplitIncludeUnavailable;
-    }
     const auto releaseUnclaimed = qScopeGuard([this] {
         if (m_owner.isEmpty() && m_standbyOwner.isEmpty() && m_channel->credentialLock.isLocked()) {
             m_channel->credentialLock.unlock();
@@ -553,7 +612,50 @@ ErrorCode WindowsAppIncludePreparation::reserve(const QString &server, const QSt
 
 bool WindowsAppIncludePreparation::matches(const QString &server, const QStringList &applications) const
 {
-    return !m_owner.isEmpty() && !m_retry.isActive() && m_intent == preparationIntent(server, applications);
+    return m_operation == Operation::Idle && !m_owner.isEmpty() && !m_retry.isActive()
+            && m_intent == preparationIntent(server, applications);
+}
+
+bool WindowsAppIncludePreparation::beginSession(const QJsonObject &configuration)
+{
+    if (m_operation != Operation::Idle || m_owner.isEmpty() || m_retry.isActive()) {
+        return false;
+    }
+    const auto intent = sessionIntent(m_intent, configuration);
+    if (!activeSession.write(m_owner + intent)) {
+        return false;
+    }
+    m_intent = intent;
+    m_operation = Operation::Session;
+    return true;
+}
+
+bool WindowsAppIncludePreparation::matchesSession(const QString &server, const QStringList &applications,
+                                                  const QJsonObject &configuration) const
+{
+    return m_operation == Operation::Session
+            && m_intent == sessionIntent(preparationIntent(server, applications), configuration);
+}
+
+void WindowsAppIncludePreparation::finishSession(const QByteArray &owner)
+{
+    if (owner.isEmpty() || m_owner != owner || m_operation != Operation::Session) {
+        return;
+    }
+    m_operation = Operation::Idle;
+    const auto record = activeSession.read();
+    if (record && record->isEmpty()) {
+        m_intent.clear();
+        m_owner.clear();
+        m_channel->credentialLock.unlock();
+    } else {
+        cancel();
+    }
+}
+
+bool WindowsAppIncludePreparation::busy() const
+{
+    return m_operation != Operation::Idle || !m_owner.isEmpty();
 }
 
 const QByteArray &WindowsAppIncludePreparation::owner() const
@@ -572,7 +674,7 @@ void WindowsAppIncludePreparation::cancel()
     }
     const QScopedValueRollback operation(m_operation, Operation::Cancel);
     m_intent.clear();
-    if (m_channel->releaseOwner(m_owner, Operation::Cancel) && preparation.forget(m_owner)) {
+    if (m_channel->releaseOwner(m_owner, Operation::Cancel) && forgetSession(m_owner)) {
         m_retry.stop();
         m_owner.clear();
         m_channel->credentialLock.unlock();
@@ -650,7 +752,7 @@ struct WindowsAppIncludeProtocol::Session
     InboundCredentials socks {};
     QHostAddress peerAddress;
     quint64 generation = 0;
-    quint64 instanceId = 0;
+    bool resuming = false;
     quint64 stateRevision = 0;
     int hostLookup = -1;
     int stopRetries = 0;
@@ -687,11 +789,14 @@ struct WindowsAppIncludeProtocol::Session
         });
     }
 
-    void finish()
+    void finish(bool released = false)
     {
         xrayRetry.stop();
         reconnectTimer.stop();
         generation = 0;
+        if (released && !forgetSession(owner)) {
+            qWarning("Application include could not clear a completed session");
+        }
         owner.clear();
         xrayConfiguration = {};
         socks = {};
@@ -822,12 +927,12 @@ struct WindowsAppIncludeProtocol::Session
             }
             opening = false;
             transportLost = false;
-            watch(transport->include.replica->instanceId(), [this, usesXray](auto instance) {
-                if (!instance || *instance == 0 || !transport->ready(usesXray && !stopRequested)) {
+            watch(transport->include.replica->currentSession(owner), [this, usesXray](auto session) {
+                if (!session || !session->verified() || !transport->ready(usesXray && !stopRequested)) {
                     loseTransport();
                     return;
                 }
-                resumeSession(*instance);
+                resumeSession(*session);
             });
         };
         QObject::connect(transport->include.replica.get(), &QRemoteObjectReplica::initialized, &replies, resume, Qt::QueuedConnection);
@@ -843,37 +948,40 @@ struct WindowsAppIncludeProtocol::Session
         resume();
     }
 
-    void resumeSession(quint64 connectedInstance)
+    void resumeSession(const WindowsAppIncludeSession &session)
     {
+        if (!session.guarded() && (stopRequested || resuming)) {
+            protocol.setConnectionState(Vpn::Disconnecting);
+            finish(true);
+            return;
+        }
+        resuming = false;
         if (stopRequested) {
             stopOwned();
             return;
         }
-        if (connectedInstance != instanceId) {
-            generation = 0;
-            recovering = true;
-            instanceId = connectedInstance;
+        if (protocol.m_container == DockerContainer::None) {
+            guardError(ErrorCode::AppSplitIncludePreviousSession);
+            return;
         }
-        if (recovering) {
-            if (protocol.m_container == DockerContainer::Xray) {
-                auto profile = xrayProfile(protocol.m_rawConfig);
-                if (!profile) {
-                    guardError(ErrorCode::AppSplitIncludeUnsupportedProfile);
-                    return;
-                }
-                prepareXray(protocol.m_applications, std::move(*profile));
-            } else {
-                const auto profile = windowsinclude::encodeAwgProfile(protocol.m_rawConfig);
-                if (!profile) {
-                    guardError(ErrorCode::AppSplitIncludeUnsupportedProfile);
-                    return;
-                }
-                startAwg(protocol.m_applications, *profile);
-            }
-        } else if (generation != 0) {
+        generation = session.generation();
+        recovering = generation == 0;
+        if (!recovering) {
             checkStatus();
+        } else if (protocol.m_container == DockerContainer::Xray) {
+            auto profile = xrayProfile(protocol.m_rawConfig);
+            if (!profile) {
+                guardError(ErrorCode::AppSplitIncludeUnsupportedProfile);
+                return;
+            }
+            prepareXray(protocol.m_applications, std::move(*profile));
         } else {
-            guardError(ErrorCode::AmneziaServiceConnectionFailed);
+            const auto profile = windowsinclude::encodeAwgProfile(protocol.m_rawConfig);
+            if (!profile) {
+                guardError(ErrorCode::AppSplitIncludeUnsupportedProfile);
+                return;
+            }
+            startAwg(protocol.m_applications, *profile);
         }
     }
 
@@ -886,10 +994,10 @@ struct WindowsAppIncludeProtocol::Session
 
     void startRejected(ErrorCode error)
     {
-        if (!recovering) {
-            reject(error);
-        } else if (stopRequested) {
+        if (stopRequested) {
             stopOwned();
+        } else if (!recovering) {
+            reject(error);
         } else if (generation != 0 && protocol.m_container == DockerContainer::Xray) {
             recovering = false;
             if (error == ErrorCode::AppSplitIncludeProxyInUse) {
@@ -1093,14 +1201,16 @@ struct WindowsAppIncludeProtocol::Session
         reconnectTimer.stop();
         watch(transport->include.replica->stop(owner), [this](auto stopped) {
             if (stopped && *stopped) {
-                finish();
+                finish(true);
             } else if (!transport->include.ready()) {
                 loseTransport();
-            } else if (stopRetries < stopRetryLimit) {
-                ++stopRetries;
-                reconnectTimer.start();
             } else {
-                guardError(ErrorCode::AmneziaServiceConnectionFailed);
+                if (stopRetries < stopWarningThreshold) {
+                    ++stopRetries;
+                } else {
+                    guardError(ErrorCode::AmneziaServiceConnectionFailed);
+                }
+                reconnectTimer.start();
             }
         });
     }
@@ -1167,21 +1277,18 @@ ErrorCode WindowsAppIncludeProtocol::start()
         return ErrorCode::AppSplitIncludeUnsupportedProfile;
     }
 
-    m_session->instanceId = m_session->openTransport(usesXray);
+    const auto instance = m_session->openTransport(usesXray);
     if (m_session->stopRequested) {
         m_session->stopOwned();
         return ErrorCode::NoError;
     }
-    if (m_session->instanceId == 0) {
+    if (instance == 0) {
         return ErrorCode::AmneziaServiceConnectionFailed;
     }
 
     setConnectionState(Vpn::Connecting);
     if (m_session->stopRequested) {
         return ErrorCode::NoError;
-    }
-    if (m_session->owner.isEmpty()) {
-        m_session->owner = QUuid::createUuid().toRfc4122();
     }
     if (xray) {
         m_session->prepareXray(m_applications, std::move(*xray));
@@ -1191,10 +1298,20 @@ ErrorCode WindowsAppIncludeProtocol::start()
     return ErrorCode::NoError;
 }
 
+void WindowsAppIncludeProtocol::resume()
+{
+    m_session->resuming = true;
+    setConnectionState(Vpn::Reconnecting);
+    m_session->restoreTransport();
+}
+
 void WindowsAppIncludeProtocol::stop()
 {
     if (isDisconnected()) {
         return;
+    }
+    if (!m_session->stopRequested && !pendingStop.write(m_session->owner)) {
+        qWarning("Application include could not record the stop request");
     }
     m_session->stopRequested = true;
     m_session->stopRetries = 0;

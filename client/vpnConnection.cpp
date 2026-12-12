@@ -414,6 +414,33 @@ ErrorCode VpnConnection::appSplitTunnelingError(DockerContainer container) const
 #endif
 }
 
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+WindowsAppIncludeProtocol *VpnConnection::createAppInclude(const QByteArray &owner, DockerContainer container,
+                                                           const QJsonObject &configuration, const QStringList &paths)
+{
+    m_vpnConfiguration = configuration;
+    m_windowsAppInclude = true;
+    auto *protocol = new WindowsAppIncludeProtocol(configuration, container, paths, owner);
+    m_vpnProtocol.reset(protocol);
+    connect(protocol, &VpnProtocol::connectionStateChanged, this, [this, owner](Vpn::ConnectionState state) {
+        if (state == Vpn::Disconnected) {
+            emit appPreparationFinished(owner);
+        }
+    });
+    createProtocolConnections();
+    connect(protocol, &VpnProtocol::protocolError, this, &VpnConnection::connectionRejected);
+    return protocol;
+}
+
+void VpnConnection::resumeAppInclude(const QByteArray &owner, DockerContainer container,
+                                     const QJsonObject &configuration, const QStringList &paths)
+{
+    if (!m_vpnProtocol && !owner.isEmpty()) {
+        createAppInclude(owner, container, configuration, paths)->resume();
+    }
+}
+#endif
+
 void VpnConnection::connectToVpn(const QString &serverId, DockerContainer container,
                                  const QJsonObject &vpnConfiguration, const QByteArray &appIncludeOwner)
 {
@@ -456,20 +483,12 @@ void VpnConnection::connectToVpn(const QString &serverId, DockerContainer contai
             emit connectionRejected(ErrorCode::AppSplitIncludeUnavailable);
             return;
         }
-        const auto paths = WindowsAppIncludeProtocol::applicationPaths(appPolicy.apps);
-        m_vpnConfiguration = vpnConfiguration;
-        m_windowsAppInclude = true;
-        m_vpnProtocol.reset(new WindowsAppIncludeProtocol(vpnConfiguration, container, paths, appIncludeOwner));
-        if (!appIncludeOwner.isEmpty()) {
-            connect(m_vpnProtocol.data(), &VpnProtocol::connectionStateChanged, this,
-                    [this, appIncludeOwner](Vpn::ConnectionState state) {
-                        if (state == Vpn::Connected || state == Vpn::Disconnected || state == Vpn::Error) {
-                            emit appPreparationFinished(appIncludeOwner);
-                        }
-                    });
+        if (appIncludeOwner.isEmpty()) {
+            emit connectionRejected(ErrorCode::AppSplitIncludeUnavailable);
+            return;
         }
-        createProtocolConnections();
-        connect(m_vpnProtocol.data(), &VpnProtocol::protocolError, this, &VpnConnection::connectionRejected);
+        const auto paths = WindowsAppIncludeProtocol::applicationPaths(appPolicy.apps);
+        createAppInclude(appIncludeOwner, container, vpnConfiguration, paths);
         setConnectionState(Vpn::ConnectionState::Connecting);
         if (const auto error = m_vpnProtocol->start(); error != ErrorCode::NoError) {
             setConnectionState(Vpn::ConnectionState::Error);

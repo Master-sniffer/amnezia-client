@@ -258,6 +258,32 @@ namespace
                 && (!ipv6 || (check(reservedIpv6, true) && check(primaryIpv6, false)));
     }
 
+    QJsonObject withApplicationOwners(QJsonObject config, const QStringList &applications, bool tunnelIpv6)
+    {
+        QJsonArray sources { primaryIpv4.toString() };
+        if (tunnelIpv6) {
+            sources.append(primaryIpv6.toString());
+        }
+        auto tunnel = config.value(QStringLiteral("inbounds")).toArray().first().toObject();
+        tunnel.insert(QStringLiteral("windows_owner_sources"), sources);
+        config.insert(QStringLiteral("inbounds"), QJsonArray { tunnel });
+
+        auto route = config.value(QStringLiteral("route")).toObject();
+        auto rules = route.value(QStringLiteral("rules")).toArray();
+        rules.append(QJsonObject { { "inbound", QJsonArray { tunnel.value(QStringLiteral("tag")) } },
+                                   { "process_path", QJsonArray::fromStringList(applications) },
+                                   { "action", "route" },
+                                   { "outbound", "vpn" } });
+        rules.append(QJsonObject { { "inbound", QJsonArray { tunnel.value(QStringLiteral("tag")) } },
+                                   { "process_path_regex", QJsonArray { QStringLiteral(R"(^\\device\\.+)") } },
+                                   { "action", "route" },
+                                   { "outbound", "direct" } });
+        route.insert(QStringLiteral("rules"), rules);
+        route.insert(QStringLiteral("final"), QStringLiteral("vpn"));
+        config.insert(QStringLiteral("route"), route);
+        return config;
+    }
+
     bool authenticatesLocally(const WindowsAppInclude::XrayProxy &proxy)
     {
         QTcpSocket socket;
@@ -289,32 +315,6 @@ namespace
         auth.append(static_cast<char>(password.size()));
         auth.append(password);
         return exchange(auth, QByteArrayView("\x01\x00", 2));
-    }
-
-    QJsonObject withApplicationOwners(QJsonObject config, const QStringList &applications, bool tunnelIpv6)
-    {
-        QJsonArray sources { primaryIpv4.toString() };
-        if (tunnelIpv6) {
-            sources.append(primaryIpv6.toString());
-        }
-        auto tunnel = config.value(QStringLiteral("inbounds")).toArray().first().toObject();
-        tunnel.insert(QStringLiteral("windows_owner_sources"), sources);
-        config.insert(QStringLiteral("inbounds"), QJsonArray { tunnel });
-
-        auto route = config.value(QStringLiteral("route")).toObject();
-        auto rules = route.value(QStringLiteral("rules")).toArray();
-        rules.append(QJsonObject { { "inbound", QJsonArray { tunnel.value(QStringLiteral("tag")) } },
-                                   { "process_path", QJsonArray::fromStringList(applications) },
-                                   { "action", "route" },
-                                   { "outbound", "vpn" } });
-        rules.append(QJsonObject { { "inbound", QJsonArray { tunnel.value(QStringLiteral("tag")) } },
-                                   { "process_path_regex", QJsonArray { QStringLiteral(R"(^\\device\\.+)") } },
-                                   { "action", "route" },
-                                   { "outbound", "direct" } });
-        route.insert(QStringLiteral("rules"), rules);
-        route.insert(QStringLiteral("final"), QStringLiteral("vpn"));
-        config.insert(QStringLiteral("route"), route);
-        return config;
     }
 
     QJsonObject boxConfig(const QString &uplink, bool tunnelIpv6)
@@ -509,6 +509,24 @@ bool WindowsAppInclude::isAvailable()
     FileHandle box;
     FileHandle wintun;
     return openRuntimeFiles(box, wintun) && driverAvailable(false) && m_filters->prepareEngine();
+}
+
+std::optional<bool> WindowsAppInclude::ownsSession(const QByteArray &owner, quint64 &generation) const
+{
+    generation = 0;
+    if (owner.size() != 16) {
+        return false;
+    }
+    if (m_state == State::Idle) {
+        return WindowsAppIncludeFilters::ownsCatalog(owner);
+    }
+    if (m_owner != owner) {
+        return false;
+    }
+    if (!m_preparing && !m_stopping) {
+        generation = m_generation;
+    }
+    return true;
 }
 
 bool WindowsAppInclude::canPrepare(const QByteArray &owner) const

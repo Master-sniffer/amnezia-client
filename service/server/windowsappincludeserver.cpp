@@ -96,6 +96,13 @@ quint64 WindowsAppIncludeServer::instanceId()
     return m_instanceId;
 }
 
+WindowsAppIncludeSession WindowsAppIncludeServer::currentSession(const QByteArray &owner)
+{
+    quint64 generation = 0;
+    const auto guarded = m_session.ownsSession(owner, generation);
+    return WindowsAppIncludeSession(guarded.has_value(), guarded.value_or(false), generation);
+}
+
 WindowsAppIncludeStart WindowsAppIncludeServer::guardApplications(const QStringList &applications, const QByteArray &owner)
 {
     if (KillSwitch::instance()->isStrictKillSwitchEnabled()) {

@@ -10,6 +10,8 @@
 
 class WindowsAppIncludePreparation final : public QObject
 {
+    Q_OBJECT
+
 public:
     explicit WindowsAppIncludePreparation(QObject *parent);
     ~WindowsAppIncludePreparation() override;
@@ -19,6 +21,13 @@ public:
     void cancel();
     bool matches(const QString &server, const QStringList &applications) const;
     const QByteArray &owner() const;
+    bool busy() const;
+    bool beginSession(const QJsonObject &configuration);
+    bool matchesSession(const QString &server, const QStringList &applications, const QJsonObject &configuration) const;
+    void finishSession(const QByteArray &owner);
+
+signals:
+    void sessionFound();
 
 private:
     struct Channel;
@@ -26,9 +35,12 @@ private:
         Idle,
         Reserve,
         Cancel,
-        PendingStop
+        PendingStop,
+        Session
     };
-    void retryPendingStop();
+    bool checkSession();
+    bool lockPreparation();
+    void restoreSession();
     void clearStandby();
 
     const std::unique_ptr<Channel> m_channel;
@@ -44,7 +56,7 @@ class WindowsAppIncludeProtocol final : public VpnProtocol
 {
 public:
     WindowsAppIncludeProtocol(const QJsonObject &configuration, DockerContainer container,
-                              const QStringList &applications, const QByteArray &preparedOwner = {});
+                              const QStringList &applications, const QByteArray &preparedOwner);
     ~WindowsAppIncludeProtocol() override;
 
     static QStringList applicationPaths(const QVector<amnezia::InstalledAppInfo> &applications);
@@ -52,6 +64,7 @@ public:
     static bool supports(DockerContainer container);
 
     ErrorCode start() override;
+    void resume();
     void stop() override;
 
 private:

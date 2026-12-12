@@ -44,6 +44,7 @@ public:
 
     static bool verifyInstallation();
     bool isAvailable();
+    std::optional<bool> ownsSession(const QByteArray &owner, quint64 &generation) const;
     quint64 guardApplications(const QStringList &absoluteExePaths, const QByteArray &owner);
     bool cancelPreparation(const QByteArray &owner);
     quint64 begin(const QStringList &absoluteExePaths, const QByteArray &owner, bool recovering);

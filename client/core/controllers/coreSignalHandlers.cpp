@@ -368,7 +368,15 @@ void CoreSignalHandlers::initAutoConnectHandler()
 {
     if (m_coreController->m_settingsUiController->isAutoConnectEnabled()
         && !m_coreController->m_serversController->getDefaultServerId().isEmpty()) {
-        QTimer::singleShot(1000, this, [this]() { m_coreController->m_connectionUiController->toggleConnection(); });
+        QTimer::singleShot(1000, this, [this] {
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+            if (m_coreController->m_connectionController->hasPreparedApps()
+                || m_coreController->m_connectionUiController->getCurrentConnectionState() != Vpn::Disconnected) {
+                return;
+            }
+#endif
+            m_coreController->m_connectionUiController->toggleConnection();
+        });
     }
 }
 

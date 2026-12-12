@@ -27,6 +27,10 @@
 
 using namespace amnezia;
 
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+class WindowsAppIncludeProtocol;
+#endif
+
 class VpnConnection : public QObject
 {
     Q_OBJECT
@@ -42,6 +46,8 @@ public:
     Vpn::ConnectionState connectionState() const;
 #ifdef AMNEZIA_WINDOWS_APP_INCLUDE
     bool hasAppIncludeSession() const { return m_windowsAppInclude.load(); }
+    void resumeAppInclude(const QByteArray &owner, DockerContainer container, const QJsonObject &configuration,
+                          const QStringList &paths);
 #endif
 
     QSharedPointer<VpnProtocol> vpnProtocol() const;
@@ -102,6 +108,8 @@ private:
     QString m_remoteAddress;
 
 #ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+    WindowsAppIncludeProtocol *createAppInclude(const QByteArray &owner, DockerContainer container,
+                                                const QJsonObject &configuration, const QStringList &paths);
     std::atomic_bool m_windowsAppInclude = false;
 #endif
 

@@ -6,6 +6,7 @@
 #include <QStringList>
 
 #include <memory>
+#include <optional>
 
 class WindowsAppIncludeFilters
 {
@@ -35,6 +36,7 @@ public:
     void suspend();
     bool disarm();
     static bool isDisarmed();
+    static std::optional<bool> ownsCatalog(const QByteArray &owner);
     static bool removeOwnedCatalog(const QByteArray &owner = {}, bool preparationOnly = false);
 
 private:

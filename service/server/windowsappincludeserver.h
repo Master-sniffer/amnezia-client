@@ -18,6 +18,7 @@ public:
 
     bool isAvailable() override;
     quint64 instanceId() override;
+    WindowsAppIncludeSession currentSession(const QByteArray &owner) override;
     WindowsAppIncludeStart guardApplications(const QStringList &applications, const QByteArray &owner) override;
     bool cancelPreparation(const QByteArray &owner) override;
     WindowsAppIncludeStart startAwg(const QStringList &applications, const QByteArray &encoded, const QByteArray &owner,

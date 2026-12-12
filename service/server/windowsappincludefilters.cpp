@@ -704,10 +704,8 @@ namespace
         if (previous == wanted) {
             return true;
         }
-        if (!creating && (claim != Claim::Start || previous.size() > ownerDigest.size())) {
-            if (claim == Claim::Prepare || !catalogMatches(previous == preparation, "owner proof")) {
-                return false;
-            }
+        if (!creating && (claim == Claim::Prepare || !catalogMatches(previous == preparation, "owner proof"))) {
+            return false;
         }
         return (previous.isEmpty() || removeOwnershipSublayer(engine))
                 && addSublayer(engine, ownershipKey, ownershipWeight, &wanted)
@@ -1146,6 +1144,20 @@ bool WindowsAppIncludeFilters::isDisarmed()
     const auto status = FwpmProviderGetByKey0(engine.get(), &providerKey, &raw);
     const WfpMemory<FWPM_PROVIDER0> provider(raw);
     return status == static_cast<DWORD>(FWP_E_PROVIDER_NOT_FOUND);
+}
+
+std::optional<bool> WindowsAppIncludeFilters::ownsCatalog(const QByteArray &owner)
+{
+    const auto engine = openEngine(false);
+    if (!engine || owner.size() != ownerSize) {
+        return std::nullopt;
+    }
+    const auto digest = readCatalogOwnerDigest(engine.get());
+    if (!digest || (digest->isEmpty() && !isDisarmed())) {
+        return std::nullopt;
+    }
+    const auto proof = QCryptographicHash::hash(owner, QCryptographicHash::Sha256);
+    return *digest == proof || *digest == preparationProof(proof);
 }
 
 bool WindowsAppIncludeFilters::removeOwnedCatalog(const QByteArray &owner, bool preparationOnly)

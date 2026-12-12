@@ -57,10 +57,34 @@ ConnectionController::ConnectionController(SecureServersRepository* serversRepos
         connect(m_vpnConnection, &VpnConnection::connectionStateChanged, this, warmUp, Qt::QueuedConnection);
         QTimer::singleShot(0, this, warmUp);
     }
-    connect(m_vpnConnection, &VpnConnection::appPreparationFinished, this, [this](const QByteArray &owner) {
-        if (!owner.isEmpty() && m_appPreparation->owner() == owner) {
-            cancelAppPreparation();
+    connect(m_vpnConnection, &VpnConnection::appPreparationFinished, m_appPreparation,
+            &WindowsAppIncludePreparation::finishSession);
+    connect(m_appPreparation, &WindowsAppIncludePreparation::sessionFound, this, [this] {
+        if (!m_vpnConnection || !m_appSettingsRepository || !m_serversRepository) {
+            return;
         }
+        const auto server = m_serversRepository->defaultServerId();
+        const auto paths = WindowsAppIncludeProtocol::applicationPaths(
+                m_appSettingsRepository->vpnApps(AppsRouteMode::VpnOnlyForwardApps));
+        DockerContainer container = DockerContainer::None;
+        QJsonObject configuration;
+        if (server.isEmpty() || paths.isEmpty() || !m_appSettingsRepository->isAppsSplitTunnelingEnabled()
+            || m_appSettingsRepository->appsRouteMode() != AppsRouteMode::VpnOnlyForwardApps
+            || m_appSettingsRepository->isSitesSplitTunnelingEnabled()
+            || m_appSettingsRepository->isStrictKillSwitchEnabled()
+            || defaultContainerForServer(server, container) != ErrorCode::NoError
+            || !WindowsAppIncludeProtocol::supports(container)
+            || prepareConnection(server, configuration, container) != ErrorCode::NoError
+            || !m_appPreparation->matchesSession(server, paths, configuration)) {
+            container = DockerContainer::None;
+            configuration = {};
+        }
+        QMetaObject::invokeMethod(
+                m_vpnConnection,
+                [connection = m_vpnConnection, owner = m_appPreparation->owner(), container, configuration, paths] {
+                    connection->resumeAppInclude(owner, container, configuration, paths);
+                },
+                Qt::QueuedConnection);
     });
 #endif
     connect(m_vpnConnection, &VpnConnection::connectionStateChanged, this, &ConnectionController::connectionStateChanged);
@@ -186,7 +210,7 @@ ErrorCode ConnectionController::guardSelectedApps(const QString &serverId)
 bool ConnectionController::hasPreparedApps() const
 {
 #ifdef AMNEZIA_WINDOWS_APP_INCLUDE
-    return !m_appPreparation->owner().isEmpty();
+    return m_appPreparation->busy();
 #else
     return false;
 #endif
@@ -356,6 +380,10 @@ ErrorCode ConnectionController::openConnection(const QString &serverId)
 
 #ifdef AMNEZIA_WINDOWS_APP_INCLUDE
     const auto owner = m_appPreparation->owner();
+    if (!owner.isEmpty() && !m_appPreparation->beginSession(vpnConfiguration)) {
+        cancelAppPreparation();
+        return ErrorCode::AppSplitIncludeUnavailable;
+    }
     emit openConnectionRequested(serverId, container, vpnConfiguration, owner);
 #else
     emit openConnectionRequested(serverId, container, vpnConfiguration);

@@ -3,11 +3,13 @@
 #include <QStringList>
 
 POD WindowsAppIncludeStart(quint64 generation, int error)
+POD WindowsAppIncludeSession(bool verified, bool guarded, quint64 generation)
 
 class WindowsAppIncludeInterface
 {
     SLOT(bool isAvailable());
     SLOT(quint64 instanceId());
+    SLOT(WindowsAppIncludeSession currentSession(const QByteArray &owner));
     SLOT(WindowsAppIncludeStart guardApplications(const QStringList &applications, const QByteArray &owner));
     SLOT(bool cancelPreparation(const QByteArray &owner));
     SLOT(WindowsAppIncludeStart startAwg(const QStringList &applications, const QByteArray &profile,

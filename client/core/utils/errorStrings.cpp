@@ -33,6 +33,10 @@ QString errorString(ErrorCode code) {
         errorMessage = QObject::tr(
                 "The Windows network driver could not start. Selected apps are blocked. Disconnect and check the installation.");
         break;
+    case (ErrorCode::AppSplitIncludePreviousSession):
+        errorMessage = QObject::tr("A previous VPN session still protects selected apps. Choose Disconnect in the tray "
+                                   "menu to switch profiles or apps.");
+        break;
     case (ErrorCode::AppSplitIncludePeerUnavailable):
         errorMessage = QObject::tr("Could not find a network route to the VPN server. Selected apps are blocked while the VPN retries.");
         break;
