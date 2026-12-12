@@ -7,6 +7,7 @@
 #include <Windows.h>
 
 #include <QCoreApplication>
+#include <QDir>
 
 //#include "commandlineparser.h"
 #include "core/utils/constants.h"
@@ -17,6 +18,26 @@
 
 namespace {
 Logger logger("WindowsDaemonTunnel");
+
+using WireGuardTunnelService = bool(const ushort*, const ushort*);
+
+WireGuardTunnelService* tunnelService() {
+  const auto path = QDir::toNativeSeparators(
+      QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("tunnel.dll")));
+  static const auto library = LoadLibraryExW(
+      reinterpret_cast<LPCWSTR>(path.utf16()), nullptr,
+      LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+  if (!library) {
+    WindowsUtils::windowsLog("Failed to load tunnel.dll");
+    return nullptr;
+  }
+  auto proc = reinterpret_cast<WireGuardTunnelService*>(
+      GetProcAddress(library, "WireGuardTunnelService"));
+  if (!proc) {
+    WindowsUtils::windowsLog("Failed to get WireGuardTunnelService function");
+  }
+  return proc;
+}
 }  // namespace
 
 WindowsDaemonTunnel::WindowsDaemonTunnel() {
@@ -27,12 +48,14 @@ WindowsDaemonTunnel::~WindowsDaemonTunnel() {
   MZ_COUNT_DTOR(WindowsDaemonTunnel);
 }
 
+bool WindowsDaemonTunnel::isAvailable() {
+  return tunnelService() != nullptr;
+}
+
 int WindowsDaemonTunnel::run(QStringList& tokens) {
   Q_ASSERT(!tokens.isEmpty());
 
   logger.debug() << "Tunnel daemon service is starting";
-
-  QCoreApplication app();
 
   QCoreApplication::setApplicationName("Amnezia VPN Tunnel");
   QCoreApplication::setApplicationVersion(Constants::versionString());
@@ -47,21 +70,8 @@ int WindowsDaemonTunnel::run(QStringList& tokens) {
     logger.error() << "parameter Does not seem to be a config";
     return 1;
   }
-  // This process will be used by the wireguard tunnel. No need to call
-  // FreeLibrary.
-  HMODULE tunnelLib = LoadLibrary(TEXT("tunnel.dll"));
-  if (!tunnelLib) {
-    WindowsUtils::windowsLog("Failed to load tunnel.dll");
-    return 1;
-  }
-
-  typedef bool WireGuardTunnelService(const ushort* settings,
-                                      const ushort* name);
-
-  WireGuardTunnelService* tunnelProc = (WireGuardTunnelService*)GetProcAddress(
-      tunnelLib, "WireGuardTunnelService");
+  auto tunnelProc = tunnelService();
   if (!tunnelProc) {
-    WindowsUtils::windowsLog("Failed to get WireGuardTunnelService function");
     return 1;
   }
   auto name = WireguardUtilsWindows::s_interfaceName();

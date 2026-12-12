@@ -39,6 +39,15 @@
 #ifdef Q_OS_WIN
 namespace
 {
+    bool bindUplink(SOCKET fd, int family, DWORD index)
+    {
+        const bool ipv6 = family == AF_INET6;
+        const auto level = ipv6 ? IPPROTO_IPV6 : IPPROTO_IP;
+        const auto option = ipv6 ? IPV6_UNICAST_IF : IP_UNICAST_IF;
+        const DWORD value = ipv6 ? index : htonl(index);
+        return setsockopt(fd, level, option, reinterpret_cast<const char *>(&value), sizeof(value)) == 0;
+    }
+
     QByteArray appIncludeCredentials(quint16 port, const QString &username, const QString &password)
     {
         const auto user = username.toUtf8();
@@ -49,7 +58,7 @@ namespace
         return QCryptographicHash::hash(QByteArray::number(port) + ':' + user + secret, QCryptographicHash::Sha256);
     }
 
-    QByteArray appIncludeCredentials(const QString &configuration)
+    QByteArray appIncludeCredentials(const QString &configuration, int &interfaceIndex)
     {
         constexpr int maximumSize = 1024 * 1024 + 4096;
         if (configuration.size() > maximumSize) {
@@ -59,8 +68,24 @@ namespace
         if (encoded.size() > maximumSize) {
             return {};
         }
-        const auto inbounds = QJsonDocument::fromJson(encoded).object().value(QStringLiteral("inbounds")).toArray();
-        if (inbounds.size() != 1) {
+        const auto config = QJsonDocument::fromJson(encoded).object();
+        const auto inbounds = config.value(QStringLiteral("inbounds")).toArray();
+        const auto outbounds = config.value(QStringLiteral("outbounds")).toArray();
+        if (inbounds.size() != 1 || outbounds.size() != 1) {
+            return {};
+        }
+        const auto stream = outbounds.first().toObject().value(QStringLiteral("streamSettings")).toObject();
+        const auto uplink =
+                stream.value(QStringLiteral("sockopt")).toObject().value(QStringLiteral("interface")).toString();
+        const auto interfaces = QNetworkInterface::allInterfaces();
+        for (const auto &adapter : interfaces) {
+            if (!uplink.isEmpty() && adapter.humanReadableName() == uplink
+                && adapter.flags().testFlag(QNetworkInterface::IsUp)) {
+                interfaceIndex = adapter.index();
+                break;
+            }
+        }
+        if (interfaceIndex <= 0) {
             return {};
         }
         const auto inbound = inbounds.first().toObject();
@@ -84,9 +109,11 @@ qint64 Xray::start(const QString &cfg)
 {
 #ifdef Q_OS_WIN
     if (!m_appIncludeReservation.isEmpty()) {
-        if (m_appIncludeStartAttempted || appIncludeCredentials(cfg) != m_appIncludeReservation) {
+        int interfaceIndex = 0;
+        if (m_appIncludeStartAttempted || appIncludeCredentials(cfg, interfaceIndex) != m_appIncludeReservation) {
             return 0;
         }
+        m_defaultIfaceIdx = interfaceIndex;
         m_appIncludeStartAttempted = true;
     }
 #endif
@@ -146,19 +173,45 @@ qint64 Xray::currentToken() const
 }
 
 #ifdef Q_OS_WIN
-bool Xray::reserveForAppInclude(quint16 port, const QString &username, const QString &password)
+bool Xray::reserveForAppInclude(quint16 port, const QString &username, const QString &password, bool renew)
 {
+    const auto credentials = appIncludeCredentials(port, username, password);
+    if (credentials.isEmpty() || (renew && !releaseAppInclude())) {
+        return false;
+    }
     if (m_currentToken != 0 || !m_appIncludeReservation.isEmpty()) {
         return false;
     }
-    m_appIncludeReservation = appIncludeCredentials(port, username, password);
-    return !m_appIncludeReservation.isEmpty();
+    m_appIncludeReservation = credentials;
+    return true;
 }
 
-bool Xray::ownsAppInclude(qint64 token, quint16 port, const QString &username, const QString &password) const
+bool Xray::ownsAppInclude(qint64 token, quint16 port, const QString &username, const QString &password,
+                          const QString &uplink) const
 {
     return token != 0 && token == m_currentToken && !m_appIncludeReservation.isEmpty()
+            && QNetworkInterface::interfaceFromIndex(m_defaultIfaceIdx).humanReadableName() == uplink
             && appIncludeCredentials(port, username, password) == m_appIncludeReservation;
+}
+
+bool Xray::prepareAppIncludeSockets(bool ipv6)
+{
+    const int family = ipv6 ? AF_INET6 : AF_INET;
+    const auto probe = socket(family, SOCK_STREAM, IPPROTO_TCP);
+    if (probe == INVALID_SOCKET) {
+        return false;
+    }
+    const bool bound = bindUplink(probe, family, m_defaultIfaceIdx);
+    closesocket(probe);
+    if (bound) {
+        m_appIncludeFamily = family;
+    }
+    return bound;
+}
+
+bool Xray::appIncludeSocketFailed() const
+{
+    return m_appIncludeSocketFailed;
 }
 
 bool Xray::releaseAppInclude()
@@ -168,6 +221,8 @@ bool Xray::releaseAppInclude()
     }
     m_currentToken = 0;
     m_appIncludeReservation.clear();
+    m_appIncludeFamily = AF_UNSPEC;
+    m_appIncludeSocketFailed = false;
     m_appIncludeStartAttempted = false;
     return true;
 }
@@ -176,9 +231,17 @@ bool Xray::releaseAppInclude()
 bool Xray::startXray(const QString &cfg)
 {
     qDebug() << "Xray::startXray()";
+#ifdef Q_OS_WIN
+    const auto defaultIface = m_appIncludeReservation.isEmpty()
+            ? NetworkUtilities::getGatewayAndIface().second
+            : QNetworkInterface::interfaceFromIndex(m_defaultIfaceIdx);
+    if (!m_appIncludeReservation.isEmpty() && !defaultIface.isValid()) {
+        return false;
+    }
+#else
     const auto gatewayAndIface = NetworkUtilities::getGatewayAndIface();
-    const QString defaultGateway = gatewayAndIface.first;
     const QNetworkInterface defaultIface = gatewayAndIface.second;
+#endif
 #ifdef Q_OS_LINUX
     m_defaultIfaceName = defaultIface.name().toUtf8();
 #else
@@ -190,7 +253,7 @@ bool Xray::startXray(const QString &cfg)
 
 #ifdef Q_OS_MAC
     m_uplinkIfaceName = defaultIface.name();
-    m_uplinkGateway = defaultGateway;
+    m_uplinkGateway = gatewayAndIface.first;
     if (!m_uplinkIfaceName.isEmpty()) {
         const bool installed = RouterMac::Instance().routeAddXray(m_uplinkIfaceName, m_uplinkGateway);
         if (!installed) {
@@ -260,10 +323,13 @@ void Xray::sockCallback(uintptr_t fd)
     }
 #endif
 #ifdef Q_OS_WIN
-    if (DWORD idx = m_defaultIfaceIdx; idx > 0) {
-        setsockopt(fd, IPPROTO_IPV6, IPV6_UNICAST_IF, reinterpret_cast<char *>(&idx), sizeof(idx));
-        idx = htonl(idx); // IP_UNICAST_IF expects index in network byte order
-        setsockopt(fd, IPPROTO_IP, IP_UNICAST_IF, reinterpret_cast<char *>(&idx), sizeof(idx));
+    if (m_defaultIfaceIdx > 0) {
+        const bool ipv6 = bindUplink(fd, AF_INET6, m_defaultIfaceIdx);
+        const bool ipv4 = bindUplink(fd, AF_INET, m_defaultIfaceIdx);
+        const auto family = m_appIncludeFamily.load();
+        if ((family == AF_INET && !ipv4) || (family == AF_INET6 && !ipv6)) {
+            m_appIncludeSocketFailed = true;
+        }
     }
 #endif
 #ifdef Q_OS_LINUX

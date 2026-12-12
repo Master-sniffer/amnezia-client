@@ -22,6 +22,7 @@ project(${PROJECT} VERSION ${AMNEZIAVPN_VERSION}
 
 option(AMNEZIA_BUILD_TESTS "Build test executables" OFF)
 
+set(amnezia_windows_app_include_supported OFF)
 if(WIN32)
     if(MSVC)
         set(amnezia_windows_architecture "${CMAKE_CXX_COMPILER_ARCHITECTURE_ID}")
@@ -30,8 +31,18 @@ if(WIN32)
     endif()
     string(TOLOWER "${amnezia_windows_architecture}" amnezia_windows_architecture)
     if(amnezia_windows_architecture MATCHES "^(amd64|x86_64|x64)$")
-        set(AMNEZIA_WINDOWS_APP_INCLUDE ON)
+        set(amnezia_windows_app_include_supported ON)
     endif()
+endif()
+
+if(amnezia_windows_app_include_supported)
+    option(AMNEZIA_WINDOWS_APP_INCLUDE "Build Windows app-based VPN inclusion" ON)
+else()
+    set(AMNEZIA_WINDOWS_APP_INCLUDE OFF)
+endif()
+
+if(WIN32 AND NOT AMNEZIA_WINDOWS_APP_INCLUDE)
+    list(APPEND CONAN_INSTALL_ARGS "-o=&:windows_app_include=False")
 endif()
 
 # trigger conan to kick off `conan install` globally

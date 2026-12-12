@@ -76,10 +76,10 @@ index 3c0cda388afb68d814fb219afa3875fb94fc2c28..66e75c44964e83225e440f2e9d003de9
  
  func (c *natConn) Close() error {
 diff --git a/common/udpnat2/service.go b/common/udpnat2/service.go
-index 3e3ce7d1f5c9f80d55f3ad3f3d02710f4e8c98a4..5d4147941607739f04ce97e52154b3c6abc46381 100644
+index 3e3ce7d1f5c9f80d55f3ad3f3d02710f4e8c98a4..51469265a6d4a0f6543a4add0ddd0c2961680b44 100644
 --- a/common/udpnat2/service.go
 +++ b/common/udpnat2/service.go
-@@ -14,25 +14,39 @@ import (
+@@ -14,25 +14,49 @@ import (
  )
  
  type Service struct {
@@ -92,7 +92,17 @@ index 3e3ce7d1f5c9f80d55f3ad3f3d02710f4e8c98a4..5d4147941607739f04ce97e52154b3c6
 +	endpointDependent bool
 +}
 +
++type packetOwnerResolver interface {
++	UDPPacketOwner(source, destination M.Socksaddr) (string, uint32, error)
++}
++
++func (c *natConn) PacketOwner() (string, uint32) {
++	return c.key.path, c.key.pid
++}
++
 +type flowKey struct {
++	path        string
++	pid         uint32
 +	source      netip.AddrPort
 +	destination M.Socksaddr
  }
@@ -126,7 +136,7 @@ index 3e3ce7d1f5c9f80d55f3ad3f3d02710f4e8c98a4..5d4147941607739f04ce97e52154b3c6
  		select {
  		case <-conn.doneChan:
  			return false
-@@ -40,24 +54,30 @@ func New(handler N.UDPConnectionHandlerEx, prepare PrepareFunc, timeout time.Dur
+@@ -40,24 +64,37 @@ func New(handler N.UDPConnectionHandlerEx, prepare PrepareFunc, timeout time.Dur
  			return true
  		}
  	})
@@ -150,6 +160,13 @@ index 3e3ce7d1f5c9f80d55f3ad3f3d02710f4e8c98a4..5d4147941607739f04ce97e52154b3c6
 +	key := flowKey{source: source.AddrPort()}
 +	if s.endpointDependent {
 +		key.destination = destination
++		if resolver, ok := s.handler.(packetOwnerResolver); ok {
++			var err error
++			key.path, key.pid, err = resolver.UDPPacketOwner(source, destination)
++			if err != nil {
++				return
++			}
++		}
 +	}
 +	conn, _, ok := s.cache.GetAndRefreshOrAdd(key, func() (*natConn, bool) {
  		ok, ctx, writer, onClose := s.prepare(source, destination, userData)
@@ -203,7 +220,7 @@ index 0000000000000000000000000000000000000000..21e049cd57c628ae824231830e85f827
 +	}
 +}
 diff --git a/protocol/socks/handshake.go b/protocol/socks/handshake.go
-index cffcb912d5f2403cc7d8206c29ef45e928e86109..cf6e572936c1a08f44e3acfcad15a5d0bc805960 100644
+index cffcb912d5f2403cc7d8206c29ef45e928e86109..c60518dede89721928701decbc947d078a6c0706 100644
 --- a/protocol/socks/handshake.go
 +++ b/protocol/socks/handshake.go
 @@ -66,7 +66,10 @@ func ClientHandshake5(conn io.ReadWriter, command byte, destination M.Socksaddr,
@@ -218,7 +235,7 @@ index cffcb912d5f2403cc7d8206c29ef45e928e86109..cf6e572936c1a08f44e3acfcad15a5d0
  		err = socks5.WriteUsernamePasswordAuthRequest(conn, socks5.UsernamePasswordAuthRequest{
  			Username: username,
  			Password: password,
-@@ -81,8 +84,6 @@ func ClientHandshake5(conn io.ReadWriter, command byte, destination M.Socksaddr,
+@@ -81,26 +84,9 @@ func ClientHandshake5(conn io.ReadWriter, command byte, destination M.Socksaddr,
  		if usernamePasswordResponse.Status != socks5.UsernamePasswordStatusSuccess {
  			return socks5.Response{}, E.New("socks5: incorrect user name or password")
  		}
@@ -227,6 +244,26 @@ index cffcb912d5f2403cc7d8206c29ef45e928e86109..cf6e572936c1a08f44e3acfcad15a5d0
  	}
  
  	if command == socks5.CommandUDPAssociate {
+-		if destination.Addr.IsPrivate() {
+-			if destination.Addr.Is6() {
+-				destination.Addr = netip.AddrFrom4([4]byte{127, 0, 0, 1})
+-			} else {
+-				destination.Addr = netip.IPv6Loopback()
+-			}
+-		} else if destination.Addr.IsGlobalUnicast() {
+-			if destination.Addr.Is6() {
+-				destination.Addr = netip.IPv6Unspecified()
+-			} else {
+-				destination.Addr = netip.IPv4Unspecified()
+-			}
+-		} else {
+-			destination.Addr = netip.IPv6Unspecified()
+-		}
+-		destination.Port = 0
+-	}
++		destination = M.Socksaddr{Addr: netip.IPv4Unspecified()}
++	}
+
 diff --git a/protocol/socks/handshake_auth_test.go b/protocol/socks/handshake_auth_test.go
 new file mode 100644
 index 0000000000000000000000000000000000000000..81bc26fdb617ce0e0211fccf27f7e660389bef30

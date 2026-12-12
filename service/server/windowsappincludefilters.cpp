@@ -1,6 +1,7 @@
 #include <winsock2.h>
 
 #include "windowsappincludefilters.h"
+#include "windows_app_include_ipc.h"
 
 #include <fwpmu.h>
 #include <netioapi.h>
@@ -38,8 +39,8 @@ namespace
     constexpr UINT32 filterIndexed = 0x00000040;
     constexpr UINT32 calloutUsesProviderContext = 0x00020000;
     constexpr UINT32 calloutRegistered = 0x00040000;
-    constexpr qsizetype maxApplicationCount = 256;
-    constexpr DWORD maxPathSize = 32768;
+    constexpr qsizetype maxApplicationCount = windowsinclude::maxApplicationCount;
+    constexpr DWORD maxPathSize = windowsinclude::maxApplicationPathSize;
     constexpr QByteArrayView catalogMarkerPrefix("AmneziaVPN.AppInclude.v1:");
     wchar_t displayName[] = L"AmneziaVPN application include";
 
@@ -97,10 +98,6 @@ namespace
                         { 0x3c5a284f, 0xaf01, 0x51fa, { 0x43, 0x61, 0x6c, 0x6c, 0x50, 0x42, 0x41, 0x45 } },
                         true,
                         false },
-        RedirectLayer { { 0xbef02c9c, 0x606b, 0x4536, { 0x8c, 0x26, 0x1c, 0x2f, 0xc7, 0xb6, 0x31, 0xd4 } },
-                        { 0x10636af3, 0x50d6, 0x4f53, { 0xac, 0xb7, 0xd5, 0xaf, 0x33, 0x21, 0x7f, 0xaa } },
-                        true,
-                        true },
     };
 
     constexpr std::array<UINT8, 2> protocols { IPPROTO_TCP, IPPROTO_UDP };
@@ -910,10 +907,11 @@ namespace
         return true;
     }
 
-    bool addTunnelPermits(HANDLE engine, const Policy &policy, UINT64 luid, const QHostAddress &ipv6)
+    bool addTunnelPermits(HANDLE engine, const Policy &policy, UINT64 luid,
+                          const WindowsAppIncludeFilters::TunnelSources &sources)
     {
         for (const auto &layer : authorizationLayers) {
-            const auto &source = layer.ipv6 ? ipv6 : policy.ipv4;
+            const auto &source = layer.ipv6 ? sources.ipv6 : sources.ipv4;
             if (source.isNull()) {
                 continue;
             }
@@ -1046,18 +1044,40 @@ bool WindowsAppIncludeFilters::arm(const QStringList &absoluteExePaths, const QH
     return true;
 }
 
-bool WindowsAppIncludeFilters::activate(quint64 tunnelLuid, const QHostAddress &reservedIpv4,
-                                        const QHostAddress &tunnelIpv6)
+QStringList WindowsAppIncludeFilters::applicationIds() const
+{
+    QMutexLocker lock(&m_state->mutex);
+    QStringList ids;
+    if (!m_state->guard) {
+        return ids;
+    }
+    for (const auto &app : m_state->policy.apps) {
+        const auto id = QString::fromWCharArray(reinterpret_cast<const wchar_t *>(app.constData()),
+                                               app.size() / sizeof(wchar_t) - 1);
+        if (!id.isValidUtf16() || id.isEmpty() || id.contains(QChar::Null)) {
+            return {};
+        }
+        ids.append(id);
+    }
+    return ids;
+}
+
+bool WindowsAppIncludeFilters::activate(quint64 tunnelLuid, const TunnelSources &reserved, const TunnelSources &primary)
 {
     QMutexLocker lock(&m_state->mutex);
     const auto &policy = m_state->policy;
-    if (!m_state->guard || m_state->active || tunnelLuid == 0 || reservedIpv4 != policy.ipv4
-        || (!tunnelIpv6.isNull() && tunnelIpv6 != policy.ipv6)) {
+    if (!m_state->guard || m_state->active || tunnelLuid == 0 || reserved.ipv4 != policy.ipv4
+        || !usableAddress(primary.ipv4, QAbstractSocket::IPv4Protocol) || primary.ipv4 == reserved.ipv4
+        || primary.ipv6.isNull() != reserved.ipv6.isNull()
+        || (!reserved.ipv6.isNull() && (reserved.ipv6 != policy.ipv6 || reserved.ipv6 == primary.ipv6
+                                        || !usableAddress(primary.ipv6, QAbstractSocket::IPv6Protocol)))) {
         return success(ERROR_INVALID_STATE, "validate WFP permit lease");
     }
-    if (!addressOnInterface(reservedIpv4, tunnelLuid)
-        || (!tunnelIpv6.isNull() && !addressOnInterface(tunnelIpv6, tunnelLuid))) {
-        return false;
+    for (const auto &sources : { reserved, primary }) {
+        if (!addressOnInterface(sources.ipv4, tunnelLuid)
+            || (!sources.ipv6.isNull() && !addressOnInterface(sources.ipv6, tunnelLuid))) {
+            return false;
+        }
     }
     auto engine = openEngine(true);
     if (!engine) {
@@ -1070,19 +1090,20 @@ bool WindowsAppIncludeFilters::activate(quint64 tunnelLuid, const QHostAddress &
     }
     const GUID contextV4 = QUuid::createUuid();
     const GUID contextV6 = QUuid::createUuid();
-    if (!addRedirectContext(engine.get(), reservedIpv4, contextV4)
-        || (!tunnelIpv6.isNull() && !addRedirectContext(engine.get(), tunnelIpv6, contextV6))) {
+    if (!addRedirectContext(engine.get(), reserved.ipv4, contextV4)
+        || (!reserved.ipv6.isNull() && !addRedirectContext(engine.get(), reserved.ipv6, contextV6))) {
         return false;
     }
     for (const auto &layer : protonRedirectLayers) {
-        if (layer.ipv6 && tunnelIpv6.isNull()) {
+        if (layer.ipv6 && reserved.ipv6.isNull()) {
             continue;
         }
         if (!addRedirectLayer(engine.get(), layer, layer.ipv6 ? contextV6 : contextV4, policy)) {
             return false;
         }
     }
-    if (!addTunnelPermits(engine.get(), policy, tunnelLuid, tunnelIpv6) || !transaction.commit()) {
+    if (!addTunnelPermits(engine.get(), policy, tunnelLuid, reserved)
+        || !addTunnelPermits(engine.get(), policy, tunnelLuid, primary) || !transaction.commit()) {
         return false;
     }
     m_state->active = std::move(engine);

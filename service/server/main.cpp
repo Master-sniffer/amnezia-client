@@ -7,6 +7,7 @@
 #include "core/utils/utilities.h"
 
 #ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+    #include "windowsappinclude.h"
     #include "windowsappincludefilters.h"
 #endif
 
@@ -35,8 +36,8 @@ int runApplication(int argc, char** argv)
         }
 
         if (!tokens.empty() && tokens[0] == "tunneldaemon") {
-            WindowsDaemonTunnel *daemon = new WindowsDaemonTunnel();
-            daemon->run(tokens);
+            WindowsDaemonTunnel daemon;
+            return daemon.run(tokens);
         }
     }
 #endif
@@ -49,6 +50,15 @@ int runApplication(int argc, char** argv)
 int main(int argc, char **argv)
 {
 #ifdef Q_OS_WIN
+    if (argc == 2 && QString::fromLatin1(argv[1]) == QStringLiteral("--verify-installation")) {
+        QCoreApplication app(argc, argv);
+    #ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+        if (!WindowsAppInclude::verifyInstallation()) {
+            return 1;
+        }
+    #endif
+        return WindowsDaemonTunnel::isAvailable() ? 0 : 1;
+    }
     if (argc == 2 && QString::fromLatin1(argv[1]) == QStringLiteral("--remove-owned-split-tunnel-driver")) {
         QCoreApplication app(argc, argv);
     #ifdef AMNEZIA_WINDOWS_APP_INCLUDE

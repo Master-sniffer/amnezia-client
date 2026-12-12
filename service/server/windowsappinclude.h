@@ -3,6 +3,7 @@
 
 #include "windowsappincludeprofile.h"
 
+#include <QFutureWatcher>
 #include <QHostAddress>
 #include <QJsonObject>
 #include <QObject>
@@ -24,7 +25,8 @@ public:
         Guarded,
         Starting,
         Active,
-        Recovering
+        Recovering,
+        DriverFailed
     };
     Q_ENUM(State)
 
@@ -40,10 +42,12 @@ public:
     explicit WindowsAppInclude(QObject *parent = nullptr);
     ~WindowsAppInclude() override;
 
+    static bool verifyInstallation();
     bool isAvailable();
     quint64 guardApplications(const QStringList &absoluteExePaths, const QByteArray &owner);
     bool cancelPreparation(const QByteArray &owner);
     quint64 begin(const QStringList &absoluteExePaths, const QByteArray &owner, bool recovering);
+    bool canRenewXray(const QStringList &absoluteExePaths, const QByteArray &owner) const;
     quint64 prepareXray(const QStringList &absoluteExePaths, quint16 port, const QString &username,
                         const QString &password, const QByteArray &owner, bool recovering);
     bool startAwg(quint64 generation, windowsinclude::AwgProfile profile);
@@ -65,6 +69,7 @@ private:
     bool startBox(quint64 generation, QJsonObject configuration, const QHostAddress &serverAddress,
                   const QString &uplink, bool tunnelIpv6);
     void launchBox();
+    void driverCheckFinished();
     void startBoxInput();
     void checkStartup();
     void enterRecovery();
@@ -76,7 +81,9 @@ private:
     quint64 m_generation;
     QByteArray m_owner;
     qint64 m_xrayOwnerToken = 0;
+    QStringList m_xrayApplications;
     State m_state = State::Idle;
+    QFutureWatcher<bool> m_driverCheck;
     QProcess m_box;
     QJsonObject m_boxConfiguration;
     QHostAddress m_serverAddress;
@@ -91,6 +98,7 @@ private:
     bool m_tunnelIpv6 = false;
     bool m_xrayReserved = false;
     bool m_preparing = false;
+    bool m_stopping = false;
     std::optional<windowsinclude::AwgProfile> m_awgProfile;
     std::unique_ptr<WindowsAppIncludeFilters> m_filters;
     std::unique_ptr<NetworkState> m_network;

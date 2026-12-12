@@ -1,4 +1,5 @@
 diff --git a/cmd/sing-box/cmd_run.go b/cmd/sing-box/cmd_run.go
+index f31db9dc82192cde47dff82807cb391c9e00e6c4..9b7c46367a28e1e4fd3cc317e04e1677463e9eba 100644
 --- a/cmd/sing-box/cmd_run.go
 +++ b/cmd/sing-box/cmd_run.go
 @@ -23,6 +23,8 @@ import (
@@ -23,7 +24,7 @@ diff --git a/cmd/sing-box/cmd_run.go b/cmd/sing-box/cmd_run.go
  			return err
  		}
 +		if readyNotify {
-+			if _, err := io.WriteString(os.Stdout, "amnezia-include-ready-v1\n"); err != nil {
++			if _, err := io.WriteString(os.Stdout, "amnezia-include-ready-v3\n"); err != nil {
 +				cancel()
 +				instance.Close()
 +				return E.Cause(err, "notify service ready")
@@ -204,15 +205,16 @@ index 137beaba612922aa42be5956abb61e93af42e0e6..6b5ea9d8cd7ef30592521b31f4cb07a2
 +	return strconv.FormatUint(uint64(start), 10) + "-" + strconv.FormatUint(uint64(end), 10)
  }
 diff --git a/option/tun.go b/option/tun.go
-index 89affb23c26e2357c12b9300625292f6a0d1f03e..2eb2e7e45cb59697ea682b1d523292e1770cf632 100644
+index 89affb23c26e2357c12b9300625292f6a0d1f03e..b73b0290029d7f2507b4c242bbde35beb905a721 100644
 --- a/option/tun.go
 +++ b/option/tun.go
-@@ -15,6 +15,8 @@ type TunInboundOptions struct {
+@@ -15,6 +15,9 @@ type TunInboundOptions struct {
  	MTU                    uint32                           `json:"mtu,omitempty"`
  	Address                badoption.Listable[netip.Prefix] `json:"address,omitempty"`
  	AutoRoute              bool                             `json:"auto_route,omitempty"`
 +	DisableDNSHijack       bool                             `json:"disable_dns_hijack,omitempty"`
 +	EndpointDependentUDP   bool                             `json:"endpoint_dependent_udp,omitempty"`
++	WindowsOwnerSources    badoption.Listable[netip.Addr]   `json:"windows_owner_sources,omitempty"`
  	IPRoute2TableIndex     int                              `json:"iproute2_table_index,omitempty"`
  	IPRoute2RuleIndex      int                              `json:"iproute2_rule_index,omitempty"`
  	AutoRedirect           bool                             `json:"auto_redirect,omitempty"`
@@ -324,20 +326,41 @@ index ee709660e95f64a99334585e977b745fe7454ee3..83404ea07cd6a013b8c9c281404d3543
  	device := awgdevice.NewDevice(tuntest.NewChannelTUN().TUN(), bindtest.NewChannelBinds()[0], awgdevice.NewLogger(awgdevice.LogLevelSilent, ""))
  	t.Cleanup(device.Close)
 diff --git a/protocol/tun/inbound.go b/protocol/tun/inbound.go
-index fc69309c020054da60e1c8d7616aacd45bd8f1ed..17d17ac062f06dd87ed6267801ca7e1968137b0f 100644
+index fc69309c020054da60e1c8d7616aacd45bd8f1ed..f9e187eac2cb592ee1fdb44c8bc9de1ea9f2b14b 100644
 --- a/protocol/tun/inbound.go
 +++ b/protocol/tun/inbound.go
-@@ -131,6 +131,9 @@ func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLo
+@@ -131,6 +131,30 @@ func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLo
  	}
  
  	platformInterface := service.FromContext[platform.Interface](ctx)
 +	if options.EndpointDependentUDP && options.Stack != "gvisor" {
 +		return nil, E.New("endpoint_dependent_udp requires gvisor stack")
 +	}
++	if len(options.WindowsOwnerSources) > 0 {
++		if !options.EndpointDependentUDP || lookupOwner == nil {
++			return nil, E.New("Windows socket ownership is unavailable")
++		}
++		r := &ownerRouter{Router: router, sources: make(map[netip.Addr]bool)}
++		for _, source := range options.WindowsOwnerSources {
++			if !common.Any(address, func(p netip.Prefix) bool { return p.Addr() == source }) {
++				return nil, E.New("invalid Windows owner source")
++			}
++			r.sources[source] = true
++		}
++		for _, prefix := range address {
++			if !r.sources[prefix.Addr()] {
++				if !prefix.IsSingleIP() {
++					return nil, E.New("invalid Windows tunnel address")
++				}
++				r.sources[prefix.Addr()] = false
++			}
++		}
++		router = r
++	}
  	tunMTU := options.MTU
  	enableGSO := C.IsLinux && options.Stack == "gvisor" && platformInterface == nil && tunMTU > 0 && tunMTU < 49152
  	if tunMTU == 0 {
-@@ -217,6 +220,8 @@ func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLo
+@@ -217,6 +241,8 @@ func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLo
  			IncludePackage:           options.IncludePackage,
  			ExcludePackage:           options.ExcludePackage,
  			InterfaceMonitor:         networkManager.InterfaceMonitor(),
@@ -580,3 +603,233 @@ index 307707c..202b1bd 100644
  		conn:   conn,
  	}, nil
  }
+diff --git a/protocol/tun/owner.go b/protocol/tun/owner.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..f6ff6262289385890503b3d84da8978f914c0675
+--- /dev/null
++++ b/protocol/tun/owner.go
+@@ -0,0 +1,85 @@
++package tun
++
++import (
++	"context"
++	"net"
++	"net/netip"
++	"os"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/process"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++)
++
++type ownerRouter struct {
++	adapter.Router
++	sources map[netip.Addr]bool
++}
++
++var lookupOwner func(network string, source, destination netip.AddrPort) (string, uint32, error)
++
++func (t *Inbound) UDPPacketOwner(source, destination M.Socksaddr) (string, uint32, error) {
++	r, ok := t.router.(*ownerRouter)
++	if !ok {
++		return "", 0, nil
++	}
++	if primary, known := r.sources[source.Addr]; !known {
++		return "", 0, os.ErrPermission
++	} else if !primary {
++		return "", 0, nil
++	}
++	return lookupOwner(N.NetworkUDP, source.AddrPort(), destination.AddrPort())
++}
++
++func (r *ownerRouter) identifyOwner(metadata *adapter.InboundContext, packet N.PacketConn) error {
++	primary, known := r.sources[metadata.Source.Addr]
++	if !known {
++		return os.ErrPermission
++	}
++	if !primary {
++		metadata.ProcessInfo = &process.Info{UserId: -1}
++		return nil
++	}
++	var path string
++	var pid uint32
++	if packet == nil {
++		var err error
++		path, pid, err = lookupOwner(N.NetworkTCP, metadata.Source.AddrPort(), metadata.Destination.AddrPort())
++		if err != nil {
++			return err
++		}
++	} else if owned, ok := packet.(interface{ PacketOwner() (string, uint32) }); ok {
++		path, pid = owned.PacketOwner()
++		current, currentPID, err := lookupOwner(N.NetworkUDP, metadata.Source.AddrPort(), metadata.Destination.AddrPort())
++		if err != nil || pid != currentPID || path != current {
++			return os.ErrPermission
++		}
++	}
++	if path == "" || pid == 0 {
++		return os.ErrPermission
++	}
++	metadata.ProcessInfo = &process.Info{ProcessID: pid, ProcessPath: path, UserId: -1}
++	return nil
++}
++
++func (r *ownerRouter) PreMatch(metadata adapter.InboundContext) error {
++	metadata.ProcessInfo = &process.Info{UserId: -1}
++	return r.Router.PreMatch(metadata)
++}
++
++func (r *ownerRouter) RouteConnectionEx(ctx context.Context, conn net.Conn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
++	if err := r.identifyOwner(&metadata, nil); err != nil {
++		N.CloseOnHandshakeFailure(conn, onClose, err)
++		return
++	}
++	r.Router.RouteConnectionEx(ctx, conn, metadata, onClose)
++}
++
++func (r *ownerRouter) RoutePacketConnectionEx(ctx context.Context, conn N.PacketConn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
++	if err := r.identifyOwner(&metadata, conn); err != nil {
++		N.CloseOnHandshakeFailure(conn, onClose, err)
++		return
++	}
++	r.Router.RoutePacketConnectionEx(ctx, conn, metadata, onClose)
++}
+diff --git a/protocol/tun/owner_windows.go b/protocol/tun/owner_windows.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..3a7e38524dc28d3e39e36d664db503bd7edc8b49
+--- /dev/null
++++ b/protocol/tun/owner_windows.go
+@@ -0,0 +1,133 @@
++package tun
++
++import (
++	"net/netip"
++	"os"
++	"syscall"
++	"unsafe"
++
++	N "github.com/sagernet/sing/common/network"
++	ip "github.com/sagernet/sing/common/winiphlpapi"
++
++	"golang.org/x/sys/windows"
++)
++
++var parentPID = os.Getppid()
++var mapString = windows.NewLazySystemDLL("kernel32.dll").NewProc("LCMapStringEx")
++
++func init() {
++	if parentPID > 0 && ip.LoadExtendedTable() == nil && mapString.Find() == nil {
++		lookupOwner = windowsOwner
++	}
++}
++
++func socketPID(network string, source, destination netip.AddrPort) (uint32, error) {
++	var pid uint32
++	var ambiguous bool
++	record := func(candidate uint32) {
++		if candidate == 0 || (pid != 0 && candidate != pid) {
++			ambiguous = true
++		}
++		pid = candidate
++	}
++	tcp := func(local netip.Addr, localPort uint32, remote netip.Addr, remotePort, state, candidate uint32) {
++		if state >= 3 && state <= 5 && ip.DwordToPort(localPort) == source.Port() && ip.DwordToPort(remotePort) == destination.Port() &&
++			local == source.Addr() && remote == destination.Addr() {
++			record(candidate)
++		}
++	}
++	udp := func(local netip.Addr, localPort, candidate uint32) {
++		if ip.DwordToPort(localPort) == source.Port() && (local == source.Addr() || local.IsUnspecified()) {
++			record(candidate)
++		}
++	}
++	switch {
++	case network == N.NetworkTCP && source.Addr().Is4():
++		rows, err := ip.GetExtendedTcpTable()
++		if err != nil {
++			return 0, err
++		}
++		for _, r := range rows {
++			tcp(ip.DwordToAddr(r.DwLocalAddr), r.DwLocalPort, ip.DwordToAddr(r.DwRemoteAddr), r.DwRemotePort, r.DwState, r.DwOwningPid)
++		}
++	case network == N.NetworkTCP && source.Addr().Is6():
++		rows, err := ip.GetExtendedTcp6Table()
++		if err != nil {
++			return 0, err
++		}
++		for _, r := range rows {
++			tcp(netip.AddrFrom16(r.UcLocalAddr), r.DwLocalPort, netip.AddrFrom16(r.UcRemoteAddr), r.DwRemotePort, r.DwState, r.DwOwningPid)
++		}
++	case network == N.NetworkUDP && source.Addr().Is4():
++		rows, err := ip.GetExtendedUdpTable()
++		if err != nil {
++			return 0, err
++		}
++		for _, r := range rows {
++			udp(ip.DwordToAddr(r.DwLocalAddr), r.DwLocalPort, r.DwOwningPid)
++		}
++	case network == N.NetworkUDP && source.Addr().Is6():
++		rows, err := ip.GetExtendedUdp6Table()
++		if err != nil {
++			return 0, err
++		}
++		for _, r := range rows {
++			udp(netip.AddrFrom16(r.UcLocalAddr), r.DwLocalPort, r.DwOwningPid)
++		}
++	}
++	if ambiguous || pid == 0 {
++		return 0, os.ErrPermission
++	}
++	return pid, nil
++}
++
++func nativeImageName(handle windows.Handle) (string, error) {
++	const processNameNative = 1
++	const lowercase = 0x100
++	buffer := make([]uint16, 512)
++	size := uint32(len(buffer))
++	err := windows.QueryFullProcessImageName(handle, processNameNative, &buffer[0], &size)
++	if err == windows.ERROR_INSUFFICIENT_BUFFER {
++		buffer = make([]uint16, syscall.MAX_LONG_PATH)
++		size = uint32(len(buffer))
++		err = windows.QueryFullProcessImageName(handle, processNameNative, &buffer[0], &size)
++	}
++	if err != nil {
++		return "", err
++	}
++	if size == 0 || size >= uint32(len(buffer)) || buffer[0] != '\\' {
++		return "", os.ErrInvalid
++	}
++	var invariant uint16
++	mapped := make([]uint16, size+1)
++	n, _, _ := mapString.Call(uintptr(unsafe.Pointer(&invariant)), lowercase,
++		uintptr(unsafe.Pointer(&buffer[0])), uintptr(len(mapped)), uintptr(unsafe.Pointer(&mapped[0])), uintptr(len(mapped)), 0, 0, 0)
++	if n != uintptr(len(mapped)) {
++		return "", os.ErrInvalid
++	}
++	return windows.UTF16ToString(mapped), nil
++}
++
++func windowsOwner(network string, source, destination netip.AddrPort) (string, uint32, error) {
++	pid, err := socketPID(network, source, destination)
++	if err != nil {
++		return "", 0, err
++	}
++	if pid == 4 || pid == uint32(os.Getpid()) || pid == uint32(parentPID) {
++		return "", 0, os.ErrPermission
++	}
++	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
++	if err != nil {
++		return "", 0, err
++	}
++	defer windows.CloseHandle(handle)
++	path, err := nativeImageName(handle)
++	if err != nil {
++		return "", 0, err
++	}
++	current, err := socketPID(network, source, destination)
++	if err != nil || pid != current {
++		return "", 0, os.ErrPermission
++	}
++	return path, pid, nil
++}

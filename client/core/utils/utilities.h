@@ -6,6 +6,8 @@
 #include <QString>
 #include <QJsonDocument>
 
+#include <exception>
+
 #ifdef Q_OS_WIN
 #include <windows.h>
 #include <tlhelp32.h>

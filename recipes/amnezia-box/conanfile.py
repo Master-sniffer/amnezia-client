@@ -88,7 +88,7 @@ class AmneziaBox(ConanFile):
             r'{{"\t"}}{{.Dir}}'
         )
         packages = subprocess.check_output(
-            [str(go), "list", "-mod=readonly", "-deps", "-tags", self._tags, "-f", template, self._entry_point],
+            [str(go), "list", "-mod=readonly", "-buildvcs=false", "-deps", "-tags", self._tags, "-f", template, self._entry_point],
             cwd=source, encoding="utf-8",
         )
         directories = set()

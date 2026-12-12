@@ -1,5 +1,8 @@
 #include "appSplitTunnelingUiController.h"
 
+#include "windows_app_include_ipc.h"
+
+#include <QDir>
 #include <QFileInfo>
 #include <QRegularExpression>
 #include <QStringList>
@@ -10,9 +13,25 @@
 #include "core/utils/errorCodes.h"
 #include "core/utils/routeModes.h"
 #include "core/utils/commonStructs.h"
+#if defined(Q_OS_WIN)
+    #include <windows.h>
+#endif
 #ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+    #include <QtConcurrent/QtConcurrentRun>
     #include "core/protocols/windowsAppIncludeProtocol.h"
 #endif
+
+namespace
+{
+    QString executablePathKey(const QString &appPath)
+    {
+        QString path = QDir::fromNativeSeparators(appPath);
+        if (path.startsWith(QStringLiteral("//?/"))) {
+            path.remove(0, 4);
+        }
+        return QDir::cleanPath(path);
+    }
+}
 
 AppSplitTunnelingUiController::AppSplitTunnelingUiController(AppSplitTunnelingController* appSplitTunnelingController,
                                                               AppSplitTunnelingModel* appSplitTunnelingModel,
@@ -21,11 +40,60 @@ AppSplitTunnelingUiController::AppSplitTunnelingUiController(AppSplitTunnelingCo
       m_appSplitTunnelingController(appSplitTunnelingController),
       m_appSplitTunnelingModel(appSplitTunnelingModel)
 {
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+    connect(&m_availabilityWatcher, &QFutureWatcher<bool>::finished, this, [this] {
+        m_refreshInFlight = false;
+        const bool available = m_availabilityWatcher.result();
+        if (!m_includeChecked || m_includeAvailable != available) {
+            m_includeChecked = true;
+            m_includeAvailable = available;
+            emit includeAvailabilityChanged();
+        }
+    });
+#endif
     m_appSplitTunnelingModel->updateModel(m_appSplitTunnelingController->getApps());
+}
+
+bool AppSplitTunnelingUiController::isExecutableAvailable(const QString &appPath) const
+{
+    static const QRegularExpression localExecutable(QStringLiteral(R"(^(?://\?/)?[a-zA-Z]:/)"));
+    const QString path = QDir::fromNativeSeparators(appPath);
+    if (path.size() >= windowsinclude::maxApplicationPathSize || path.contains(QChar::Null)
+        || !path.endsWith(QStringLiteral(".exe"), Qt::CaseInsensitive) || !localExecutable.match(path).hasMatch()) {
+        return false;
+    }
+#if defined(Q_OS_WIN)
+    const auto root = QDir::toNativeSeparators(executablePathKey(path).left(3)).toStdWString();
+    const auto type = GetDriveTypeW(root.c_str());
+    if (type != DRIVE_FIXED && type != DRIVE_REMOVABLE && type != DRIVE_CDROM && type != DRIVE_RAMDISK) {
+        return false;
+    }
+#endif
+    return QFileInfo(path).isFile();
 }
 
 void AppSplitTunnelingUiController::addApp(const QString &appPath)
 {
+    if (displayExecutablePaths()) {
+        if (!isExecutableAvailable(appPath)) {
+            emit errorOccurred(tr("Choose an existing local executable file (*.exe)."));
+            return;
+        }
+
+        const auto apps = m_appSplitTunnelingController->getApps();
+        if (apps.size() >= windowsinclude::maxApplicationCount) {
+            emit errorOccurred(tr("You can select up to %1 applications.").arg(windowsinclude::maxApplicationCount));
+            return;
+        }
+        const auto matchesPath = [path = executablePathKey(appPath)](const amnezia::InstalledAppInfo &app) {
+            return executablePathKey(app.appPath).compare(path, Qt::CaseInsensitive) == 0;
+        };
+        if (std::any_of(apps.cbegin(), apps.cend(), matchesPath)) {
+            emit errorOccurred(tr("The application has already been added"));
+            return;
+        }
+    }
+
     amnezia::InstalledAppInfo appInfo { "", "", appPath };
     if (!appPath.isEmpty()) {
         QFileInfo fileInfo(appPath);
@@ -96,10 +164,25 @@ bool AppSplitTunnelingUiController::isSplitTunnelingEnabled() const
 
 bool AppSplitTunnelingUiController::includeAvailable() const
 {
+    return m_includeAvailable;
+}
+
+bool AppSplitTunnelingUiController::includeChecked() const
+{
 #ifdef AMNEZIA_WINDOWS_APP_INCLUDE
-    return WindowsAppIncludeProtocol::isAvailable();
+    return m_includeChecked;
 #else
-    return false;
+    return true;
+#endif
+}
+
+void AppSplitTunnelingUiController::refreshIncludeAvailability()
+{
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+    if (!m_refreshInFlight) {
+        m_refreshInFlight = true;
+        m_availabilityWatcher.setFuture(QtConcurrent::run(&WindowsAppIncludeProtocol::isAvailable));
+    }
 #endif
 }
 

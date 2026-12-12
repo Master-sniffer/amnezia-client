@@ -85,6 +85,8 @@ if(AMNEZIA_WINDOWS_APP_INCLUDE)
         ../ipc/windows_app_include_ipc.cpp ../ipc/windows_app_include_ipc.h
     )
     qt_add_repc_replicas(${PROJECT} ${CMAKE_CURRENT_LIST_DIR}/../ipc/windows_app_include_interface.rep)
+elseif(WIN32)
+    set_property(TARGET ${PROJECT} PROPERTY AUTOGEN_BUILD_DIR "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT}_autogen_no_include")
 endif()
 
 qt6_add_resources(QRC ${QRC}

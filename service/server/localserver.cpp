@@ -31,20 +31,21 @@ LocalServer::LocalServer(QObject *parent) : QObject(parent),
     m_server = QSharedPointer<QLocalServer>(new QLocalServer(this));
     m_server->setSocketOptions(QLocalServer::WorldAccessOption);
 
+    QObject::connect(m_server.data(), &QLocalServer::newConnection, this, [this]() {
+        while (auto *socket = m_server->nextPendingConnection()) {
+            qDebug() << "LocalServer new connection";
+            connect(socket, &QLocalSocket::disconnected, socket, &QObject::deleteLater);
+            m_serverNode.addHostSideConnection(socket);
+            if (!m_isRemotingEnabled) {
+                m_isRemotingEnabled = m_serverNode.enableRemoting(&m_ipcServer);
+            }
+        }
+    });
+
     if (!m_server->listen(amnezia::getIpcServiceUrl())) {
         qDebug() << QString("Unable to start the server: %1.").arg(m_server->errorString());
         return;
     }
-
-    QObject::connect(m_server.data(), &QLocalServer::newConnection, this, [this]() {
-        qDebug() << "LocalServer new connection";
-        m_serverNode.addHostSideConnection(m_server->nextPendingConnection());
-
-        if (!m_isRemotingEnabled) {
-            m_isRemotingEnabled = true;
-            m_serverNode.enableRemoting(&m_ipcServer);
-        }
-    });
 
     // Init Mozilla Wireguard Daemon
     if (!server.initialize()) {

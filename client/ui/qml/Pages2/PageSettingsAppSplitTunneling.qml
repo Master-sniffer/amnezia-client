@@ -20,15 +20,20 @@ import "../Components"
 PageType {
     id: root
 
-    property bool pageEnabled
+    readonly property bool pageEnabled: !ConnectionController.isConnected && !ConnectionController.isConnectionInProgress
 
     Component.onCompleted: {
         if (ConnectionController.isConnected) {
             PageController.showNotificationMessage(qsTr("Cannot change split tunneling settings during active connection"))
-            root.pageEnabled = false
-        } else {
-            root.pageEnabled = true
         }
+    }
+
+    Timer {
+        interval: 15000
+        running: Qt.platform.os === "windows" && root.visible && root.pageEnabled
+        repeat: true
+        triggeredOnStart: true
+        onTriggered: AppSplitTunnelingController.refreshIncludeAvailability()
     }
 
     readonly property var routeModes: [
@@ -37,11 +42,20 @@ PageType {
     ]
 
     readonly property int routeModeIndex: AppSplitTunnelingController.routeMode === 2 ? 1 : 0
-    readonly property bool windowsIncludeAvailable: Qt.platform.os === "windows" && AppSplitTunnelingController.includeAvailable()
+    readonly property bool windowsIncludeAvailable: Qt.platform.os === "windows" && AppSplitTunnelingController.windowsIncludeAvailable
     readonly property bool displayExecutablePaths: AppSplitTunnelingController.displayExecutablePaths
     readonly property string appFilterPattern: root.displayExecutablePaths
                                                ? AppSplitTunnelingController.executablePathFilter(searchField.textField.text)
                                                : ".*" + searchField.textField.text + ".*"
+
+    Connections {
+        target: AppSplitTunnelingController
+        function onErrorOccurred(message) {
+            if (root.visible && root.displayExecutablePaths) {
+                PageController.showNotificationMessage(message)
+            }
+        }
+    }
 
     ListViewType {
         id: listView
@@ -164,9 +178,17 @@ PageType {
                 Layout.rightMargin: 16
                 Layout.bottomMargin: 24
 
-                text: root.windowsIncludeAvailable
-                      ? qsTr("The Windows DNS Client uses the system DNS settings")
-                      : qsTr("Only \"Apps from the list should not have access via VPN\" mode is available on Windows")
+                text: {
+                    if (!AppSplitTunnelingController.windowsIncludeChecked) {
+                        return qsTr("Checking the AmneziaVPN service…")
+                    }
+                    if (root.windowsIncludeAvailable) {
+                        return qsTr("The rule applies to new connections from every instance of the selected EXE at this path. Add other executables separately, including those started by the app. Windows DNS Client uses the system DNS settings.")
+                    }
+                    return root.displayExecutablePaths
+                            ? qsTr("Via VPN is unavailable. Your selection is saved. Check the AmneziaVPN service and try again.")
+                            : qsTr("Via VPN is unavailable. Check that your installation supports it and the AmneziaVPN service is running.")
+                }
 
                 visible: (Qt.platform.os === "windows") && root.pageEnabled
                          && (!root.windowsIncludeAvailable || root.routeModeIndex === 0)
@@ -187,11 +209,14 @@ PageType {
                 anchors.rightMargin: 16
 
                 text: root.displayExecutablePaths && executablePath !== "" ? executablePath : appPath
+                subtitle: root.visible && root.displayExecutablePaths && !AppSplitTunnelingController.isExecutableAvailable(executablePath)
+                          ? qsTr("Executable unavailable. Remove this entry and add the application again.") : ""
                 titleWrapMode: root.displayExecutablePaths && executablePath !== ""
                                ? Text.WrapAtWordBoundaryOrAnywhere : Text.WordWrap
                 trailingIconSource: "qrc:/images/controls/trash.svg"
 
                 onClicked: {
+                    const selectedMode = AppSplitTunnelingController.routeMode
                     const selectedPath = root.displayExecutablePaths ? executablePath : ""
                     const controller = AppSplitTunnelingController
                     var headerText = qsTr("Remove ") + appItem.text + "?"
@@ -199,9 +224,13 @@ PageType {
                     var noButtonText = qsTr("Cancel")
 
                     var yesButtonFunction = selectedPath ? function() {
-                        controller.removeAppByPath(selectedPath)
+                        if (root.pageEnabled && controller.routeMode === selectedMode) {
+                            controller.removeAppByPath(selectedPath)
+                        }
                     } : function() {
-                        controller.removeApp(proxyAppSplitTunnelingModel.mapToSource(index))
+                        if (root.pageEnabled && controller.routeMode === selectedMode) {
+                            controller.removeApp(proxyAppSplitTunnelingModel.mapToSource(index))
+                        }
                     }
                     var noButtonFunction = function() {
                     }
@@ -248,9 +277,11 @@ PageType {
                 PageController.showBusyIndicator(true)
 
                 if (Qt.platform.os === "windows") {
+                    const selectedMode = AppSplitTunnelingController.routeMode
                     var fileName = SystemController.getFileName(qsTr("Open executable file"),
-                                                                qsTr("Executable files (*.*)"))
-                    if (fileName !== "") {
+                                                                root.displayExecutablePaths ? qsTr("Executable files (*.exe)")
+                                                                                            : qsTr("Executable files (*.*)"))
+                    if (root.pageEnabled && AppSplitTunnelingController.routeMode === selectedMode && fileName !== "") {
                         AppSplitTunnelingController.addApp(fileName)
                     }
                 } else if (Qt.platform.os === "android"){

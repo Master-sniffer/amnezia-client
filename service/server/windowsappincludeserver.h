@@ -4,6 +4,7 @@
 #include "rep_windows_app_include_interface_source.h"
 #include "windowsappinclude.h"
 
+#include <QElapsedTimer>
 #include <QLocalServer>
 #include <QRandomGenerator>
 #include <QRemoteObjectHost>
@@ -35,6 +36,7 @@ private:
     const quint64 m_instanceId = QRandomGenerator::system()->generate64() | 1;
     bool m_remotingEnabled = false;
     bool m_componentsAvailable = false;
+    QElapsedTimer m_lastCapabilityCheck;
 };
 
 #endif

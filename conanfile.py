@@ -5,10 +5,12 @@ class AmneziaVPN(ConanFile):
     generators = "VirtualBuildEnv", "CMakeConfigDeps"
 
     options = {
-        "macos_ne": [True, False]
+        "macos_ne": [True, False],
+        "windows_app_include": [True, False]
     }
     default_options = {
-        "macos_ne": False
+        "macos_ne": False,
+        "windows_app_include": True
     }
 
     def requirements(self):
@@ -25,7 +27,7 @@ class AmneziaVPN(ConanFile):
                 self.requires("tap-windows6/9.27.0")
                 self.requires("win-split-tunnel/1.2.5.0")
                 self.requires("wintun/0.14.1")
-                if self.settings.arch == "x86_64":
+                if self.settings.arch == "x86_64" and self.options.windows_app_include:
                     self.requires("amnezia-box/1.260910.0")
                     self.requires("proton-wfp-callout/5.1.10")
             else:

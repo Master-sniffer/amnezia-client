@@ -25,7 +25,13 @@ public:
     bool prepareEngine();
     bool arm(const QStringList &absoluteExePaths, const QHostAddress &reservedIpv4, const QHostAddress &reservedIpv6,
              const QByteArray &owner, Claim claim);
-    bool activate(quint64 tunnelLuid, const QHostAddress &reservedIpv4, const QHostAddress &tunnelIpv6);
+    struct TunnelSources
+    {
+        QHostAddress ipv4;
+        QHostAddress ipv6;
+    };
+    QStringList applicationIds() const;
+    bool activate(quint64 tunnelLuid, const TunnelSources &reserved, const TunnelSources &primary);
     void suspend();
     bool disarm();
     static bool isDisarmed();

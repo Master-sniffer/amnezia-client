@@ -177,7 +177,8 @@ if(WIN32)
         shlwapi
         iphlpapi
         ws2_32
-        iphlpapi
+        fwpuclnt
+        wlanapi
         gdi32
         Advapi32
         Kernel32
@@ -331,10 +332,49 @@ qt_add_repc_sources(${PROJECT} ${CMAKE_CURRENT_LIST_DIR}/../../ipc/ipc_process_i
 if(AMNEZIA_WINDOWS_APP_INCLUDE)
     find_package(amnezia-box REQUIRED)
     find_package(proton-wfp-callout REQUIRED)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${AMNEZIA_BOX_BIN}")
+    include("${CMAKE_SOURCE_DIR}/cmake/util/windows_include_driver.cmake")
+    set(include_signer "$ENV{SIGNTOOL_SUBJECT_NAME}")
+    if(include_signer)
+        include("${CMAKE_SOURCE_DIR}/cmake/util/signtool.cmake")
+        set(include_source "${AMNEZIA_BOX_BIN}")
+        file(SHA256 "${include_source}" include_source_sha256)
+        file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/signed")
+        set(AMNEZIA_BOX_BIN "${CMAKE_CURRENT_BINARY_DIR}/signed/amnezia-include-box.exe")
+        file(COPY_FILE "${include_source}" "${AMNEZIA_BOX_BIN}")
+        signtool_sign_files("${AMNEZIA_BOX_BIN}" "${include_signer}" "$ENV{SIGNTOOL_CERT_HAS_UI}")
+        execute_process(COMMAND "${SIGNTOOL_COMMAND}" verify /pa /all "${AMNEZIA_BOX_BIN}" COMMAND_ERROR_IS_FATAL ANY)
+        install(CODE "
+            file(SHA256 [==[${include_source}]==] source_sha256)
+            if(NOT source_sha256 STREQUAL [==[${include_source_sha256}]==])
+                message(FATAL_ERROR [==[The Windows Include helper changed. Reconfigure and rebuild the service.]==])
+            endif()
+        " COMPONENT AmneziaVPN)
+    endif()
     file(SHA256 "${AMNEZIA_BOX_BIN}" amnezia_include_box_sha256)
+    set(amnezia_wintun_sha256 "e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce")
+    set(include_pin_input "${CMAKE_CURRENT_BINARY_DIR}/include-${amnezia_include_box_sha256}.txt")
+    set(include_pin_built "${CMAKE_CURRENT_BINARY_DIR}/include-built-$<CONFIG>.txt")
+    file(GENERATE OUTPUT "${include_pin_input}" CONTENT "${amnezia_include_box_sha256}")
+    add_custom_command(TARGET ${PROJECT} POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${include_pin_input}" "${include_pin_built}"
+        VERBATIM
+    )
+    install(CODE "
+        file(SHA256 [==[${AMNEZIA_BOX_BIN}]==] current_include_box_sha256)
+        file(READ [==[${include_pin_built}]==] built_include_box_sha256)
+        if(NOT current_include_box_sha256 STREQUAL [==[${amnezia_include_box_sha256}]==]
+           OR NOT built_include_box_sha256 STREQUAL current_include_box_sha256)
+            message(FATAL_ERROR [==[The Windows Include helper changed. Reconfigure and rebuild the service before packaging.]==])
+        endif()
+    " COMPONENT AmneziaVPN)
     target_compile_definitions(${PROJECT} PRIVATE
         AMNEZIA_WINDOWS_APP_INCLUDE
         AMNEZIA_INCLUDE_BOX_SHA256="${amnezia_include_box_sha256}"
+        AMNEZIA_INCLUDE_WINTUN_SHA256="${amnezia_wintun_sha256}"
+        AMNEZIA_INCLUDE_DRIVER_SHA256="${amnezia_driver_sha256}"
+        AMNEZIA_INCLUDE_DRIVER_INF_SHA256="${amnezia_driver_inf_sha256}"
+        AMNEZIA_INCLUDE_DRIVER_CATALOG_SHA256="${amnezia_driver_catalog_sha256}"
     )
     target_sources(${PROJECT} PRIVATE
         windowsappinclude.cpp windowsappinclude.h
@@ -343,7 +383,7 @@ if(AMNEZIA_WINDOWS_APP_INCLUDE)
         windowsappincludeserver.cpp windowsappincludeserver.h
         ../../ipc/windows_app_include_ipc.cpp ../../ipc/windows_app_include_ipc.h
     )
-    target_link_libraries(${PROJECT} PRIVATE fwpuclnt Rpcrt4)
+    target_link_libraries(${PROJECT} PRIVATE Rpcrt4)
     qt_add_repc_sources(${PROJECT} ${CMAKE_CURRENT_LIST_DIR}/../../ipc/windows_app_include_interface.rep)
     install(DIRECTORY "${PROTON_WFP_CALLOUT_BIN}/"
         DESTINATION "${CMAKE_INSTALL_BINDIR}/proton-wfp-callout"
@@ -357,7 +397,25 @@ if(AMNEZIA_WINDOWS_APP_INCLUDE)
         DESTINATION "${CMAKE_INSTALL_BINDIR}/licenses/proton-wfp-callout"
         COMPONENT AmneziaVPN
     )
-    list(APPEND CONAN_EXECS "$<TARGET_FILE:amnezia::box>")
+    list(APPEND CONAN_EXECS "${AMNEZIA_BOX_BIN}")
+elseif(WIN32)
+    set_property(TARGET ${PROJECT} PROPERTY AUTOGEN_BUILD_DIR "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT}_autogen_no_include")
+    add_custom_command(TARGET ${PROJECT} POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E rm -f "${CMAKE_CURRENT_BINARY_DIR}/include-built-$<CONFIG>.txt"
+        VERBATIM
+    )
+endif()
+
+if(WIN32)
+    set(receipt_dir "${CMAKE_CURRENT_BINARY_DIR}/include-copies")
+    install(CODE "
+        if(NOT $<BOOL:${AMNEZIA_WINDOWS_APP_INCLUDE}> AND EXISTS [==[${CMAKE_CURRENT_BINARY_DIR}/include-built-$<CONFIG>.txt]==])
+            message(FATAL_ERROR [==[Rebuild the service after disabling Windows Include before packaging.]==])
+        endif()
+        include([==[${CMAKE_SOURCE_DIR}/cmake/util/windows_include_driver.cmake]==])
+        amnezia_stage_include_assets(\"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}\"
+            [==[${receipt_dir}]==] $<BOOL:${AMNEZIA_WINDOWS_APP_INCLUDE}>)
+    " COMPONENT AmneziaVPN)
 endif()
 
 if(APPLE)
@@ -402,6 +460,15 @@ add_custom_command(TARGET ${PROJECT} POST_BUILD
         "$<TARGET_FILE_DIR:${PROJECT}>"
 )
 
+if(WIN32)
+    set(helper_script "${CMAKE_SOURCE_DIR}/cmake/util/windows_include_helper.cmake")
+    add_custom_command(TARGET ${PROJECT} POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" "-Dhelper_dir=$<TARGET_FILE_DIR:${PROJECT}>"
+            "-Dreceipt_dir=${receipt_dir}" "-Dexpected_sha256=${amnezia_include_box_sha256}" -P "${helper_script}"
+        VERBATIM
+    )
+endif()
+
 # prebuilt openvpn carries the rpath of whatever machine baked it; point the
 # build-tree copy at the local conan openssl (install rewrites it to $ORIGIN)
 if(LINUX)
@@ -432,6 +499,12 @@ if(WIN32)
         DESTINATION ${CMAKE_INSTALL_BINDIR}
         COMPONENT AmneziaVPN
     )
+    install(CODE "
+        set(helper_dir \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}\")
+        set(receipt_dir [==[${receipt_dir}]==])
+        set(expected_sha256 [==[${amnezia_include_box_sha256}]==])
+        include([==[${helper_script}]==])
+    " COMPONENT AmneziaVPN)
 else()
     set(CONAN_EXECS_INSTALL ${CONAN_EXECS})
     if(LINUX)
@@ -450,6 +523,14 @@ install(FILES ${CONAN_BINS}
     DESTINATION ${CMAKE_INSTALL_BINDIR}
     COMPONENT AmneziaVPN
 )
+if(AMNEZIA_WINDOWS_APP_INCLUDE)
+    install(CODE "
+        file(SHA256 \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}/wintun.dll\" staged_wintun_sha256)
+        if(NOT staged_wintun_sha256 STREQUAL [==[${amnezia_wintun_sha256}]==])
+            message(FATAL_ERROR [==[The staged Wintun DLL differs from the pinned vendor binary.]==])
+        endif()
+    " COMPONENT AmneziaVPN)
+endif()
 
 # install openvpn via the service's dep set to ship its openssl, then
 # rewrite conan's absolute build rpath to a relative one for the package
@@ -513,6 +594,16 @@ install(TARGETS ${PROJECT}
     RUNTIME_DEPENDENCY_SET service_deps
     COMPONENT AmneziaVPN
 )
+
+if(WIN32)
+    install(CODE "
+        set(staged_service \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}/$<TARGET_FILE_NAME:${PROJECT}>\")
+        if(IS_SYMLINK \"\${staged_service}\")
+            message(FATAL_ERROR [==[Refusing to stage the Windows service through a symbolic link.]==])
+        endif()
+        file(COPY_FILE [==[$<TARGET_FILE:${PROJECT}>]==] \"\${staged_service}\" ONLY_IF_DIFFERENT)
+    " COMPONENT AmneziaVPN)
+endif()
 
 if(APPLE)
     set(RUNTIME_DEPS_DIR ${CMAKE_INSTALL_BINDIR}/../Frameworks)

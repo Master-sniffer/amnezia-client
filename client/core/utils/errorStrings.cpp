@@ -14,7 +14,7 @@ QString errorString(ErrorCode code) {
     case(ErrorCode::AmneziaServiceNotRunning): errorMessage = QObject::tr("Background service is not running"); break;
     case(ErrorCode::NotSupportedOnThisPlatform): errorMessage = QObject::tr("The selected protocol is not supported on the current platform"); break;
     case (ErrorCode::AppSplitIncludeUnavailable):
-        errorMessage = QObject::tr("VPN access for selected apps is unavailable on this Windows installation");
+        errorMessage = QObject::tr("VPN access for selected apps is unavailable. Check the AmneziaVPN service and try again.");
         break;
     case (ErrorCode::AppSplitIncludeEmpty):
         errorMessage = QObject::tr("No applications are selected to use the VPN");
@@ -28,6 +28,13 @@ QString errorString(ErrorCode code) {
         break;
     case (ErrorCode::AppSplitIncludeProxyInUse):
         errorMessage = QObject::tr("Stop the local proxy to use Xray VPN for selected apps");
+        break;
+    case (ErrorCode::AppSplitIncludeDriverFailed):
+        errorMessage = QObject::tr(
+                "The Windows network driver could not start. Selected apps are blocked. Disconnect and check the installation.");
+        break;
+    case (ErrorCode::AppSplitIncludePeerUnavailable):
+        errorMessage = QObject::tr("Could not find a network route to the VPN server. Selected apps are blocked while the VPN retries.");
         break;
 
     // Server errors

@@ -40,6 +40,9 @@ public:
     ErrorCode lastError() const;
     ErrorCode appSplitTunnelingError(DockerContainer container = DockerContainer::None) const;
     Vpn::ConnectionState connectionState() const;
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+    bool hasAppIncludeSession() const { return m_windowsAppInclude.load(); }
+#endif
 
     QSharedPointer<VpnProtocol> vpnProtocol() const;
 
@@ -58,7 +61,7 @@ public slots:
     void disconnectFromVpn();
 
     void onKillSwitchModeChanged(bool enabled);
-    void disconnectSlots();
+    void shutdown();
 
     void setConnectionState(Vpn::ConnectionState state);
 
@@ -99,7 +102,7 @@ private:
     QString m_remoteAddress;
 
 #ifdef AMNEZIA_WINDOWS_APP_INCLUDE
-    bool m_windowsAppInclude = false;
+    std::atomic_bool m_windowsAppInclude = false;
 #endif
 
     // Only for iOS for now, check counters

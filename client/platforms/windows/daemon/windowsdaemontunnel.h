@@ -12,6 +12,7 @@ class WindowsDaemonTunnel {
   explicit WindowsDaemonTunnel();
   ~WindowsDaemonTunnel();
 
+  static bool isAvailable();
   int run(QStringList& tokens);
 };
 

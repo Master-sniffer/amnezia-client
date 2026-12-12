@@ -3,6 +3,9 @@ sc delete AmneziaWGTunnel$AmneziaVPN
 taskkill /IM "AmneziaVPN-service.exe" /F
 taskkill /IM "AmneziaVPN.exe" /F
 
+"%~dp0AmneziaVPN-service.exe" --verify-installation
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
+
 "%SystemRoot%\System32\sc.exe" failure AmneziaVPN-service reset= 100 actions= restart/2000/restart/2000/restart/2000
 if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 

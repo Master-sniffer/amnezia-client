@@ -1,6 +1,9 @@
 #include "ipcClient.h"
 #include "ipc.h"
 #include <QRemoteObjectNode>
+#ifdef Q_OS_WIN
+#include <QThreadStorage>
+#endif
 #include <QtNetwork/qlocalsocket.h>
 
 IpcClient::IpcClient(QObject *parent) : QObject(parent)
@@ -11,8 +14,16 @@ IpcClient::IpcClient(QObject *parent) : QObject(parent)
 
 IpcClient& IpcClient::Instance()
 {
+#ifdef Q_OS_WIN
+    static QThreadStorage<IpcClient *> clients;
+    if (!clients.hasLocalData()) {
+        clients.setLocalData(new IpcClient);
+    }
+    return *clients.localData();
+#else
     thread_local IpcClient ipcClient;
     return ipcClient;
+#endif
 }
 
 QSharedPointer<IpcInterfaceReplica> IpcClient::Interface()

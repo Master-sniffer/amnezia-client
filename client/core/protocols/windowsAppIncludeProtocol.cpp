@@ -1,3 +1,4 @@
+#include "platforms/windows/windowsAppIncludeRoute.h"
 #include "windowsAppIncludeProtocol.h"
 
 #include "core/models/protocols/xrayProtocolConfig.h"
@@ -46,6 +47,7 @@ namespace
     constexpr int maxXrayProfileSize = 1024 * 1024;
 
     wchar_t preparationCredentialName[] = L"AmneziaVPN/WindowsAppInclude/Preparation.v1";
+    wchar_t pendingStopCredentialName[] = L"AmneziaVPN/WindowsAppInclude/PendingStop.v1";
     constexpr qsizetype ownerSize = 16;
     constexpr qsizetype preparationSize = ownerSize + 32;
 
@@ -63,41 +65,53 @@ namespace
         return QCryptographicHash::hash(encoded, QCryptographicHash::Sha256);
     }
 
-    std::optional<QByteArray> readPreparation()
+    struct SessionCredential
     {
-        PCREDENTIALW credential = nullptr;
-        if (!CredReadW(preparationCredentialName, CRED_TYPE_GENERIC, 0, &credential)) {
-            return GetLastError() == ERROR_NOT_FOUND ? std::optional<QByteArray>(QByteArray {}) : std::nullopt;
-        }
-        const auto free = qScopeGuard([&] { CredFree(credential); });
-        if (!credential->CredentialBlob || credential->CredentialBlobSize != preparationSize) {
-            return std::nullopt;
-        }
-        return QByteArray(reinterpret_cast<const char *>(credential->CredentialBlob), preparationSize);
-    }
+        wchar_t *name;
+        qsizetype size;
 
-    bool writePreparation(QByteArray record)
-    {
-        CREDENTIALW credential {};
-        credential.Type = CRED_TYPE_GENERIC;
-        credential.TargetName = preparationCredentialName;
-        credential.CredentialBlobSize = static_cast<DWORD>(record.size());
-        credential.CredentialBlob = reinterpret_cast<LPBYTE>(record.data());
-        credential.Persist = CRED_PERSIST_LOCAL_MACHINE;
-        return CredWriteW(&credential, 0);
-    }
+        std::optional<QByteArray> read() const
+        {
+            PCREDENTIALW credential = nullptr;
+            if (!CredReadW(name, CRED_TYPE_GENERIC, 0, &credential)) {
+                return GetLastError() == ERROR_NOT_FOUND ? std::optional<QByteArray>(QByteArray {}) : std::nullopt;
+            }
+            const auto free = qScopeGuard([&] { CredFree(credential); });
+            if (!credential->CredentialBlob || credential->CredentialBlobSize != size) {
+                return std::nullopt;
+            }
+            return QByteArray(reinterpret_cast<const char *>(credential->CredentialBlob), size);
+        }
 
-    bool forgetPreparation(const QByteArray &owner)
-    {
-        const auto saved = readPreparation();
-        if (!saved) {
-            return false;
+        bool write(QByteArray record) const
+        {
+            if (record.size() != size) {
+                return false;
+            }
+            CREDENTIALW credential {};
+            credential.Type = CRED_TYPE_GENERIC;
+            credential.TargetName = name;
+            credential.CredentialBlobSize = static_cast<DWORD>(record.size());
+            credential.CredentialBlob = reinterpret_cast<LPBYTE>(record.data());
+            credential.Persist = CRED_PERSIST_LOCAL_MACHINE;
+            return CredWriteW(&credential, 0);
         }
-        if (!saved->startsWith(owner)) {
-            return true;
+
+        bool forget(const QByteArray &owner) const
+        {
+            const auto saved = read();
+            if (!saved) {
+                return false;
+            }
+            if (owner.size() != ownerSize || !saved->startsWith(owner)) {
+                return true;
+            }
+            return CredDeleteW(name, CRED_TYPE_GENERIC, 0) || GetLastError() == ERROR_NOT_FOUND;
         }
-        return CredDeleteW(preparationCredentialName, CRED_TYPE_GENERIC, 0) || GetLastError() == ERROR_NOT_FOUND;
-    }
+    };
+
+    const SessionCredential preparation { preparationCredentialName, preparationSize };
+    const SessionCredential pendingStop { pendingStopCredentialName, ownerSize };
 
     DWORD runningServicePid()
     {
@@ -213,14 +227,49 @@ namespace
     bool usablePeerAddress(const QHostAddress &address)
     {
         return !address.isNull() && address != QHostAddress::AnyIPv4 && address != QHostAddress::AnyIPv6
-                && !address.isBroadcast() && !address.isMulticast() && address.scopeId().isEmpty();
+                && !address.isBroadcast() && !address.isMulticast() && !address.isLoopback() && !address.isLinkLocal()
+                && address.scopeId().isEmpty();
     }
 
     struct XrayProfile
     {
         QJsonObject configuration;
         QString peerHost;
+        QString domainStrategy;
     };
+
+    QList<QHostAddress> xrayAddresses(QList<QHostAddress> addresses, const QString &strategy)
+    {
+        if (strategy.endsWith("ipv4"_L1) || strategy.endsWith("ipv6"_L1)) {
+            const auto family =
+                    strategy.endsWith("ipv4"_L1) ? QAbstractSocket::IPv4Protocol : QAbstractSocket::IPv6Protocol;
+            addresses.removeIf([family](const QHostAddress &address) { return address.protocol() != family; });
+        } else if (strategy.endsWith("v4v6"_L1) || strategy.endsWith("v6v4"_L1)) {
+            const auto first =
+                    strategy.endsWith("v4v6"_L1) ? QAbstractSocket::IPv4Protocol : QAbstractSocket::IPv6Protocol;
+            std::stable_partition(addresses.begin(), addresses.end(),
+                                  [first](const QHostAddress &address) { return address.protocol() == first; });
+        }
+        return addresses;
+    }
+
+    QByteArray bindXrayPeer(QJsonObject configuration, const QString &host, const QHostAddress &address,
+                            const QString &uplink)
+    {
+        auto outbound = configuration.value("outbounds"_L1).toArray().first().toObject();
+        auto stream = outbound.value("streamSettings"_L1).toObject();
+        auto options = stream.value("sockopt"_L1).toObject();
+        options.insert("interface"_L1, uplink);
+        if (QHostAddress(host).isNull()) {
+            const QJsonObject hosts { { "full:"_L1 + host, address.toString() } };
+            configuration.insert("dns"_L1, QJsonObject { { "hosts"_L1, hosts } });
+            options.insert("domainStrategy"_L1, "ForceIP"_L1);
+        }
+        stream.insert("sockopt"_L1, options);
+        outbound.insert("streamSettings"_L1, stream);
+        configuration.insert("outbounds"_L1, QJsonArray { outbound });
+        return QJsonDocument(configuration).toJson(QJsonDocument::Compact);
+    }
 
     std::optional<XrayProfile> xrayProfile(const QJsonObject &connectionConfiguration)
     {
@@ -259,9 +308,19 @@ namespace
 
         const auto outbound = outbounds.first().toObject();
         const auto stream = outbound.value("streamSettings"_L1).toObject();
+        const auto options = stream.value("sockopt"_L1).toObject();
+        static const QRegularExpression strategy(QStringLiteral(R"(\A(?:asis|(?:use|force)ip(?:v4|v6|v4v6|v6v4)?)?\z)"));
+        const auto domainStrategy = options.value("domainStrategy"_L1).toString().toLower();
+        const auto addressStrategy = options.value("addressPortStrategy"_L1).toString().toLower();
         if (outbound.value("protocol"_L1).toString() != "vless"_L1 || outbound.contains("proxySettings"_L1)
             || outbound.contains("sendThrough"_L1) || usesExternalTlsFiles(stream)
-            || stream.value("sockopt"_L1).toObject().contains("dialerProxy"_L1)
+            || (outbound.contains("streamSettings"_L1) && !outbound.value("streamSettings"_L1).isObject())
+            || (stream.contains("sockopt"_L1) && !stream.value("sockopt"_L1).isObject())
+            || options.contains("dialerProxy"_L1) || options.contains("customSockopt"_L1)
+            || (options.contains("interface"_L1) && options.value("interface"_L1) != ""_L1)
+            || (!addressStrategy.isEmpty() && addressStrategy != "none"_L1)
+            || (options.contains("domainStrategy"_L1)
+                && (!options.value("domainStrategy"_L1).isString() || !strategy.match(domainStrategy).hasMatch()))
             || !usesOnlyVless(configuration.value("routing"_L1), outbound.value("tag"_L1).toString())) {
             return std::nullopt;
         }
@@ -292,7 +351,7 @@ namespace
         inbound.insert("settings"_L1, settings);
         inbound.insert("listen"_L1, "127.0.0.1"_L1);
         configuration.insert("inbounds"_L1, QJsonArray { inbound });
-        return XrayProfile { configuration, ip.isNull() ? domain : ip.toString() };
+        return XrayProfile { configuration, ip.isNull() ? domain : ip.toString(), domainStrategy };
     }
 }
 
@@ -310,10 +369,10 @@ struct WindowsAppIncludePreparation::Channel
                 || (!stateDirectory.isEmpty() && QDir().mkpath(stateDirectory) && credentialLock.tryLock(0));
     }
 
-    bool cancelOwner(const QByteArray &owner)
+    bool releaseOwner(const QByteArray &owner, Operation operation)
     {
         if (auto *service = connect()) {
-            auto request = service->cancelPreparation(owner);
+            auto request = operation == Operation::PendingStop ? service->stop(owner) : service->cancelPreparation(owner);
             return request.waitForFinished(connectionTimeout) && request.error() == QRemoteObjectPendingCall::NoError
                     && request.returnValue();
         }
@@ -354,6 +413,11 @@ WindowsAppIncludePreparation::WindowsAppIncludePreparation(QObject *parent)
     m_retry.setInterval(reconnectInterval);
     m_retry.setSingleShot(true);
     connect(&m_retry, &QTimer::timeout, this, &WindowsAppIncludePreparation::cancel);
+    const auto owner = pendingStop.read();
+    if (owner && !owner->isEmpty()) {
+        m_operation = Operation::PendingStop;
+        QTimer::singleShot(0, this, &WindowsAppIncludePreparation::retryPendingStop);
+    }
 }
 
 WindowsAppIncludePreparation::~WindowsAppIncludePreparation()
@@ -362,10 +426,24 @@ WindowsAppIncludePreparation::~WindowsAppIncludePreparation()
     clearStandby();
 }
 
+void WindowsAppIncludePreparation::retryPendingStop()
+{
+    if (m_channel->lockCredential()) {
+        const auto unlock = qScopeGuard([this] { m_channel->credentialLock.unlock(); });
+        const auto owner = pendingStop.read();
+        if (owner && (owner->isEmpty() || (m_channel->releaseOwner(*owner, Operation::PendingStop)
+                                           && preparation.forget(*owner) && pendingStop.forget(*owner)))) {
+            m_operation = Operation::Idle;
+            return;
+        }
+    }
+    QTimer::singleShot(reconnectInterval, this, &WindowsAppIncludePreparation::retryPendingStop);
+}
+
 void WindowsAppIncludePreparation::clearStandby()
 {
     if (!m_standbyOwner.isEmpty()) {
-        forgetPreparation(std::exchange(m_standbyOwner, {}));
+        preparation.forget(std::exchange(m_standbyOwner, {}));
         m_channel->credentialLock.unlock();
     }
 }
@@ -387,7 +465,7 @@ void WindowsAppIncludePreparation::warmUp(const QString &server, const QStringLi
             m_channel->credentialLock.unlock();
         }
     });
-    const auto saved = readPreparation();
+    const auto saved = preparation.read();
     if (!saved) {
         return;
     }
@@ -400,7 +478,7 @@ void WindowsAppIncludePreparation::warmUp(const QString &server, const QStringLi
         }
     }
     const auto owner = QUuid::createUuid().toRfc4122();
-    if (!writePreparation(owner + intent)) {
+    if (!preparation.write(owner + intent)) {
         return;
     }
     m_standbyOwner = owner;
@@ -429,7 +507,7 @@ ErrorCode WindowsAppIncludePreparation::reserve(const QString &server, const QSt
             m_channel->credentialLock.unlock();
         }
     });
-    const auto saved = readPreparation();
+    const auto saved = preparation.read();
     if (!saved) {
         return ErrorCode::AppSplitIncludeUnavailable;
     }
@@ -438,7 +516,7 @@ ErrorCode WindowsAppIncludePreparation::reserve(const QString &server, const QSt
     const bool ownStandby = !m_standbyOwner.isEmpty() && previous == m_standbyOwner;
     const bool resuming = !saved->isEmpty() && saved->sliced(ownerSize) == intent;
     if (!resuming && !saved->isEmpty() && !ownStandby) {
-        if (!m_channel->cancelOwner(previous) || !forgetPreparation(previous)) {
+        if (!m_channel->releaseOwner(previous, Operation::Cancel) || !preparation.forget(previous)) {
             return ErrorCode::AppSplitIncludeUnavailable;
         }
     }
@@ -447,7 +525,7 @@ ErrorCode WindowsAppIncludePreparation::reserve(const QString &server, const QSt
         return ErrorCode::AppSplitIncludeUnavailable;
     }
     const auto owner = resuming ? previous : QUuid::createUuid().toRfc4122();
-    if (!resuming && !writePreparation(owner + intent)) {
+    if (!resuming && !preparation.write(owner + intent)) {
         return ErrorCode::AppSplitIncludeUnavailable;
     }
     m_standbyOwner.clear();
@@ -460,7 +538,7 @@ ErrorCode WindowsAppIncludePreparation::reserve(const QString &server, const QSt
     const auto result = request.returnValue();
     if (result.generation() == 0 || result.error() != ErrorCode::NoError) {
         if (!resuming || ownStandby) {
-            forgetPreparation(owner);
+            preparation.forget(owner);
         }
         m_owner.clear();
         return result.error() == ErrorCode::NoError ? ErrorCode::AppSplitIncludeUnavailable
@@ -494,7 +572,7 @@ void WindowsAppIncludePreparation::cancel()
     }
     const QScopedValueRollback operation(m_operation, Operation::Cancel);
     m_intent.clear();
-    if (m_channel->cancelOwner(m_owner) && forgetPreparation(m_owner)) {
+    if (m_channel->releaseOwner(m_owner, Operation::Cancel) && preparation.forget(m_owner)) {
         m_retry.stop();
         m_owner.clear();
         m_channel->credentialLock.unlock();
@@ -510,14 +588,27 @@ struct WindowsAppIncludeProtocol::Session
         Guarded,
         Starting,
         Active,
-        Recovering
+        Recovering,
+        DriverFailed
     };
 
     struct Transport
     {
+        const DWORD pid = runningServicePid();
         ServicePipe<WindowsAppIncludeInterfaceReplica> include;
         ServicePipe<IpcInterfaceReplica> xray;
         QObject replies;
+
+        bool attach(bool usesXray)
+        {
+            return include.attach(windowsinclude::pipeName, pid, true)
+                    && (!usesXray || xray.attach(getIpcServiceUrl(), pid, true));
+        }
+
+        bool ready(bool usesXray) const
+        {
+            return include.ready() && (!usesXray || xray.ready()) && pid == runningServicePid();
+        }
     };
 
     explicit Session(WindowsAppIncludeProtocol &protocol) : protocol(protocol)
@@ -525,6 +616,24 @@ struct WindowsAppIncludeProtocol::Session
         reconnectTimer.setInterval(reconnectInterval);
         reconnectTimer.setSingleShot(true);
         QObject::connect(&reconnectTimer, &QTimer::timeout, &callbacks, [this] { restoreTransport(); });
+        xrayRetry.setInterval(reconnectInterval);
+        xrayRetry.setSingleShot(true);
+        QObject::connect(&xrayRetry, &QTimer::timeout, &callbacks, [this] {
+            if (stopRequested || transportLost || generation == 0) {
+                return;
+            }
+            if (pending || opening || hostLookup >= 0) {
+                xrayRetry.start();
+                return;
+            }
+            auto profile = xrayProfile(this->protocol.m_rawConfig);
+            if (!profile) {
+                guardError(ErrorCode::AppSplitIncludeUnsupportedProfile);
+                return;
+            }
+            recovering = true;
+            prepareXray(this->protocol.m_applications, std::move(*profile));
+        });
     }
 
     ~Session()
@@ -535,8 +644,9 @@ struct WindowsAppIncludeProtocol::Session
     WindowsAppIncludeProtocol &protocol;
     std::unique_ptr<Transport> transport;
     QTimer reconnectTimer;
+    QTimer xrayRetry;
     QByteArray owner;
-    QByteArray xrayConfiguration;
+    QJsonObject xrayConfiguration;
     InboundCredentials socks {};
     QHostAddress peerAddress;
     quint64 generation = 0;
@@ -572,16 +682,18 @@ struct WindowsAppIncludeProtocol::Session
         QTimer::singleShot(requestTimeout, watcher, [this, watcher] {
             if (!transportLost && !watcher->isFinished()) {
                 guardError(ErrorCode::AmneziaServiceConnectionFailed);
+                loseTransport();
             }
         });
     }
 
     void finish()
     {
+        xrayRetry.stop();
         reconnectTimer.stop();
         generation = 0;
         owner.clear();
-        xrayConfiguration.clear();
+        xrayConfiguration = {};
         socks = {};
         protocol.setConnectionState(Vpn::Disconnected);
     }
@@ -598,6 +710,11 @@ struct WindowsAppIncludeProtocol::Session
     void guardError(ErrorCode error)
     {
         protocol.setConnectionState(stopRequested ? Vpn::Disconnecting : Vpn::Reconnecting);
+        if (!stopRequested && !transportLost && generation != 0 && protocol.m_container == DockerContainer::Xray
+            && (error == ErrorCode::AppSplitIncludeUnavailable || error == ErrorCode::AppSplitIncludePeerUnavailable
+                || error == ErrorCode::XrayExecutableCrashed)) {
+            xrayRetry.start();
+        }
         if (reportedError != error) {
             reportedError = error;
             emit protocol.protocolError(error);
@@ -612,12 +729,24 @@ struct WindowsAppIncludeProtocol::Session
         ++stateRevision;
         switch (state) {
         case Active:
+            xrayRetry.stop();
             reportedError = ErrorCode::NoError;
             protocol.setConnectionState(Vpn::Connected);
             break;
         case Guarded:
-        case Starting: break;
-        case Recovering: protocol.setConnectionState(Vpn::Reconnecting); break;
+        case Recovering:
+            if (protocol.m_container == DockerContainer::Xray) {
+                xrayRetry.start();
+            }
+            if (state == Recovering) {
+                protocol.setConnectionState(Vpn::Reconnecting);
+            }
+            break;
+        case Starting: xrayRetry.stop(); break;
+        case DriverFailed:
+            xrayRetry.stop();
+            guardError(ErrorCode::AppSplitIncludeDriverFailed);
+            break;
         case Idle:
         default: guardError(ErrorCode::AppSplitIncludeUnavailable); break;
         }
@@ -627,13 +756,12 @@ struct WindowsAppIncludeProtocol::Session
     {
         opening = true;
         transport = std::make_unique<Transport>();
-        const auto pid = runningServicePid();
         quint64 connectedInstance = 0;
-        if (transport->include.open(windowsinclude::pipeName, pid)
-            && (!usesXray || stopRequested || transport->xray.open(getIpcServiceUrl(), pid))) {
+        if (transport->attach(usesXray) && transport->include.waitForSource()
+            && (!usesXray || stopRequested || transport->xray.waitForSource())) {
             auto answer = transport->include.replica->instanceId();
             if (answer.waitForFinished(connectionTimeout) && answer.error() == QRemoteObjectPendingCall::NoError
-                && transport->include.ready() && (!usesXray || stopRequested || transport->xray.ready())) {
+                && transport->ready(usesXray && !stopRequested)) {
                 connectedInstance = answer.returnValue();
             }
         }
@@ -643,12 +771,17 @@ struct WindowsAppIncludeProtocol::Session
             return 0;
         }
         transportLost = false;
+        observeTransport();
+        return connectedInstance;
+    }
+
+    void observeTransport()
+    {
         auto &replies = transport->replies;
         QObject::connect(transport->include.replica.get(), &WindowsAppIncludeInterfaceReplica::stateChanged, &replies,
                          [this](quint64 remoteGeneration, int state) { updateState(remoteGeneration, state); });
         QObject::connect(&transport->include.socket, &QLocalSocket::disconnected, &replies, [this] { loseTransport(); });
         QObject::connect(&transport->xray.socket, &QLocalSocket::disconnected, &replies, [this] { loseTransport(); });
-        return connectedInstance;
     }
 
     void loseTransport()
@@ -656,7 +789,9 @@ struct WindowsAppIncludeProtocol::Session
         if (owner.isEmpty()) {
             return;
         }
+        opening = false;
         transportLost = true;
+        xrayRetry.stop();
         cancelHostLookup();
         protocol.setConnectionState(stopRequested ? Vpn::Disconnecting : Vpn::Reconnecting);
         reconnectTimer.start();
@@ -664,13 +799,52 @@ struct WindowsAppIncludeProtocol::Session
 
     void restoreTransport()
     {
+        if (owner.isEmpty()) {
+            return;
+        }
         pending = false;
-        const bool usesXray = protocol.m_container == DockerContainer::Xray;
-        const auto connectedInstance = openTransport(usesXray && !stopRequested);
-        if (connectedInstance == 0) {
+        transportLost = true;
+        xrayRetry.stop();
+        cancelHostLookup();
+        const bool usesXray = protocol.m_container == DockerContainer::Xray && !stopRequested;
+        transport = std::make_unique<Transport>();
+        if (!transport->attach(usesXray)) {
+            transport.reset();
             reconnectTimer.start();
             return;
         }
+        opening = true;
+        observeTransport();
+        auto &replies = transport->replies;
+        const auto resume = [this, usesXray] {
+            if (!opening || !transport->ready(usesXray && !stopRequested)) {
+                return;
+            }
+            opening = false;
+            transportLost = false;
+            watch(transport->include.replica->instanceId(), [this, usesXray](auto instance) {
+                if (!instance || *instance == 0 || !transport->ready(usesXray && !stopRequested)) {
+                    loseTransport();
+                    return;
+                }
+                resumeSession(*instance);
+            });
+        };
+        QObject::connect(transport->include.replica.get(), &QRemoteObjectReplica::initialized, &replies, resume, Qt::QueuedConnection);
+        if (usesXray) {
+            QObject::connect(transport->xray.replica.get(), &QRemoteObjectReplica::initialized, &replies, resume, Qt::QueuedConnection);
+        }
+        QTimer::singleShot(requestTimeout, &replies, [this] {
+            if (opening) {
+                qWarning("Application include timed out reconnecting to the service");
+                loseTransport();
+            }
+        });
+        resume();
+    }
+
+    void resumeSession(quint64 connectedInstance)
+    {
         if (stopRequested) {
             stopOwned();
             return;
@@ -681,7 +855,7 @@ struct WindowsAppIncludeProtocol::Session
             instanceId = connectedInstance;
         }
         if (recovering) {
-            if (usesXray) {
+            if (protocol.m_container == DockerContainer::Xray) {
                 auto profile = xrayProfile(protocol.m_rawConfig);
                 if (!profile) {
                     guardError(ErrorCode::AppSplitIncludeUnsupportedProfile);
@@ -716,6 +890,13 @@ struct WindowsAppIncludeProtocol::Session
             reject(error);
         } else if (stopRequested) {
             stopOwned();
+        } else if (generation != 0 && protocol.m_container == DockerContainer::Xray) {
+            recovering = false;
+            if (error == ErrorCode::AppSplitIncludeProxyInUse) {
+                checkStatus();
+            } else {
+                guardError(error);
+            }
         } else {
             guardError(error);
             if (error == ErrorCode::AppSplitIncludeUnavailable) {
@@ -747,6 +928,7 @@ struct WindowsAppIncludeProtocol::Session
             return false;
         }
         generation = result->generation();
+        xrayRetry.stop();
         recovering = false;
         if (stopRequested) {
             stopOwned();
@@ -797,51 +979,73 @@ struct WindowsAppIncludeProtocol::Session
             startRejected(ErrorCode::XrayExecutableCrashed);
             return;
         }
-        xrayConfiguration = QJsonDocument(profile.configuration).toJson(QJsonDocument::Compact);
         if (socks.port < 1 || socks.port > std::numeric_limits<quint16>::max() || socks.username.isEmpty()
-            || socks.password.isEmpty() || xrayConfiguration.size() > maxXrayProfileSize) {
+            || socks.password.isEmpty()) {
             startRejected(ErrorCode::AppSplitIncludeUnsupportedProfile);
             return;
         }
+        xrayConfiguration = std::move(profile.configuration);
         auto reply = transport->include.replica->prepareXray(applications, static_cast<quint16>(socks.port),
                                                              socks.username, socks.password, owner, recovering);
-        watch(reply, [this, host = std::move(profile.peerHost)](auto result) {
-            if (receiveGeneration(result)) {
-                resolveXrayPeer(host);
-            }
-        });
+        watch(reply,
+              [this, host = std::move(profile.peerHost), strategy = std::move(profile.domainStrategy)](auto result) {
+                  if (receiveGeneration(result)) {
+                      resolveXrayPeer(host, strategy);
+                  }
+              });
     }
 
-    void resolveXrayPeer(const QString &host)
+    void resolveXrayPeer(const QString &host, const QString &strategy)
     {
-        peerAddress = QHostAddress(host);
-        if (!peerAddress.isNull()) {
-            startXrayLease();
+        const QHostAddress address(host);
+        if (!address.isNull()) {
+            startXrayLease(host, { address });
             return;
         }
-        hostLookup = QHostInfo::lookupHost(host, &callbacks, [this](const QHostInfo &result) {
+        hostLookup = QHostInfo::lookupHost(host, &callbacks, [this, host, strategy](const QHostInfo &result) {
             if (hostLookup != result.lookupId()) {
                 return;
             }
             hostLookup = -1;
-            const auto addresses = result.addresses();
-            const auto address = std::find_if(addresses.cbegin(), addresses.cend(), usablePeerAddress);
-            if (address == addresses.cend()) {
-                guardError(ErrorCode::AppSplitIncludeUnsupportedProfile);
-                return;
+            const auto addresses = result.error() == QHostInfo::NoError ? result.addresses() : QList<QHostAddress> {};
+            startXrayLease(host, xrayAddresses(addresses, strategy));
+        });
+        QTimer::singleShot(requestTimeout, &callbacks, [this, id = hostLookup] {
+            if (id >= 0 && hostLookup == id) {
+                cancelHostLookup();
+                guardError(ErrorCode::AppSplitIncludePeerUnavailable);
             }
-            peerAddress = *address;
-            startXrayLease();
         });
     }
 
-    void startXrayLease()
+    void startXrayLease(const QString &host, const QList<QHostAddress> &addresses)
     {
         if (!transport->xray.ready()) {
             loseTransport();
             return;
         }
-        auto reply = transport->xray.replica->xrayStartOwned(QString::fromUtf8(std::exchange(xrayConfiguration, {})));
+        QString uplink;
+        for (const auto &address : addresses) {
+            if (!usablePeerAddress(address)) {
+                continue;
+            }
+            const auto adapter = windowsinclude::uplinkName(address);
+            if (!adapter.isEmpty() && adapter != QStringLiteral("AmneziaAppInclude")) {
+                peerAddress = address;
+                uplink = adapter;
+                break;
+            }
+        }
+        if (uplink.isEmpty()) {
+            guardError(ErrorCode::AppSplitIncludePeerUnavailable);
+            return;
+        }
+        const auto config = bindXrayPeer(std::exchange(xrayConfiguration, {}), host, peerAddress, uplink);
+        if (config.size() > maxXrayProfileSize) {
+            guardError(ErrorCode::AppSplitIncludeUnsupportedProfile);
+            return;
+        }
+        auto reply = transport->xray.replica->xrayStartOwned(QString::fromUtf8(config));
         watch(reply, [this](auto token) {
             if (stopRequested) {
                 stopOwned();
@@ -873,6 +1077,7 @@ struct WindowsAppIncludeProtocol::Session
 
     void stopOwned()
     {
+        xrayRetry.stop();
         if (pending || opening) {
             return;
         }
@@ -911,7 +1116,12 @@ WindowsAppIncludeProtocol::WindowsAppIncludeProtocol(const QJsonObject &configur
     m_session->owner = preparedOwner;
 }
 
-WindowsAppIncludeProtocol::~WindowsAppIncludeProtocol() = default;
+WindowsAppIncludeProtocol::~WindowsAppIncludeProtocol()
+{
+    if (m_session->stopRequested && m_session->owner.size() == ownerSize && !pendingStop.write(m_session->owner)) {
+        qWarning("Application include could not save the pending stop request");
+    }
+}
 
 QStringList WindowsAppIncludeProtocol::applicationPaths(const QVector<amnezia::InstalledAppInfo> &applications)
 {
@@ -930,8 +1140,11 @@ bool WindowsAppIncludeProtocol::isAvailable()
         return false;
     }
     auto answer = session.replica->isAvailable();
-    return answer.waitForFinished(connectionTimeout) && answer.error() == QRemoteObjectPendingCall::NoError
-            && answer.returnValue();
+    if (!answer.waitForFinished(requestTimeout) || answer.error() != QRemoteObjectPendingCall::NoError) {
+        qWarning("Application include service capability check did not complete");
+        return false;
+    }
+    return answer.returnValue();
 }
 
 bool WindowsAppIncludeProtocol::supports(DockerContainer container)

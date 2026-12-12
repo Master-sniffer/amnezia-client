@@ -25,8 +25,10 @@ private:
     enum class Operation {
         Idle,
         Reserve,
-        Cancel
+        Cancel,
+        PendingStop
     };
+    void retryPendingStop();
     void clearStandby();
 
     const std::unique_ptr<Channel> m_channel;

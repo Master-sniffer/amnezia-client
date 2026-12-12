@@ -6,6 +6,7 @@
 
 #include "core/utils/selfhosted/sshSession.h"
 #include "core/utils/errorCodes.h"
+#include "core/utils/errorStrings.h"
 #include "core/utils/routeModes.h"
 #include "core/controllers/coreController.h"
 #include "core/repositories/secureServersRepository.h"
@@ -98,10 +99,21 @@ void CoreSignalHandlers::initAllHandlers()
 void CoreSignalHandlers::initErrorMessagesHandler()
 {
     connect(m_coreController->m_connectionUiController, &ConnectionUiController::connectionErrorOccurred, this, [this](ErrorCode errorCode) {
+        const auto state = m_coreController->m_connectionController->connectionState();
+        bool transient = errorCode == ErrorCode::AppSplitIncludePeerUnavailable;
+        bool preserveState = errorCode == ErrorCode::AppSplitIncludeUnavailable || errorCode == ErrorCode::AppSplitIncludeEmpty;
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+        const auto &connection = m_coreController->m_vpnConnection;
+        const bool includeSession = connection && connection->hasAppIncludeSession();
+        transient = transient || (includeSession && state == Vpn::Reconnecting && errorCode == ErrorCode::AppSplitIncludeUnavailable);
+        preserveState = preserveState || includeSession;
+#endif
+        if (transient) {
+            emit m_coreController->m_pageController->showNotificationMessage(errorString(errorCode));
+            return;
+        }
         emit m_coreController->m_pageController->showErrorMessage(errorCode);
-
-        if (errorCode == ErrorCode::AppSplitIncludeUnavailable || errorCode == ErrorCode::AppSplitIncludeEmpty) {
-            const auto state = m_coreController->m_connectionController->connectionState();
+        if (preserveState) {
             if (state == Vpn::ConnectionState::Connected || state == Vpn::ConnectionState::Connecting
                 || state == Vpn::ConnectionState::Reconnecting || state == Vpn::ConnectionState::Disconnecting) {
                 if (m_coreController->m_connectionUiController->getCurrentConnectionState() != state) {
@@ -128,12 +140,10 @@ void CoreSignalHandlers::initSettingsSplitTunnelingHandler()
     connect(m_coreController->m_settingsController, &SettingsController::siteSplitTunnelingToggled, this, [this](bool enabled) {
         m_coreController->m_ipSplitTunnelingController->toggleSplitTunneling(enabled);
     });
-    connect(m_coreController->m_settingsController, &SettingsController::appSplitTunnelingRouteModeChanged, this, [this](AppsRouteMode mode) {
-        m_coreController->m_appSplitTunnelingController->setRouteMode(mode);
-    });
-    connect(m_coreController->m_settingsController, &SettingsController::appSplitTunnelingToggled, this, [this](bool enabled) {
-        m_coreController->m_appSplitTunnelingController->toggleSplitTunneling(enabled);
-    });
+    connect(m_coreController->m_settingsController, &SettingsController::appSplitTunnelingRouteModeChanged, this,
+            [this](AppsRouteMode mode) { m_coreController->m_appSplitTunnelingUiController->setRouteMode(mode); });
+    connect(m_coreController->m_settingsController, &SettingsController::appSplitTunnelingToggled, this,
+            [this](bool enabled) { m_coreController->m_appSplitTunnelingUiController->toggleSplitTunneling(enabled); });
     connect(m_coreController->m_settingsController, &SettingsController::appSplitTunnelingClearAppsList, this, [this]() {
         m_coreController->m_appSplitTunnelingController->clearAppsList();
     });

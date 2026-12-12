@@ -1,16 +1,14 @@
-#include <winsock2.h>
-#include <ws2tcpip.h>
-
-#include <iphlpapi.h>
-#include <netioapi.h>
+#include "platforms/windows/windowsAppIncludeRoute.h"
 #include <windows.h>
 
 #include "windowsappinclude.h"
+#include "windows_app_include_ipc.h"
 #include "windowsappincludefilters.h"
 #include "xray.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
+#include <QDeadlineTimer>
 #include <QDir>
 #include <QHostInfo>
 #include <QJsonArray>
@@ -18,8 +16,8 @@
 #include <QNetworkInterface>
 #include <QRandomGenerator>
 #include <QTcpSocket>
+#include <QtConcurrentRun>
 #include <array>
-#include <cstring>
 #include <utility>
 #include <vector>
 
@@ -29,19 +27,24 @@
 
 namespace
 {
+    using windowsinclude::socketAddress;
+    using windowsinclude::uplinkName;
+
     const QString adapterName = QStringLiteral("AmneziaAppInclude");
     const QHostAddress primaryIpv4(QStringLiteral("198.18.12.1"));
+    const QHostAddress primaryIpv6(QStringLiteral("fd79:11e9:6ada::2"));
     const QHostAddress reservedIpv4(QStringLiteral("198.18.0.1"));
     const QHostAddress reservedIpv6(QStringLiteral("fd79:11e9:6ada::1"));
     constexpr int startupIntervalMs = 200;
-    constexpr int startupCheckCount = 100;
+    constexpr int startupCheckCount = 90000 / startupIntervalMs;
     constexpr int recoveryIntervalMs = 4000;
+    constexpr int driverInstallTimeoutMs = 90000;
     constexpr int awgLookupTimeoutMs = 15000;
-    constexpr QByteArrayView boxReadyNotice("amnezia-include-ready-v1\n");
-    constexpr auto wintunHash = "e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce";
-    constexpr auto driverHash = "ba788ffdc1bd95dd4aa0eccb1b43a5e512eae09fb2d8d623e7266bde65d79e00";
-    constexpr auto driverInfHash = "9dd563293c24df9d52cd29ef87f59498e507828b0c425bdb3674f8d5bb47afe9";
-    constexpr auto driverCatalogHash = "d241ccf64212232d9fad0b775b63f93298b3621aba097a0551945c73782eb9e8";
+    constexpr QByteArrayView boxReadyNotice("amnezia-include-ready-v3\n");
+    constexpr auto wintunHash = AMNEZIA_INCLUDE_WINTUN_SHA256;
+    constexpr auto driverHash = AMNEZIA_INCLUDE_DRIVER_SHA256;
+    constexpr auto driverInfHash = AMNEZIA_INCLUDE_DRIVER_INF_SHA256;
+    constexpr auto driverCatalogHash = AMNEZIA_INCLUDE_DRIVER_CATALOG_SHA256;
 
     struct FileHandle
     {
@@ -109,6 +112,11 @@ namespace
         return QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("wintun.dll"));
     }
 
+    bool openRuntimeFiles(FileHandle &box, FileHandle &wintun)
+    {
+        return box.openVerified(boxPath(), AMNEZIA_INCLUDE_BOX_SHA256) && wintun.openVerified(wintunPath(), wintunHash);
+    }
+
     bool bundledDriverAvailable(const QDir &systemDirectory, bool install)
     {
         const QDir bundle(QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("proton-wfp-callout")));
@@ -129,12 +137,17 @@ namespace
         pnputil.setStandardErrorFile(QProcess::nullDevice());
         pnputil.start(systemDirectory.filePath(QStringLiteral("pnputil.exe")),
                       { QStringLiteral("/add-driver"), QDir::toNativeSeparators(infPath), QStringLiteral("/install") });
-        if (!pnputil.waitForFinished(7000)) {
+        if (!pnputil.waitForFinished(driverInstallTimeoutMs)) {
+            qWarning() << "Application include driver installation did not complete" << pnputil.error();
             pnputil.kill();
             pnputil.waitForFinished(1000);
             return false;
         }
-        return pnputil.exitStatus() == QProcess::NormalExit && pnputil.exitCode() == 0;
+        if (pnputil.exitStatus() != QProcess::NormalExit || pnputil.exitCode() != 0) {
+            qWarning() << "Application include driver installation failed" << pnputil.exitCode();
+            return false;
+        }
+        return true;
     }
 
     bool driverAvailable(bool start)
@@ -179,46 +192,25 @@ namespace
             FileHandle driver;
             available = systemDriver && driver.openVerified(path, driverHash) && QueryServiceStatus(service, &status)
                     && status.dwServiceType == SERVICE_KERNEL_DRIVER;
-            if (available && start && status.dwCurrentState == SERVICE_STOPPED) {
-                available = StartServiceW(service, 0, nullptr) || GetLastError() == ERROR_SERVICE_ALREADY_RUNNING;
+            if (!available && start) {
+                qWarning("Application include driver validation failed");
+            } else if (start && status.dwCurrentState == SERVICE_STOPPED) {
+                const auto error = StartServiceW(service, 0, nullptr) ? ERROR_SUCCESS : GetLastError();
+                available = error == ERROR_SUCCESS || error == ERROR_SERVICE_ALREADY_RUNNING;
+                if (!available) {
+                    qWarning() << "Application include driver start failed" << error;
+                }
+            }
+            if (available && start) {
+                available = QueryServiceStatus(service, &status) && status.dwCurrentState == SERVICE_RUNNING;
             }
             CloseServiceHandle(service);
+        } else if (start) {
+            const auto error = GetLastError();
+            qWarning() << "Application include could not open the driver service" << error;
         }
         CloseServiceHandle(manager);
         return available;
-    }
-
-    SOCKADDR_INET socketAddress(const QHostAddress &address)
-    {
-        SOCKADDR_INET result {};
-        if (address.protocol() == QAbstractSocket::IPv4Protocol) {
-            result.Ipv4.sin_family = AF_INET;
-            result.Ipv4.sin_addr.s_addr = htonl(address.toIPv4Address());
-        } else if (address.protocol() == QAbstractSocket::IPv6Protocol) {
-            result.Ipv6.sin6_family = AF_INET6;
-            const auto bytes = address.toIPv6Address();
-            std::memcpy(&result.Ipv6.sin6_addr, bytes.c, sizeof(bytes.c));
-        }
-        return result;
-    }
-
-    QString uplinkName(const QHostAddress &serverAddress)
-    {
-        auto destination = socketAddress(serverAddress);
-        if (destination.si_family == AF_UNSPEC) {
-            return {};
-        }
-        MIB_IPFORWARD_ROW2 route {};
-        SOCKADDR_INET source {};
-        if (GetBestRoute2(nullptr, 0, nullptr, &destination, 0, &route, &source) != NO_ERROR) {
-            return {};
-        }
-        MIB_IF_ROW2 adapter {};
-        adapter.InterfaceLuid = route.InterfaceLuid;
-        if (GetIfEntry2(&adapter) != NO_ERROR || adapter.OperStatus != IfOperStatusUp) {
-            return {};
-        }
-        return QString::fromWCharArray(adapter.Alias);
     }
 
     bool adapterAddressesAvailable()
@@ -228,7 +220,8 @@ namespace
                 return false;
             }
             for (const auto &address : adapter.addressEntries()) {
-                if (address.ip() == primaryIpv4 || address.ip() == reservedIpv4 || address.ip() == reservedIpv6) {
+                if (address.ip() == primaryIpv4 || address.ip() == primaryIpv6 || address.ip() == reservedIpv4
+                    || address.ip() == reservedIpv6) {
                     return false;
                 }
             }
@@ -247,8 +240,12 @@ namespace
             if (socket.write(request.data(), request.size()) != request.size() || !socket.waitForBytesWritten(500)) {
                 return false;
             }
-            if (socket.bytesAvailable() < expected.size() && !socket.waitForReadyRead(500)) {
-                return false;
+            const QDeadlineTimer deadline(500);
+            while (socket.bytesAvailable() < expected.size()) {
+                const auto remaining = deadline.remainingTime();
+                if (remaining <= 0 || !socket.waitForReadyRead(static_cast<int>(remaining))) {
+                    return false;
+                }
             }
             return socket.read(expected.size()) == expected;
         };
@@ -265,17 +262,45 @@ namespace
         return exchange(auth, QByteArrayView("\x01\x00", 2));
     }
 
+    QJsonObject withApplicationOwners(QJsonObject config, const QStringList &applications, bool tunnelIpv6)
+    {
+        QJsonArray sources { primaryIpv4.toString() };
+        if (tunnelIpv6) {
+            sources.append(primaryIpv6.toString());
+        }
+        auto tunnel = config.value(QStringLiteral("inbounds")).toArray().first().toObject();
+        tunnel.insert(QStringLiteral("windows_owner_sources"), sources);
+        config.insert(QStringLiteral("inbounds"), QJsonArray { tunnel });
+
+        auto route = config.value(QStringLiteral("route")).toObject();
+        auto rules = route.value(QStringLiteral("rules")).toArray();
+        rules.append(QJsonObject { { "inbound", QJsonArray { tunnel.value(QStringLiteral("tag")) } },
+                                   { "process_path", QJsonArray::fromStringList(applications) },
+                                   { "action", "route" },
+                                   { "outbound", "vpn" } });
+        rules.append(QJsonObject { { "inbound", QJsonArray { tunnel.value(QStringLiteral("tag")) } },
+                                   { "process_path_regex", QJsonArray { QStringLiteral(R"(^\\device\\.+)") } },
+                                   { "action", "route" },
+                                   { "outbound", "direct" } });
+        route.insert(QStringLiteral("rules"), rules);
+        route.insert(QStringLiteral("final"), QStringLiteral("vpn"));
+        config.insert(QStringLiteral("route"), route);
+        return config;
+    }
+
     QJsonObject boxConfig(const QString &uplink, bool tunnelIpv6)
     {
+        constexpr int captureMtu = 1376;
         QJsonArray addresses { QStringLiteral("198.18.12.1/30"), QStringLiteral("198.18.0.1/32") };
         QJsonArray selectedSources { QStringLiteral("198.18.0.1/32") };
         if (tunnelIpv6) {
-            addresses.append(QStringLiteral("fd79:11e9:6ada::1/126"));
+            addresses.append(QStringLiteral("fd79:11e9:6ada::2/126"));
+            addresses.append(QStringLiteral("fd79:11e9:6ada::1/128"));
             selectedSources.append(QStringLiteral("fd79:11e9:6ada::1/128"));
         }
         const QJsonObject tunnel {
             { "type", "tun" },       { "tag", "include-capture" },   { "interface_name", adapterName },
-            { "mtu", 1280 },         { "stack", "gvisor" },          { "address", addresses },
+            { "mtu", captureMtu },   { "stack", "gvisor" },          { "address", addresses },
             { "auto_route", false }, { "disable_dns_hijack", true }, { "endpoint_dependent_udp", true }
         };
         const QJsonObject direct { { "type", "direct" }, { "tag", "direct" }, { "bind_interface", uplink } };
@@ -386,8 +411,15 @@ WindowsAppInclude::WindowsAppInclude(QObject *parent)
     m_awgLookupTimer.setInterval(awgLookupTimeoutMs);
     m_awgLookupTimer.setSingleShot(true);
     connect(&m_startupTimer, &QTimer::timeout, this, &WindowsAppInclude::checkStartup);
-    connect(&m_recoveryTimer, &QTimer::timeout, this, &WindowsAppInclude::retryBox);
+    connect(&m_recoveryTimer, &QTimer::timeout, this, [this] {
+        if (m_stopping) {
+            stop(m_owner);
+        } else {
+            retryBox();
+        }
+    });
     connect(&m_awgLookupTimer, &QTimer::timeout, this, [this] { applyAwgPeer({}); });
+    connect(&m_driverCheck, &QFutureWatcher<bool>::finished, this, &WindowsAppInclude::driverCheckFinished);
     connect(&m_box, &QProcess::started, this, &WindowsAppInclude::startBoxInput);
     connect(&m_box, &QProcess::readyReadStandardOutput, this, [this] {
         const auto output = m_box.readAllStandardOutput();
@@ -412,12 +444,18 @@ WindowsAppInclude::~WindowsAppInclude()
     clearDataplane();
 }
 
+bool WindowsAppInclude::verifyInstallation()
+{
+    FileHandle box;
+    FileHandle wintun;
+    return openRuntimeFiles(box, wintun) && bundledDriverAvailable(QDir(), false);
+}
+
 bool WindowsAppInclude::isAvailable()
 {
     FileHandle box;
     FileHandle wintun;
-    return box.openVerified(boxPath(), AMNEZIA_INCLUDE_BOX_SHA256) && wintun.openVerified(wintunPath(), wintunHash)
-            && driverAvailable(false) && m_filters->prepareEngine();
+    return openRuntimeFiles(box, wintun) && driverAvailable(false) && m_filters->prepareEngine();
 }
 
 bool WindowsAppInclude::canPrepare(const QByteArray &owner) const
@@ -439,6 +477,7 @@ quint64 WindowsAppInclude::guardApplications(const QStringList &absoluteExePaths
 {
     if (!canPrepare(owner)
         || !m_filters->arm(absoluteExePaths, reservedIpv4, reservedIpv6, owner, WindowsAppIncludeFilters::Claim::Prepare)) {
+        qWarning("Application include could not prepare the application guard");
         return 0;
     }
     m_preparing = true;
@@ -459,7 +498,8 @@ bool WindowsAppInclude::cancelPreparation(const QByteArray &owner)
 
 quint64 WindowsAppInclude::begin(const QStringList &absoluteExePaths, const QByteArray &owner, bool recovering)
 {
-    if (!canPrepare(owner) || absoluteExePaths.isEmpty() || absoluteExePaths.size() > 256) {
+    if (!canPrepare(owner) || absoluteExePaths.isEmpty()
+        || absoluteExePaths.size() > windowsinclude::maxApplicationCount) {
         qWarning("Application include could not start a new session");
         return 0;
     }
@@ -468,8 +508,7 @@ quint64 WindowsAppInclude::begin(const QStringList &absoluteExePaths, const QByt
         return 0;
     }
     auto network = std::make_unique<NetworkState>();
-    if (!network->box.openVerified(boxPath(), AMNEZIA_INCLUDE_BOX_SHA256)
-        || !network->wintun.openVerified(wintunPath(), wintunHash) || !driverAvailable(true)) {
+    if (!openRuntimeFiles(network->box, network->wintun) || !driverAvailable(false)) {
         qWarning("Application include could not load its networking components");
         return 0;
     }
@@ -484,10 +523,27 @@ quint64 WindowsAppInclude::begin(const QStringList &absoluteExePaths, const QByt
     return m_generation;
 }
 
+bool WindowsAppInclude::canRenewXray(const QStringList &absoluteExePaths, const QByteArray &owner) const
+{
+    return !m_stopping && m_xrayReserved && owner == m_owner && absoluteExePaths == m_xrayApplications
+            && (m_state == State::Recovering || m_state == State::Guarded);
+}
+
 quint64 WindowsAppInclude::prepareXray(const QStringList &absoluteExePaths, quint16 port, const QString &username,
                                        const QString &password, const QByteArray &owner, bool recovering)
 {
     auto &xray = Xray::getInstance();
+    if (recovering && canRenewXray(absoluteExePaths, owner)) {
+        if (!clearBox() || !xray.reserveForAppInclude(port, username, password, true)) {
+            return 0;
+        }
+        m_recoveryTimer.stop();
+        m_boxConfiguration = {};
+        m_xrayOwnerToken = 0;
+        m_generation += 2;
+        setState(State::Guarded);
+        return m_generation;
+    }
     if (!canPrepare(owner) || !xray.reserveForAppInclude(port, username, password)) {
         return 0;
     }
@@ -496,6 +552,7 @@ quint64 WindowsAppInclude::prepareXray(const QStringList &absoluteExePaths, quin
         xray.releaseAppInclude();
     } else {
         m_xrayReserved = true;
+        m_xrayApplications = absoluteExePaths;
     }
     return generation;
 }
@@ -541,21 +598,29 @@ void WindowsAppInclude::applyAwgPeer(const QList<QHostAddress> &addresses)
     if (!m_awgProfile || (m_state != State::Guarded && m_state != State::Recovering)) {
         return;
     }
-    const auto serverAddress = windowsinclude::selectAwgPeerAddress(addresses);
+    QHostAddress serverAddress;
+    QString uplink;
+    for (const auto &candidate : addresses) {
+        const auto usable = windowsinclude::selectAwgPeerAddress({ candidate });
+        if (usable.isNull()) {
+            continue;
+        }
+        auto physical = uplinkName(usable);
+        if (!physical.isEmpty() && physical != adapterName) {
+            serverAddress = usable;
+            uplink = std::move(physical);
+            break;
+        }
+    }
     if (serverAddress.isNull()) {
         if (m_state == State::Guarded) {
-            qWarning("Application include could not resolve the AWG peer");
+            qWarning("Application include has no routable AWG peer address");
         }
         setState(State::Recovering);
         m_recoveryTimer.start();
         return;
     }
-    auto profile = std::move(*m_awgProfile);
-    m_awgProfile.reset();
-    auto uplink = uplinkName(serverAddress);
-    if (uplink == adapterName) {
-        uplink.clear();
-    }
+    auto profile = *m_awgProfile;
     profile.peer.insert(QStringLiteral("address"), serverAddress.toString());
     profile.endpoint.insert(QStringLiteral("peers"), QJsonArray { profile.peer });
     profile.endpoint.insert(QStringLiteral("bind_interface"), uplink);
@@ -569,12 +634,14 @@ void WindowsAppInclude::applyAwgPeer(const QList<QHostAddress> &addresses)
 
 bool WindowsAppInclude::startXray(quint64 generation, const XrayProxy &proxy)
 {
-    if (generation == 0 || generation != m_generation || m_state != State::Guarded || !m_xrayReserved
-        || !Xray::getInstance().ownsAppInclude(proxy.ownerToken, proxy.port, proxy.username, proxy.password)) {
+    if (generation == 0 || generation != m_generation || m_state != State::Guarded || !m_xrayReserved) {
         return false;
     }
     const auto uplink = uplinkName(proxy.serverAddress);
-    if (uplink.isEmpty() || uplink == adapterName || !authenticatesLocally(proxy)) {
+    if (uplink.isEmpty() || uplink == adapterName
+        || !Xray::getInstance().ownsAppInclude(proxy.ownerToken, proxy.port, proxy.username, proxy.password, uplink)
+        || !Xray::getInstance().prepareAppIncludeSockets(proxy.serverAddress.protocol() == QAbstractSocket::IPv6Protocol)
+        || !authenticatesLocally(proxy)) {
         return false;
     }
     auto config = boxConfig(uplink, true);
@@ -616,10 +683,34 @@ bool WindowsAppInclude::startBox(quint64 generation, QJsonObject configuration, 
 
 void WindowsAppInclude::launchBox()
 {
+    setState(State::Starting);
+    if (!m_driverCheck.isRunning()) {
+        m_driverCheck.setFuture(QtConcurrent::run([] { return driverAvailable(true); }));
+    }
+}
+
+void WindowsAppInclude::driverCheckFinished()
+{
+    if (m_state != State::Starting || m_driverCheck.isRunning() || m_box.state() != QProcess::NotRunning) {
+        return;
+    }
+    if (!m_driverCheck.result()) {
+        setState(State::DriverFailed);
+        return;
+    }
+    if (uplinkName(m_serverAddress, m_uplink) != m_uplink || !adapterAddressesAvailable()) {
+        enterRecovery();
+        return;
+    }
+    const auto applications = m_filters->applicationIds();
+    if (applications.isEmpty()) {
+        setState(State::DriverFailed);
+        return;
+    }
     m_startupChecks = 0;
     m_boxNotice.clear();
-    m_boxInput = QJsonDocument(m_boxConfiguration).toJson(QJsonDocument::Compact);
-    setState(State::Starting);
+    const auto config = withApplicationOwners(m_boxConfiguration, applications, m_tunnelIpv6);
+    m_boxInput = QJsonDocument(config).toJson(QJsonDocument::Compact);
     m_box.start(
             boxPath(),
             { QStringLiteral("run"), QStringLiteral("-c"), QStringLiteral("stdin"), QStringLiteral("--ready-notify") });
@@ -643,14 +734,25 @@ void WindowsAppInclude::startBoxInput()
 
 void WindowsAppInclude::checkStartup()
 {
-    if (m_xrayOwnerToken != 0 && m_xrayOwnerToken != Xray::getInstance().currentToken()) {
+    if (m_xrayOwnerToken != 0
+        && (m_xrayOwnerToken != Xray::getInstance().currentToken() || Xray::getInstance().appIncludeSocketFailed())) {
         enterRecovery();
+        return;
+    }
+    if (m_state == State::Active) {
+        if (++m_startupChecks >= recoveryIntervalMs / startupIntervalMs) {
+            m_startupChecks = 0;
+            if (uplinkName(m_serverAddress, m_uplink) != m_uplink) {
+                enterRecovery();
+            }
+        }
         return;
     }
     if (m_state != State::Starting) {
         return;
     }
     if (++m_startupChecks >= startupCheckCount) {
+        qWarning("Application include timed out waiting for the tunnel adapter");
         enterRecovery();
         return;
     }
@@ -661,35 +763,36 @@ void WindowsAppInclude::checkStartup()
     if (ConvertInterfaceAliasToLuid(reinterpret_cast<LPCWSTR>(adapterName.utf16()), &luid) != NO_ERROR) {
         return;
     }
-    MIB_UNICASTIPADDRESS_ROW marker {};
-    InitializeUnicastIpAddressEntry(&marker);
-    marker.InterfaceLuid = luid;
-    marker.Address = socketAddress(reservedIpv4);
-    if (GetUnicastIpAddressEntry(&marker) != NO_ERROR || marker.DadState != IpDadStatePreferred) {
+    const auto prepareAddress = [luid](const QHostAddress &address, bool reserved) {
+        MIB_UNICASTIPADDRESS_ROW row {};
+        InitializeUnicastIpAddressEntry(&row);
+        row.InterfaceLuid = luid;
+        row.Address = socketAddress(address);
+        if (GetUnicastIpAddressEntry(&row) != NO_ERROR || row.DadState != IpDadStatePreferred) {
+            return false;
+        }
+        if (row.SkipAsSource == reserved) {
+            return true;
+        }
+        row.SkipAsSource = reserved;
+        return SetUnicastIpAddressEntry(&row) == NO_ERROR;
+    };
+    if (!prepareAddress(reservedIpv4, true) || !prepareAddress(primaryIpv4, false)
+        || (m_tunnelIpv6 && (!prepareAddress(reservedIpv6, true) || !prepareAddress(primaryIpv6, false)))) {
         return;
     }
-    if (m_tunnelIpv6) {
-        MIB_UNICASTIPADDRESS_ROW markerV6 {};
-        InitializeUnicastIpAddressEntry(&markerV6);
-        markerV6.InterfaceLuid = luid;
-        markerV6.Address = socketAddress(reservedIpv6);
-        if (GetUnicastIpAddressEntry(&markerV6) != NO_ERROR || markerV6.DadState != IpDadStatePreferred) {
-            return;
-        }
-    }
-    marker.SkipAsSource = true;
-    if (SetUnicastIpAddressEntry(&marker) != NO_ERROR
-        || !m_filters->activate(luid.Value, reservedIpv4, m_tunnelIpv6 ? reservedIpv6 : QHostAddress())
+    if (!m_filters->activate(luid.Value, { reservedIpv4, m_tunnelIpv6 ? reservedIpv6 : QHostAddress() },
+                              { primaryIpv4, m_tunnelIpv6 ? primaryIpv6 : QHostAddress() })
         || !m_network->addRoute(luid, QHostAddress::AnyIPv4, 1, QHostAddress(QStringLiteral("198.18.12.2")), 0)
         || !m_network->addRoute(luid, QHostAddress(QStringLiteral("128.0.0.0")), 1,
                                 QHostAddress(QStringLiteral("198.18.12.2")), 0)
-        || (m_tunnelIpv6 && !m_network->addRoute(luid, QHostAddress::AnyIPv6, 0, QHostAddress::AnyIPv6, 5500))) {
+        || (m_tunnelIpv6 && (!m_network->addRoute(luid, QHostAddress::AnyIPv6, 1, QHostAddress::AnyIPv6, 0)
+                             || !m_network->addRoute(luid, QHostAddress(QStringLiteral("8000::")), 1,
+                                                     QHostAddress::AnyIPv6, 0)))) {
         enterRecovery();
         return;
     }
-    if (m_xrayOwnerToken == 0) {
-        m_startupTimer.stop();
-    }
+    m_startupChecks = 0;
     setState(State::Active);
 }
 
@@ -700,7 +803,7 @@ void WindowsAppInclude::enterRecovery()
     }
     setState(State::Recovering);
     clearBox();
-    if (!m_boxConfiguration.isEmpty()) {
+    if (m_awgProfile || !m_boxConfiguration.isEmpty()) {
         m_recoveryTimer.start();
     }
 }
@@ -711,11 +814,14 @@ void WindowsAppInclude::retryBox()
         return;
     }
     if (m_awgProfile) {
+        if (!m_boxConfiguration.isEmpty() && !clearBox()) {
+            m_recoveryTimer.start();
+            return;
+        }
         resolveAwgPeer();
         return;
     }
-    if (m_boxConfiguration.isEmpty()
-        || (m_xrayOwnerToken != 0 && m_xrayOwnerToken != Xray::getInstance().currentToken())) {
+    if (m_boxConfiguration.isEmpty() || m_xrayOwnerToken == 0 || m_xrayOwnerToken != Xray::getInstance().currentToken()) {
         return;
     }
     if (!clearBox()) {
@@ -723,17 +829,9 @@ void WindowsAppInclude::retryBox()
         return;
     }
     const auto uplink = uplinkName(m_serverAddress);
-    if (uplink.isEmpty() || uplink == adapterName || (m_xrayOwnerToken != 0 && uplink != m_uplink)) {
+    if (uplink.isEmpty() || uplink == adapterName || uplink != m_uplink) {
         m_recoveryTimer.start();
         return;
-    }
-    if (uplink != m_uplink) {
-        auto config = boxConfig(uplink, m_tunnelIpv6);
-        auto endpoint = m_boxConfiguration.value(QStringLiteral("endpoints")).toArray().first().toObject();
-        endpoint.insert(QStringLiteral("bind_interface"), uplink);
-        config.insert(QStringLiteral("endpoints"), QJsonArray { endpoint });
-        m_boxConfiguration = std::move(config);
-        m_uplink = uplink;
     }
     launchBox();
 }
@@ -783,11 +881,15 @@ bool WindowsAppInclude::stop(const QByteArray &owner)
     if (owner != m_owner) {
         return false;
     }
+    m_stopping = true;
     setState(State::Recovering);
     if (!clearDataplane() || !m_filters->disarm()) {
+        m_recoveryTimer.start();
         return false;
     }
+    m_stopping = false;
     m_preparing = false;
+    m_xrayApplications.clear();
     m_owner.clear();
     setState(State::Idle);
     return true;

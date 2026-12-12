@@ -74,17 +74,21 @@ WindowsAppIncludeServer::WindowsAppIncludeServer(QObject *parent) : WindowsAppIn
             }
         }
     });
-    m_componentsAvailable = m_session.isAvailable();
     m_listener.setSocketOptions(QLocalServer::WorldAccessOption);
     m_listener.listen(windowsinclude::pipeName);
 }
 
 bool WindowsAppIncludeServer::isAvailable()
 {
-    if (!m_componentsAvailable) {
-        m_componentsAvailable = m_session.isAvailable();
+    if (!m_listener.isListening() || !m_remotingEnabled) {
+        return false;
     }
-    return m_listener.isListening() && m_remotingEnabled && m_componentsAvailable;
+    constexpr int capabilityCacheMs = 10000;
+    if (!m_lastCapabilityCheck.isValid() || m_lastCapabilityCheck.elapsed() >= capabilityCacheMs) {
+        m_componentsAvailable = m_session.isAvailable();
+        m_lastCapabilityCheck.start();
+    }
+    return m_componentsAvailable;
 }
 
 quint64 WindowsAppIncludeServer::instanceId()
@@ -136,7 +140,7 @@ WindowsAppIncludeStart WindowsAppIncludeServer::prepareXray(const QStringList &a
     if (KillSwitch::instance()->isStrictKillSwitchEnabled()) {
         return WindowsAppIncludeStart(0, amnezia::ErrorCode::AppSplitIncludeConflictingSettings);
     }
-    if (Xray::getInstance().currentToken() != 0) {
+    if (Xray::getInstance().currentToken() != 0 && !(recovering && m_session.canRenewXray(applications, owner))) {
         return WindowsAppIncludeStart(0, amnezia::ErrorCode::AppSplitIncludeProxyInUse);
     }
     const auto generation = m_session.prepareXray(applications, port, username, password, owner, recovering);

@@ -37,6 +37,7 @@
 
 #ifdef AMNEZIA_WINDOWS_APP_INCLUDE
     #include "core/protocols/windowsAppIncludeProtocol.h"
+    #include <chrono>
 #endif
 
 using namespace ProtocolUtils;
@@ -306,11 +307,34 @@ QSharedPointer<VpnProtocol> VpnConnection::vpnProtocol() const
     return m_vpnProtocol;
 }
 
-void VpnConnection::disconnectSlots()
+void VpnConnection::shutdown()
 {
     if (m_vpnProtocol) {
         m_vpnProtocol->disconnect();
     }
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+    if (m_windowsAppInclude && m_vpnProtocol) {
+        const auto protocol = m_vpnProtocol;
+        QEventLoop stopping;
+        connect(protocol.get(), &VpnProtocol::connectionStateChanged, &stopping, [&stopping](Vpn::ConnectionState state) {
+            if (state == Vpn::Disconnected) {
+                stopping.quit();
+            }
+        });
+        disconnectFromVpn();
+        if (!protocol->isDisconnected()) {
+            QTimer::singleShot(std::chrono::seconds(20), &stopping, &QEventLoop::quit);
+            stopping.exec(QEventLoop::ExcludeUserInputEvents);
+            if (!protocol->isDisconnected()) {
+                qWarning() << "Application include shutdown was not confirmed by the service";
+            }
+        }
+        m_vpnProtocol.reset();
+        m_windowsAppInclude = false;
+        return;
+    }
+#endif
+    disconnectFromVpn();
 }
 
 ErrorCode VpnConnection::lastError() const

@@ -4,6 +4,7 @@
 #include <QString>
 #ifdef Q_OS_WIN
     #include <QByteArray>
+    #include <atomic>
 #endif
 
 class Xray
@@ -24,8 +25,11 @@ public:
     qint64 currentToken() const;
 
 #ifdef Q_OS_WIN
-    bool reserveForAppInclude(quint16 port, const QString &username, const QString &password);
-    bool ownsAppInclude(qint64 token, quint16 port, const QString &username, const QString &password) const;
+    bool reserveForAppInclude(quint16 port, const QString &username, const QString &password, bool renew = false);
+    bool ownsAppInclude(qint64 token, quint16 port, const QString &username, const QString &password,
+                        const QString &uplink) const;
+    bool prepareAppIncludeSockets(bool ipv6);
+    bool appIncludeSocketFailed() const;
     bool releaseAppInclude();
 #endif
 
@@ -38,6 +42,8 @@ private:
 #ifdef Q_OS_WIN
     QByteArray m_appIncludeReservation;
     bool m_appIncludeStartAttempted = false;
+    std::atomic<int> m_appIncludeFamily { 0 };
+    std::atomic_bool m_appIncludeSocketFailed { false };
 #endif
 
     static void ctxSockCallback(uintptr_t fd, void* ctx) {
@@ -53,7 +59,7 @@ private:
 #ifdef Q_OS_LINUX
     QByteArray m_defaultIfaceName;
 #else
-    int m_defaultIfaceIdx;
+    int m_defaultIfaceIdx = 0;
 #endif
 
 #ifdef Q_OS_MAC

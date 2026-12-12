@@ -23,6 +23,8 @@ namespace amnezia
         AppSplitIncludeUnsupportedProfile = 107,
         AppSplitIncludeConflictingSettings = 108,
         AppSplitIncludeProxyInUse = 109,
+        AppSplitIncludeDriverFailed = 110,
+        AppSplitIncludePeerUnavailable = 111,
 
         // Server errors
         ServerCheckFailed = 200,

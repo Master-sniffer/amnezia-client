@@ -124,7 +124,6 @@ bool WindowsTunnelService::start(const QString& configData) {
     }
     m_logthread.quit();
     m_logthread.wait();
-    delete m_logworker;
     m_logworker = nullptr;
   });
 
@@ -157,6 +156,9 @@ bool WindowsTunnelService::start(const QString& configData) {
     WindowsUtils::windowsLog("Failed to create the tunnel service");
     return false;
   }
+  auto removeFailedService = qScopeGuard([&] {
+    stopAndDeleteTunnelService(service);
+  });
 
   SERVICE_DESCRIPTION sd = {
       (wchar_t*)L"Manages the Amnezia VPN tunnel connection"};
@@ -181,6 +183,7 @@ bool WindowsTunnelService::start(const QString& configData) {
 
   if (waitForServiceStatus(service, SERVICE_RUNNING)) {
     logger.debug() << "The tunnel service is up and running";
+    removeFailedService.dismiss();
     guard.dismiss();
     m_service = service;
     m_timer.start(WINDOWS_TUNNEL_MONITOR_TIMEOUT_MSEC);
@@ -286,7 +289,9 @@ QString WindowsTunnelService::uapiCommand(const QString& command) {
 // static
 static bool waitForServiceStatus(SC_HANDLE service, DWORD expectedStatus) {
   int tries = 0;
-  while (tries < 30) {
+  const bool starting = expectedStatus == SERVICE_RUNNING;
+  const int maxTries = starting ? 90 : 30;
+  while (tries < maxTries) {
     SERVICE_STATUS status;
     if (!QueryServiceStatus(service, &status)) {
       WindowsUtils::windowsLog("Failed to retrieve the service status");
@@ -295,6 +300,9 @@ static bool waitForServiceStatus(SC_HANDLE service, DWORD expectedStatus) {
 
     if (status.dwCurrentState == expectedStatus) {
       return true;
+    }
+    if (starting && status.dwCurrentState != SERVICE_START_PENDING) {
+      return false;
     }
 
     logger.warning() << "The service is not in the right status yet.";
