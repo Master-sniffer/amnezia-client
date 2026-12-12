@@ -353,18 +353,9 @@ if(AMNEZIA_WINDOWS_APP_INCLUDE)
     endif()
     file(SHA256 "${AMNEZIA_BOX_BIN}" amnezia_include_box_sha256)
     set(amnezia_wintun_sha256 "e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce")
-    set(include_pin_input "${CMAKE_CURRENT_BINARY_DIR}/include-${amnezia_include_box_sha256}.txt")
-    set(include_pin_built "${CMAKE_CURRENT_BINARY_DIR}/include-built-$<CONFIG>.txt")
-    file(GENERATE OUTPUT "${include_pin_input}" CONTENT "${amnezia_include_box_sha256}")
-    add_custom_command(TARGET ${PROJECT} POST_BUILD
-        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${include_pin_input}" "${include_pin_built}"
-        VERBATIM
-    )
     install(CODE "
         file(SHA256 [==[${AMNEZIA_BOX_BIN}]==] current_include_box_sha256)
-        file(READ [==[${include_pin_built}]==] built_include_box_sha256)
-        if(NOT current_include_box_sha256 STREQUAL [==[${amnezia_include_box_sha256}]==]
-           OR NOT built_include_box_sha256 STREQUAL current_include_box_sha256)
+        if(NOT current_include_box_sha256 STREQUAL [==[${amnezia_include_box_sha256}]==])
             message(FATAL_ERROR [==[The Windows Include helper changed. Reconfigure and rebuild the service before packaging.]==])
         endif()
     " COMPONENT AmneziaVPN)
@@ -400,21 +391,19 @@ if(AMNEZIA_WINDOWS_APP_INCLUDE)
     list(APPEND CONAN_EXECS "${AMNEZIA_BOX_BIN}")
 elseif(WIN32)
     set_property(TARGET ${PROJECT} PROPERTY AUTOGEN_BUILD_DIR "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT}_autogen_no_include")
-    add_custom_command(TARGET ${PROJECT} POST_BUILD
-        COMMAND "${CMAKE_COMMAND}" -E rm -f "${CMAKE_CURRENT_BINARY_DIR}/include-built-$<CONFIG>.txt"
-        VERBATIM
-    )
+endif()
+
+if(amnezia_windows_app_include_supported)
+    amnezia_track_include_build(${PROJECT} service "${amnezia_include_box_sha256}")
 endif()
 
 if(WIN32)
     set(receipt_dir "${CMAKE_CURRENT_BINARY_DIR}/include-copies")
     install(CODE "
-        if(NOT $<BOOL:${AMNEZIA_WINDOWS_APP_INCLUDE}> AND EXISTS [==[${CMAKE_CURRENT_BINARY_DIR}/include-built-$<CONFIG>.txt]==])
-            message(FATAL_ERROR [==[Rebuild the service after disabling Windows Include before packaging.]==])
-        endif()
         include([==[${CMAKE_SOURCE_DIR}/cmake/util/windows_include_driver.cmake]==])
         amnezia_stage_include_assets(\"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}\"
-            [==[${receipt_dir}]==] $<BOOL:${AMNEZIA_WINDOWS_APP_INCLUDE}>)
+            [==[${receipt_dir}]==] $<BOOL:${AMNEZIA_WINDOWS_APP_INCLUDE}>
+            [==[${AMNEZIA_BOX_LICENSES}]==] [==[${PROTON_WFP_CALLOUT_LICENSES}]==])
     " COMPONENT AmneziaVPN)
 endif()
 

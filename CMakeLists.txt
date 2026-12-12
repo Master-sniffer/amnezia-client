@@ -98,6 +98,11 @@ if(APPLE AND NOT IOS)
     )
 endif()
 
+if(amnezia_windows_app_include_supported)
+    include(cmake/util/windows_include_build.cmake)
+    install(SCRIPT "${CMAKE_BINARY_DIR}/check-include-client-$<CONFIG>.cmake" COMPONENT AmneziaVPN)
+    install(SCRIPT "${CMAKE_BINARY_DIR}/check-include-service-$<CONFIG>.cmake" COMPONENT AmneziaVPN)
+endif()
 
 add_subdirectory(client)
 

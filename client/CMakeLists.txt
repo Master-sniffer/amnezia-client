@@ -270,6 +270,18 @@ else()
     qt_finalize_target(${PROJECT})
 endif()
 
+if(amnezia_windows_app_include_supported)
+    amnezia_track_include_build(${PROJECT} client "")
+    install(CODE "
+        set(staged_client \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}/$<TARGET_FILE_NAME:${PROJECT}>\")
+        if(IS_SYMLINK \"\${staged_client}\")
+            message(FATAL_ERROR [==[Refusing to stage the Windows client through a symbolic link.]==])
+        elseif(EXISTS \"\${staged_client}\")
+            file(COPY_FILE [==[$<TARGET_FILE:${PROJECT}>]==] \"\${staged_client}\" ONLY_IF_DIFFERENT)
+        endif()
+    " COMPONENT AmneziaVPN)
+endif()
+
 install(TARGETS ${PROJECT}
     DESTINATION ${CMAKE_INSTALL_BINDIR}
     RUNTIME_DEPENDENCY_SET client_deps
