@@ -605,10 +605,10 @@ index 307707c..202b1bd 100644
  }
 diff --git a/protocol/tun/owner.go b/protocol/tun/owner.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..f6ff6262289385890503b3d84da8978f914c0675
+index 0000000000000000000000000000000000000000..820b36c0568cad34d8e1c8fd82d3602caa25c4cb
 --- /dev/null
 +++ b/protocol/tun/owner.go
-@@ -0,0 +1,85 @@
+@@ -0,0 +1,83 @@
 +package tun
 +
 +import (
@@ -635,10 +635,8 @@ index 0000000000000000000000000000000000000000..f6ff6262289385890503b3d84da8978f
 +	if !ok {
 +		return "", 0, nil
 +	}
-+	if primary, known := r.sources[source.Addr]; !known {
++	if _, known := r.sources[source.Addr]; !known {
 +		return "", 0, os.ErrPermission
-+	} else if !primary {
-+		return "", 0, nil
 +	}
 +	return lookupOwner(N.NetworkUDP, source.AddrPort(), destination.AddrPort())
 +}
