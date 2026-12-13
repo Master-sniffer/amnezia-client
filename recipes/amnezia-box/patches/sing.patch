@@ -36,7 +36,7 @@ index cf833868bcf6fe000a90792af39e07ed74963654..b9fd08399d689d6fe490d57e8eea4526
  	})
  }
 diff --git a/common/udpnat2/conn.go b/common/udpnat2/conn.go
-index 3c0cda388afb68d814fb219afa3875fb94fc2c28..66e75c44964e83225e440f2e9d003de9053f2ac9 100644
+index 3c0cda388afb68d814fb219afa3875fb94fc2c28..d9750e5730497ac51584710d819789f1a5c63bdc 100644
 --- a/common/udpnat2/conn.go
 +++ b/common/udpnat2/conn.go
 @@ -3,7 +3,6 @@ package udpnat
@@ -47,17 +47,30 @@ index 3c0cda388afb68d814fb219afa3875fb94fc2c28..66e75c44964e83225e440f2e9d003de9
  	"os"
  	"sync"
  	"time"
-@@ -26,7 +25,8 @@ type Conn interface {
+@@ -26,7 +25,9 @@ type Conn interface {
  var _ Conn = (*natConn)(nil)
  
  type natConn struct {
 -	cache           freelru.Cache[netip.AddrPort, *natConn]
 +	cache           freelru.Cache[flowKey, *natConn]
 +	key             flowKey
++	owner           packetOwnerResolver
  	writer          N.PacketWriter
  	localAddr       M.Socksaddr
  	handlerAccess   sync.RWMutex
-@@ -97,7 +97,7 @@ fetch:
+@@ -56,3 +57,10 @@
+ func (c *natConn) WritePacket(buffer *buf.Buffer, destination M.Socksaddr) error {
+-	return c.writer.WritePacket(buffer, destination)
++	if c.key.pid != 0 {
++		path, pid, err := c.owner.UDPPacketOwner(c.localAddr, c.key.destination)
++		if err != nil || pid != c.key.pid || path != c.key.path {
++			buffer.Release()
++			return os.ErrPermission
++		}
++	}
++	return c.writer.WritePacket(buffer, destination)
+ }
+@@ -97,7 +105,7 @@ fetch:
  }
  
  func (c *natConn) Timeout() time.Duration {
@@ -66,7 +79,7 @@ index 3c0cda388afb68d814fb219afa3875fb94fc2c28..66e75c44964e83225e440f2e9d003de9
  	if !loaded || rawConn != c {
  		return 0
  	}
-@@ -105,7 +105,7 @@ func (c *natConn) Timeout() time.Duration {
+@@ -105,7 +113,7 @@ func (c *natConn) Timeout() time.Duration {
  }
  
  func (c *natConn) SetTimeout(timeout time.Duration) bool {
@@ -76,7 +89,7 @@ index 3c0cda388afb68d814fb219afa3875fb94fc2c28..66e75c44964e83225e440f2e9d003de9
  
  func (c *natConn) Close() error {
 diff --git a/common/udpnat2/service.go b/common/udpnat2/service.go
-index 3e3ce7d1f5c9f80d55f3ad3f3d02710f4e8c98a4..51469265a6d4a0f6543a4add0ddd0c2961680b44 100644
+index 3e3ce7d1f5c9f80d55f3ad3f3d02710f4e8c98a4..8444a90038242207aa837db015189307be671fea 100644
 --- a/common/udpnat2/service.go
 +++ b/common/udpnat2/service.go
 @@ -14,25 +14,49 @@ import (
@@ -136,7 +149,7 @@ index 3e3ce7d1f5c9f80d55f3ad3f3d02710f4e8c98a4..51469265a6d4a0f6543a4add0ddd0c29
  		select {
  		case <-conn.doneChan:
  			return false
-@@ -40,24 +64,37 @@ func New(handler N.UDPConnectionHandlerEx, prepare PrepareFunc, timeout time.Dur
+@@ -40,24 +64,40 @@ func New(handler N.UDPConnectionHandlerEx, prepare PrepareFunc, timeout time.Dur
  			return true
  		}
  	})
@@ -158,9 +171,11 @@ index 3e3ce7d1f5c9f80d55f3ad3f3d02710f4e8c98a4..51469265a6d4a0f6543a4add0ddd0c29
  func (s *Service) NewPacket(bufferSlices [][]byte, source M.Socksaddr, destination M.Socksaddr, userData any) {
 -	conn, _, ok := s.cache.GetAndRefreshOrAdd(source.AddrPort(), func() (*natConn, bool) {
 +	key := flowKey{source: source.AddrPort()}
++	var resolver packetOwnerResolver
 +	if s.endpointDependent {
 +		key.destination = destination
-+		if resolver, ok := s.handler.(packetOwnerResolver); ok {
++		resolver, _ = s.handler.(packetOwnerResolver)
++		if resolver != nil {
 +			var err error
 +			key.path, key.pid, err = resolver.UDPPacketOwner(source, destination)
 +			if err != nil {
@@ -176,6 +191,7 @@ index 3e3ce7d1f5c9f80d55f3ad3f3d02710f4e8c98a4..51469265a6d4a0f6543a4add0ddd0c29
  		newConn := &natConn{
  			cache:        s.cache,
 +			key:          key,
++			owner:        resolver,
  			writer:       writer,
  			localAddr:    source,
  			packetChan:   make(chan *N.PacketBuffer, 64),
