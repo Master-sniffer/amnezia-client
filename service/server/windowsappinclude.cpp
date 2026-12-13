@@ -406,7 +406,7 @@ struct WindowsAppInclude::NetworkState
         return true;
     }
 
-    bool tunnelReady(bool ipv6) const
+    bool ensureTunnelRoutes(bool ipv6) const
     {
         if (routes.size() != (ipv6 ? 4u : 2u)) {
             return false;
@@ -415,13 +415,24 @@ struct WindowsAppInclude::NetworkState
         MIB_IF_ROW2 adapter {};
         adapter.InterfaceLuid = luid;
         if (GetIfEntry2(&adapter) != NO_ERROR || adapter.OperStatus != IfOperStatusUp
+            || QString::fromWCharArray(adapter.Alias) != adapterName
             || !tunnelAddressesReady(luid, ipv6, AddressMode::Check)) {
             return false;
         }
         for (const auto &owned : routes) {
             MIB_IPFORWARD_ROW2 current = owned;
-            if (owned.InterfaceLuid.Value != luid.Value || GetIpForwardEntry2(&current) != NO_ERROR
-                || current.Metric != owned.Metric || current.Protocol != owned.Protocol) {
+            if (owned.InterfaceLuid.Value != luid.Value) {
+                return false;
+            }
+            auto status = GetIpForwardEntry2(&current);
+            if (status == ERROR_NOT_FOUND || status == ERROR_FILE_NOT_FOUND) {
+                if (CreateIpForwardEntry2(&owned) != NO_ERROR) {
+                    return false;
+                }
+                current = owned;
+                status = GetIpForwardEntry2(&current);
+            }
+            if (status != NO_ERROR || current.Metric != owned.Metric || current.Protocol != owned.Protocol) {
                 return false;
             }
         }
@@ -813,7 +824,7 @@ void WindowsAppInclude::checkStartup()
     if (m_state == State::Active) {
         if (++m_startupChecks >= recoveryIntervalMs / startupIntervalMs) {
             m_startupChecks = 0;
-            if (uplinkName(m_serverAddress, m_uplink) != m_uplink || !m_network->tunnelReady(m_tunnelIpv6)) {
+            if (uplinkName(m_serverAddress, m_uplink) != m_uplink || !m_network->ensureTunnelRoutes(m_tunnelIpv6)) {
                 enterRecovery();
             }
         }
