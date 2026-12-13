@@ -721,8 +721,8 @@ bool WindowsAppInclude::startXray(quint64 generation, const XrayProxy &proxy)
     }
     const auto uplink = uplinkName(proxy.serverAddress);
     if (uplink.isEmpty() || uplink == adapterName
-        || !Xray::getInstance().ownsAppInclude(proxy.ownerToken, proxy.port, proxy.username, proxy.password, uplink)
-        || !Xray::getInstance().prepareAppIncludeSockets(proxy.serverAddress.protocol() == QAbstractSocket::IPv6Protocol)
+        || !Xray::getInstance().ownsAppInclude(proxy.ownerToken, proxy.port, proxy.username, proxy.password,
+                                               proxy.serverAddress, uplink)
         || !authenticatesLocally(proxy)) {
         return false;
     }

@@ -40,6 +40,11 @@ QString errorString(ErrorCode code) {
     case (ErrorCode::AppSplitIncludePeerUnavailable):
         errorMessage = QObject::tr("Could not find a network route to the VPN server. Selected apps are blocked while the VPN retries.");
         break;
+    case (ErrorCode::AppSplitIncludeXrayUnverified):
+        errorMessage =
+                QObject::tr("Could not verify Xray using the configured VPN DNS servers. Check the server, certificate "
+                            "and DNS settings. Selected apps are blocked while the VPN retries.");
+        break;
 
     // Server errors
     case(ErrorCode::ServerCheckFailed): errorMessage = QObject::tr("Server check failed"); break;

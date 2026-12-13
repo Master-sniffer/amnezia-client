@@ -29,8 +29,7 @@ public:
 #ifdef Q_OS_WIN
     bool reserveForAppInclude(quint16 port, const QString &username, const QString &password, bool renew = false);
     bool ownsAppInclude(qint64 token, quint16 port, const QString &username, const QString &password,
-                        const QString &uplink) const;
-    bool prepareAppIncludeSockets(bool ipv6);
+                        const QHostAddress &peer, const QString &uplink) const;
     bool appIncludeSocketFailed() const;
     QString appIncludeDomain(const QHostAddress &address) const;
     bool releaseAppInclude();
@@ -43,10 +42,12 @@ private:
     qint64 m_currentToken = 0;
     qint64 m_lastToken = 0;
 #ifdef Q_OS_WIN
+    bool prepareAppIncludeSockets(bool ipv6);
     QByteArray m_appIncludeReservation;
     QPair<QString, QHostAddress> m_appIncludePin;
     bool m_appIncludeStartAttempted = false;
     std::atomic<int> m_appIncludeFamily { 0 };
+    std::atomic_bool m_appIncludeSocketBound { false };
     std::atomic_bool m_appIncludeSocketFailed { false };
 #endif
 

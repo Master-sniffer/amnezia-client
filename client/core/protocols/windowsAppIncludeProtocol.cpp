@@ -12,19 +12,26 @@
 
 #include <QCryptographicHash>
 #include <QDataStream>
+#include <QDeadlineTimer>
 #include <QDir>
+#include <QFutureWatcher>
 #include <QHostInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLocalSocket>
 #include <QLockFile>
+#include <QNetworkProxy>
+#include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QScopeGuard>
 #include <QScopedValueRollback>
 #include <QStandardPaths>
+#include <QTcpSocket>
 #include <QTimer>
 #include <QUrl>
 #include <QUuid>
+#include <QtConcurrentRun>
+#include <QtEndian>
 
 #include <wincred.h>
 #include <windows.h>
@@ -250,6 +257,46 @@ namespace
         QString peerHost;
         QString domainStrategy;
     };
+
+    bool verifiesXrayDns(const QNetworkProxy &proxy, const QHostAddress &resolver)
+    {
+        if (!resolver.isGlobal() || !usablePeerAddress(resolver)) {
+            return false;
+        }
+        QTcpSocket socket;
+        socket.setProxy(proxy);
+        socket.setReadBufferSize(65537);
+        const QDeadlineTimer deadline(4000);
+        socket.connectToHost(resolver, 53);
+        if (!socket.waitForConnected(static_cast<int>(deadline.remainingTime()))) {
+            return false;
+        }
+
+        auto rootSoa = QByteArray::fromHex("0011 0000 0000 0001 0000 0000 0000 00 0006 0001");
+        qToBigEndian(static_cast<quint16>(QRandomGenerator::system()->generate()), rootSoa.data() + 2);
+        if (socket.write(rootSoa) != rootSoa.size()) {
+            return false;
+        }
+        const auto receive = [&socket, &deadline](int size) {
+            while (socket.bytesAvailable() < size) {
+                const auto remaining = deadline.remainingTime();
+                if (remaining <= 0 || !socket.waitForReadyRead(static_cast<int>(remaining))) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        if (!receive(2)) {
+            return false;
+        }
+        const auto size = qFromBigEndian<quint16>(socket.peek(2).constData());
+        if (size < rootSoa.size() - 2 || !receive(2 + size)) {
+            return false;
+        }
+        const auto reply = socket.read(2 + size);
+        return reply.size() == 2 + size && reply.sliced(2, 2) == rootSoa.sliced(2, 2) && (reply.at(4) & 0xf8) == 0x80
+                && reply.sliced(6, 2) == rootSoa.sliced(6, 2) && reply.sliced(14, 5) == rootSoa.sliced(14);
+    }
 
     QList<QHostAddress> xrayAddresses(QList<QHostAddress> addresses, const QString &strategy)
     {
@@ -817,7 +864,7 @@ struct WindowsAppIncludeProtocol::Session
         protocol.setConnectionState(stopRequested ? Vpn::Disconnecting : Vpn::Reconnecting);
         if (!stopRequested && !transportLost && generation != 0 && protocol.m_container == DockerContainer::Xray
             && (error == ErrorCode::AppSplitIncludeUnavailable || error == ErrorCode::AppSplitIncludePeerUnavailable
-                || error == ErrorCode::XrayExecutableCrashed)) {
+                || error == ErrorCode::AppSplitIncludeXrayUnverified || error == ErrorCode::XrayExecutableCrashed)) {
             xrayRetry.start();
         }
         if (reportedError != error) {
@@ -1160,11 +1207,50 @@ struct WindowsAppIncludeProtocol::Session
             } else if (!transport->include.ready()) {
                 loseTransport();
             } else if (token && *token != 0) {
-                attachXray(*token);
+                verifyXray(*token);
             } else {
                 guardError(ErrorCode::XrayExecutableCrashed);
             }
         });
+    }
+
+    void verifyXray(qint64 token)
+    {
+        const auto primary = protocol.m_rawConfig.value(configKey::dns1).toString();
+        QList<QHostAddress> servers { QHostAddress(primary) };
+        if (primary != amnezia::protocols::dns::amneziaDnsIp) {
+            const QHostAddress secondary(protocol.m_rawConfig.value(configKey::dns2).toString());
+            if (!servers.contains(secondary)) {
+                servers.append(secondary);
+            }
+        }
+        const QNetworkProxy proxy(QNetworkProxy::Socks5Proxy, QStringLiteral("127.0.0.1"),
+                                  static_cast<quint16>(socks.port), socks.username, socks.password);
+        xrayRetry.stop();
+        pending = true;
+        auto *check = new QFutureWatcher<bool>(&transport->replies);
+        QObject::connect(check, &QFutureWatcher<bool>::finished, &transport->replies,
+                         [this, check, token, expected = generation] {
+                             pending = false;
+                             check->deleteLater();
+                             if (transportLost || generation != expected) {
+                                 return;
+                             }
+                             if (stopRequested) {
+                                 stopOwned();
+                             } else if (!transport->include.ready() || !transport->xray.ready()) {
+                                 loseTransport();
+                             } else if (check->result()) {
+                                 attachXray(token);
+                             } else {
+                                 socks = {};
+                                 guardError(ErrorCode::AppSplitIncludeXrayUnverified);
+                             }
+                         });
+        check->setFuture(QtConcurrent::run([proxy, servers] {
+            return std::any_of(servers.cbegin(), servers.cend(),
+                               [&proxy](const QHostAddress &server) { return verifiesXrayDns(proxy, server); });
+        }));
     }
 
     void attachXray(qint64 token)

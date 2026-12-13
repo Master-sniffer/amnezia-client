@@ -62,7 +62,7 @@ namespace
     QPair<QString, QHostAddress> appIncludePin(const QJsonObject &config, const QJsonObject &outbound)
     {
         const auto hosts = config.value(QStringLiteral("dns")).toObject().value(QStringLiteral("hosts")).toObject();
-        if (hosts.size() != 1 || outbound.value(QStringLiteral("protocol")) != QStringLiteral("vless")) {
+        if (outbound.value(QStringLiteral("protocol")) != QStringLiteral("vless")) {
             return {};
         }
         const auto peers = outbound.value(QStringLiteral("settings")).toObject().value(QStringLiteral("vnext")).toArray();
@@ -70,9 +70,13 @@ namespace
             return {};
         }
         const auto name = peers.first().toObject().value(QStringLiteral("address")).toString();
+        const QHostAddress literal(name);
+        if (!literal.isNull()) {
+            return { {}, literal };
+        }
         const auto domain = QString::fromLatin1(QUrl::toAce(name));
         const QHostAddress address(hosts.value(QStringLiteral("full:") + domain).toString());
-        if (domain.isEmpty() || !QHostAddress(name).isNull() || address.isNull()) {
+        if (hosts.size() != 1 || domain.isEmpty() || address.isNull()) {
             return {};
         }
         return { domain, address };
@@ -135,8 +139,11 @@ qint64 Xray::start(const QString &cfg)
         if (m_appIncludeStartAttempted || appIncludeCredentials(cfg, interfaceIndex, pin) != m_appIncludeReservation) {
             return 0;
         }
-        m_appIncludePin = pin;
         m_defaultIfaceIdx = interfaceIndex;
+        if (pin.second.isNull() || !prepareAppIncludeSockets(pin.second.protocol() == QAbstractSocket::IPv6Protocol)) {
+            return 0;
+        }
+        m_appIncludePin = pin;
         m_appIncludeStartAttempted = true;
     }
 #endif
@@ -210,9 +217,10 @@ bool Xray::reserveForAppInclude(quint16 port, const QString &username, const QSt
 }
 
 bool Xray::ownsAppInclude(qint64 token, quint16 port, const QString &username, const QString &password,
-                          const QString &uplink) const
+                          const QHostAddress &peer, const QString &uplink) const
 {
-    return token != 0 && token == m_currentToken && !m_appIncludeReservation.isEmpty()
+    return token != 0 && token == m_currentToken && !m_appIncludeReservation.isEmpty() && m_appIncludePin.second == peer
+            && m_appIncludeSocketBound && !m_appIncludeSocketFailed
             && QNetworkInterface::interfaceFromIndex(m_defaultIfaceIdx).humanReadableName() == uplink
             && appIncludeCredentials(port, username, password) == m_appIncludeReservation;
 }
@@ -251,6 +259,7 @@ bool Xray::releaseAppInclude()
     m_appIncludeReservation.clear();
     m_appIncludePin = {};
     m_appIncludeFamily = AF_UNSPEC;
+    m_appIncludeSocketBound = false;
     m_appIncludeSocketFailed = false;
     m_appIncludeStartAttempted = false;
     return true;
@@ -358,6 +367,8 @@ void Xray::sockCallback(uintptr_t fd)
         const auto family = m_appIncludeFamily.load();
         if ((family == AF_INET && !ipv4) || (family == AF_INET6 && !ipv6)) {
             m_appIncludeSocketFailed = true;
+        } else if (family == AF_INET || family == AF_INET6) {
+            m_appIncludeSocketBound = true;
         }
     }
 #endif

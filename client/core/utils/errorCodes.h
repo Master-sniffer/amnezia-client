@@ -26,6 +26,7 @@ namespace amnezia
         AppSplitIncludeDriverFailed = 110,
         AppSplitIncludePeerUnavailable = 111,
         AppSplitIncludePreviousSession = 112,
+        AppSplitIncludeXrayUnverified = 113,
 
         // Server errors
         ServerCheckFailed = 200,
