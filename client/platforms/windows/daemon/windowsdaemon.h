@@ -23,8 +23,10 @@ class WindowsDaemon final : public Daemon {
   WindowsDaemon();
   ~WindowsDaemon();
 
+  static WindowsDaemon *instance();
   void prepareActivation(const InterfaceConfig& config, int inetAdapterIndex = 0) override;
   void activateSplitTunnel(const InterfaceConfig& config, int vpnAdapterIndex = 0) override;
+  void releaseXraySplitTunnel(qint64 ownerToken);
 
  protected:
   bool run(Op op, const InterfaceConfig& config) override;
@@ -41,6 +43,7 @@ class WindowsDaemon final : public Daemon {
   };
 
   int m_inetAdapterIndex = -1;
+  qint64 m_splitTunnelXrayOwner = 0;
 
   std::unique_ptr<WireguardUtilsWindows> m_wgutils;
   DnsUtilsWindows* m_dnsutils = nullptr;

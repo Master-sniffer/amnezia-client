@@ -50,6 +50,11 @@ WindowsDaemon::~WindowsDaemon() {
   logger.debug() << "Daemon released";
 }
 
+WindowsDaemon *WindowsDaemon::instance()
+{
+    return static_cast<WindowsDaemon *>(Daemon::instance());
+}
+
 void WindowsDaemon::prepareActivation(const InterfaceConfig& config, int inetAdapterIndex) {
   // Before creating the interface we need to check which adapter
   // routes to the server endpoint
@@ -62,6 +67,7 @@ void WindowsDaemon::prepareActivation(const InterfaceConfig& config, int inetAda
 }
 
 void WindowsDaemon::activateSplitTunnel(const InterfaceConfig& config, int vpnAdapterIndex) {
+    m_splitTunnelXrayOwner = 0;
     if (m_splitTunnelManager == nullptr) {
         if (config.m_vpnDisabledApps.length() > 0) {
             logger.error() << "Split tunnel manager is not initialized";
@@ -84,13 +90,25 @@ void WindowsDaemon::activateSplitTunnel(const InterfaceConfig& config, int vpnAd
       if (!m_splitTunnelManager->isRunning()) {
           logger.error() << "Split tunnel did not reach running state";
           emit backendFailure(DaemonError::ERROR_SPLIT_TUNNEL_START_FAILURE);
+          return;
       }
+      m_splitTunnelXrayOwner = config.m_xrayOwnerToken;
   } else {
       m_splitTunnelManager->stop();
   }
 }
 
+void WindowsDaemon::releaseXraySplitTunnel(qint64 ownerToken)
+{
+    if (ownerToken != 0 && ownerToken == m_splitTunnelXrayOwner) {
+        m_splitTunnelXrayOwner = 0;
+        m_splitTunnelManager->stop();
+    }
+}
+
 bool WindowsDaemon::run(Op op, const InterfaceConfig& config) {
+    m_splitTunnelXrayOwner = 0;
+
   if (!m_splitTunnelManager) {
     if (config.m_vpnDisabledApps.length() > 0) {
       // The Client has sent us a list of disabled apps, but we failed

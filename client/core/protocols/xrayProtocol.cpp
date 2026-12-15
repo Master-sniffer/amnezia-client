@@ -316,6 +316,7 @@ ErrorCode XrayProtocol::setupRouting()
                     config.insert("vpnAdapterIndex", vpnAdapterIndex);
                     config.insert("vpnGateway", m_vpnGateway);
                     config.insert("vpnServer", m_remoteAddress);
+                    config.insert(amnezia::configKey::xrayOwnerToken, m_xrayToken);
 
                     auto enablePeerTraffic = iface->enablePeerTraffic(config);
                     if (!enablePeerTraffic.waitForFinished() || !enablePeerTraffic.returnValue()) {

@@ -32,8 +32,9 @@ static bool isValidIpOrCidr(const QString &value) {
 }
 
 #ifdef Q_OS_WIN
-    #include "../client/platforms/windows/daemon/windowsfirewall.h"
     #include "../client/platforms/windows/daemon/windowsdaemon.h"
+    #include "../client/platforms/windows/daemon/windowsfirewall.h"
+    #include "xray.h"
 #endif
 
 #ifdef Q_OS_LINUX
@@ -229,6 +230,12 @@ bool KillSwitch::addAllowedRange(const QStringList &ranges) {
 bool KillSwitch::enablePeerTraffic(const QJsonObject &configStr) {
 #ifdef Q_OS_WIN
     InterfaceConfig config;
+    if (configStr.contains(amnezia::configKey::xrayOwnerToken)) {
+        config.m_xrayOwnerToken = configStr.value(amnezia::configKey::xrayOwnerToken).toInteger();
+        if (config.m_xrayOwnerToken <= 0 || config.m_xrayOwnerToken != Xray::getInstance().currentToken()) {
+            return false;
+        }
+    }
 
     config.m_primaryDnsServer = configStr.value(amnezia::configKey::dns1).toString();
 

@@ -31,6 +31,8 @@
     #include <limits>
     #include <winsock2.h>
     #include <ws2tcpip.h>
+
+    #include "platforms/windows/daemon/windowsdaemon.h"
 #endif
 #ifdef Q_OS_LINUX
     #include "xray_defs.h"
@@ -149,8 +151,7 @@ qint64 Xray::start(const QString &cfg)
 #endif
     if (m_currentToken != 0) {
         qDebug() << "Xray::start() engine is busy (token" << m_currentToken << "), stopping it for the new owner";
-        stopXray();
-        m_currentToken = 0;
+        stopAny();
     }
 
     if (!startXray(cfg)) {
@@ -173,13 +174,7 @@ bool Xray::stop(qint64 token)
         return true;
     }
 
-#ifdef Q_OS_WIN
-    if (!m_appIncludeReservation.isEmpty()) {
-        return false;
-    }
-#endif
-    m_currentToken = 0;
-    return stopXray();
+    return stopAny();
 }
 
 bool Xray::stopAny()
@@ -193,8 +188,17 @@ bool Xray::stopAny()
         return true;
     }
 
+#ifdef Q_OS_WIN
+    const auto ownerToken = m_currentToken;
+#endif
     m_currentToken = 0;
-    return stopXray();
+    const bool stopped = stopXray();
+#ifdef Q_OS_WIN
+    if (stopped) {
+        WindowsDaemon::instance()->releaseXraySplitTunnel(ownerToken);
+    }
+#endif
+    return stopped;
 }
 
 qint64 Xray::currentToken() const
