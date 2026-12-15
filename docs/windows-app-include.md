@@ -160,6 +160,31 @@ exit 24/24 times and B reached the direct exit 24/24 times. After the
 normal disconnect, all 24 requests went directly. Error 900 stayed visible
 in both runs until closed manually.
 
+## Directly and the UDP socket family
+
+On the upgraded MSI, repeat each exclusion with both a dual-stack UDP
+socket and an IPv4-only socket. Record the local address after binding
+with `getsockname`. Check the receiver separately. Keep the original
+HTTP/3 probe in the main test.
+
+In two diagnostic runs each for Xray and Awg2, the excluded app reached the
+direct IPv4 exit on 12/12 HTTP/3 requests with IPv4-only sockets. With
+dual-stack sockets, it received 0/12. Each failed socket had a specific
+local IPv6 address and reported [Winsock error 10049][winsock].
+The other app reached the VPN exit on 12/12 dual-stack HTTP/3 requests.
+Counts are per profile.
+
+With the VPN disconnected, a separate UDP test reproduced 10049 on 12/12
+sends to an IPv4-mapped destination when bound to the local IPv6 address.
+The receiver saw all 12 datagrams with a wildcard bind.
+
+Check IPv6 separately. In one Awg2 run we excluded B, then A. In the
+other we excluded A, then B, and reversed the request order. Each time,
+the first excluded app received 15/15 direct IPv6 replies across HTTPS and
+HTTP/3 and the second received 0/15.
+
+[winsock]: https://learn.microsoft.com/en-us/windows/win32/winsock/windows-sockets-error-codes-2
+
 ## Regression checks
 
 - Restart the client and service separately. Verify saved paths and both
