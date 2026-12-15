@@ -121,6 +121,26 @@ in each phase, including the missing Xray full-tunnel IPv6 receipts. Its
 unsigned installer had SHA-256
 `f3ec089ca52d61824817e924418ad9669a2926d322c36167fac0b4787d7c3344`.
 
+## MSI service recovery at `fdae681f`
+
+The previous MSI left the service stopped after a crash. With the new MSI,
+check `sc.exe qfailure AmneziaVPN-service` after installation and after an
+upgrade. Expect three restart actions with a delay of 2,000 ms and a reset
+period of one day. A normal service stop should leave it stopped.
+
+The final unsigned 5.1.1.11 MSI in the new ON → OFF → ON cycle had SHA-256
+`c10137793ecf5a4fd89fe2b1a454b858afdea6864e5cb8901fe45e1d9a0576c0`.
+All 287, 198 and 287 installed files matched their respective manifests.
+All three unrelated test files survived. The new MSI reproduced the
+individual results in the routing table above, including the missing replies.
+
+In two Windows boots from that upgraded installation, the service restarted
+automatically after a crash. The new processes appeared after 2.14 and
+3.22 seconds. The GUI kept running. With A selected in Via VPN on Awg2,
+the receiver confirmed 135/152 and 134/152 requests from A through the VPN
+and none directly. B reached the direct exit on all 152 requests in each
+run. Check new connections separately from sockets opened before the crash.
+
 ## Regression checks
 
 - Restart the client and service separately. Verify saved paths and both
