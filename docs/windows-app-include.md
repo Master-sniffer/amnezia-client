@@ -62,25 +62,41 @@ Via VPN uses a separate [Include path](../service/server/windowsappinclude.cpp).
 Test both IPv6 selections and identify the VPN source independently at the
 receiver. Report these observations separately from full-tunnel support.
 
-## Observations for revision `5812455a`
+## Observations for revision `45d50821`
 
-The Windows 11 x64 test used an installed 5.1.1.11 build and its LocalSystem
-service. The test installer SHA-256 was
+The Windows 11 x64 test used a Release build with MSVC 19.44 and Qt 6.10.1.
+The unsigned 5.1.1.11 ON installer had SHA-256
+`3615d27c58923daa7622d8025e34b70007ca2cba3df98d053d5fc98f651658a6`.
+After a reboot all 287 installed files matched the manifest and the service
+started under LocalSystem.
+
+| Mode | Profile | Family | Disconnected | Full | Select A | Select B |
+|---|---|---|---|---|---|---|
+| Via VPN | Awg, Awg2 | IPv4, IPv6 | 12 | 12 | 12 | 12 |
+| Via VPN | Xray | IPv4 | 12 | 12 | 12 | 12 |
+| Via VPN | Xray | IPv6 | 12 | 0 | 12 | 12 |
+| Directly | Awg, Awg2 | IPv4 | 12 | 12 | 9 | 9 |
+| Directly | Awg, Awg2 | IPv6 | 12 | 12 | 6 | 6 |
+| Directly | Xray | IPv4 | 12 | 12 | 9 | 9 |
+| Directly | Xray | IPv6 | 12 | 0 | 0 | 0 |
+
+Each count is per profile and family, out of 12 expected receipts. In Via VPN
+all 144 selection requests matched the expected exit. The 12 missing full
+Xray receipts keep the IPv6 calibration incomplete.
+
+Directly remains incomplete. Across both selections for each profile,
+the excluded app reached the direct IPv4 exit on all six HTTPS requests
+over TCP and none of the six HTTP/3 requests. The control app used the VPN
+on all 12 IPv4 requests. Record the local address at bind time. Test a
+dual-stack UDP socket and an IPv4-only socket separately. Keep the original
+HTTP/3 probe in the acceptance run.
+
+### Earlier comparison
+
+The installed 5.1.1.11 build at `5812455a` had the same Via VPN counts
+in each phase, including the missing Xray full-tunnel IPv6 receipts. Its
+unsigned installer had SHA-256
 `f3ec089ca52d61824817e924418ad9669a2926d322c36167fac0b4787d7c3344`.
-This package had no publisher signature.
-
-| Family | Profile | Disconnected | Full | Select A | Select B |
-|---|---|---:|---:|---:|---:|
-| IPv4 | Awg | 12/12 | 12/12 | 12/12 | 12/12 |
-| IPv4 | Awg2 | 12/12 | 12/12 | 12/12 | 12/12 |
-| IPv4 | Xray | 12/12 | 12/12 | 12/12 | 12/12 |
-| IPv6 | Awg | 12/12 | 12/12 | 12/12 | 12/12 |
-| IPv6 | Awg2 | 12/12 | 12/12 | 12/12 | 12/12 |
-| IPv6 | Xray | 12/12 | 0/12 | 12/12 | 12/12 |
-
-All 144 requests across the two selection phases matched. Full-tunnel Xray
-calls `StopRoutingIpv6` in [XrayProtocol](../client/core/protocols/xrayProtocol.cpp).
-The missing 12 receipts leave that calibration incomplete.
 
 ## Regression checks
 
@@ -89,16 +105,25 @@ The missing 12 receipts leave that calibration incomplete.
   that Via VPN is unavailable.
 - Interrupt the VPN transport, then test sleep and resume. Check for direct
   receipts from the selected app during recovery. Check the other app while
-  the physical network is available. In this build, error 113 remained on
-  screen after Xray traffic recovered from sleep.
+  the physical network is available. Revision `5812455a` left error 113
+  visible after Xray recovered. On `45d50821` the warning stayed visible
+  during certificate and DNS failures and cleared after recovery or a normal
+  disconnect. Verify that a later unrelated error stays visible. On a
+  locked desktop, check the warning text after unlocking. A Close button alone
+  cannot identify the message.
 - Restart the Include helper during a controlled test. New control connections
-  kept working in the Awg2 test. Existing connections opened while the helper
-  ran stopped working for both apps and needed new sockets.
-- Repeat **Directly** with A and B on both ON and OFF packages. A separate
-  comparison of an earlier ON package from this revision and its OFF build
-  returned 24/24 expected Awg2 receipts from the control app and only 3/24
-  direct receipts from the excluded app in each build. Exclude still needs
-  investigation. Recheck Xray separately.
+  kept working in the Awg2 test. Test existing TCP and QUIC connections
+  independently. A change of tunnel can interrupt either application's
+  existing connections.
+- Repeat **Directly** with A and B on both ON and OFF packages. Keep B in
+  the Via VPN list throughout. After disconnecting Xray, verify the
+  exclusion rules disappear and both apps can reach the direct exit.
+  Reconnect using Via VPN and repeat both selections. Compare the outcomes
+  by executable path, transport, family and round.
 - Reconfigure ON → OFF → ON in one build directory. Compare staged,
   packaged and installed files. Check that OFF omits the Include helper
-  and callout package, and that upgrades preserve unrelated files.
+  and callout package, and that upgrades preserve unrelated files. On
+  `45d50821`, MSI preserved all three test files through both upgrades.
+  Qt Installer Framework rejected same-version replacements with code
+  1625. During the 5.1.1.10 to 5.1.1.11 upgrade, the old uninstaller
+  deleted all three test files placed in the installation directory.
