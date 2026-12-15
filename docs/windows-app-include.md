@@ -43,6 +43,25 @@ This gives 12 expected receipts per phase and 48 per profile and family.
 Check the final disconnect separately. Treat missing receipts, duplicate IDs
 or indistinguishable exits as incomplete evidence.
 
+## Xray and IPv6 on Windows
+
+The standard Xray full tunnel carries IPv4. During setup,
+[`XrayProtocol::setupRouting`](../client/core/protocols/xrayProtocol.cpp)
+requires `StopRoutingIpv6` to succeed.
+[`RouterWin`](../service/server/router_win.cpp) adds active loopback routes
+for `2000::/4`, `3000::/4` and `fc00::/7`. Disconnect requests their removal.
+Check the effective route to the test destination before, during and after
+the connection. More specific routes can take precedence.
+
+For a public IPv6 test destination covered by those routes, expect no
+full-tunnel receipt. A direct receipt during that phase needs investigation.
+Keep the IPv6 calibration **INCOMPLETE** because the receiver has no
+full-tunnel VPN source to compare against. Leave the loopback routes intact.
+
+Via VPN uses a separate [Include path](../service/server/windowsappinclude.cpp).
+Test both IPv6 selections and identify the VPN source independently at the
+receiver. Report these observations separately from full-tunnel support.
+
 ## Observations for revision `5812455a`
 
 The Windows 11 x64 test used an installed 5.1.1.11 build and its LocalSystem
