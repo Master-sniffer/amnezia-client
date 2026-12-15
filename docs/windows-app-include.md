@@ -141,6 +141,25 @@ the receiver confirmed 135/152 and 134/152 requests from A through the VPN
 and none directly. B reached the direct exit on all 152 requests in each
 run. Check new connections separately from sockets opened before the crash.
 
+## Check a second error during Xray recovery
+
+1. Select only A in **Via VPN**. On a test Xray server, present a certificate
+   for the wrong hostname. Verify error 113 while the client reconnects.
+2. Leave the warning open. In **Add**, enter an invalid key such as four
+   digits and press **Continue**. Check that the import error (900) replaces
+   113. Return to **Home**.
+3. Restore the valid certificate and verify both exits using new sockets.
+   Repeat the test, this time disconnecting while the certificate is still
+   invalid. In both runs, read the error number and text after the state
+   change. Error 900 should remain until you close it.
+
+On the upgraded MSI at `fdae681f`, the receiver saw no requests from A
+during the certificate failure in either run (0/28 per run). B reached the
+direct exit 28/28 times in each run. After recovery, A reached the VPN
+exit 24/24 times and B reached the direct exit 24/24 times. After the
+normal disconnect, all 24 requests went directly. Error 900 stayed visible
+in both runs until closed manually.
+
 ## Regression checks
 
 - Restart the client and service separately. Verify saved paths and both
