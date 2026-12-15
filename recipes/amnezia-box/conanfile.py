@@ -1,5 +1,6 @@
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 from conan import ConanFile
@@ -77,9 +78,9 @@ class AmneziaBox(ConanFile):
             subprocess.run(
                 [str(go), "build", "-mod=readonly", "-trimpath", "-buildvcs=false",
                  "-tags", self._tags, "-ldflags", ldflags, "-o", str(executable), self._entry_point],
-                cwd=source, check=True,
+                cwd=source, check=True, stdout=sys.stderr,
             )
-            subprocess.run([str(go), "mod", "verify"], cwd=source, check=True)
+            subprocess.run([str(go), "mod", "verify"], cwd=source, check=True, stdout=sys.stderr)
             self._collect_notices(go, source)
 
     def _collect_notices(self, go, source):
