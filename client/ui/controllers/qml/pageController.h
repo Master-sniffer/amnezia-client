@@ -71,6 +71,7 @@ signals:
 
     void showErrorMessage(amnezia::ErrorCode);
     void showErrorMessage(const QString &errorMessage);
+    void dismissErrorMessage();
     void showNotificationMessage(const QString &message);
 
     void showBusyIndicator(bool visible);

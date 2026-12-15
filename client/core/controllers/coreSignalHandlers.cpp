@@ -3,6 +3,7 @@
 #include <QCoreApplication>
 #include <QTimer>
 #include <QtConcurrent>
+#include <utility>
 
 #include "core/utils/selfhosted/sshSession.h"
 #include "core/utils/errorCodes.h"
@@ -98,6 +99,17 @@ void CoreSignalHandlers::initAllHandlers()
 
 void CoreSignalHandlers::initErrorMessagesHandler()
 {
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+    connect(m_coreController->m_pageController, qOverload<const QString &>(&PageController::showErrorMessage), this,
+            [this] { m_showingXrayRetryError = std::exchange(m_pendingXrayRetryError, false); });
+    if (m_coreController->m_vpnConnection) {
+        connect(m_coreController->m_vpnConnection.get(), &VpnConnection::appIncludeRetryFinished, this, [this] {
+            if (std::exchange(m_showingXrayRetryError, false)) {
+                emit m_coreController->m_pageController->dismissErrorMessage();
+            }
+        });
+    }
+#endif
     connect(m_coreController->m_connectionUiController, &ConnectionUiController::connectionErrorOccurred, this, [this](ErrorCode errorCode) {
         const auto state = m_coreController->m_connectionController->connectionState();
         bool transient = errorCode == ErrorCode::AppSplitIncludePeerUnavailable;
@@ -112,6 +124,9 @@ void CoreSignalHandlers::initErrorMessagesHandler()
             emit m_coreController->m_pageController->showNotificationMessage(errorString(errorCode));
             return;
         }
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+        m_pendingXrayRetryError = errorCode == ErrorCode::AppSplitIncludeXrayUnverified;
+#endif
         emit m_coreController->m_pageController->showErrorMessage(errorCode);
         if (preserveState) {
             if (state == Vpn::ConnectionState::Connected || state == Vpn::ConnectionState::Connecting

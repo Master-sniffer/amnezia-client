@@ -47,6 +47,10 @@ private:
     void initLocalProxyHandler();
 
     CoreController* m_coreController;
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+    bool m_pendingXrayRetryError = false;
+    bool m_showingXrayRetryError = false;
+#endif
 };
 
 #endif // CORESIGNALHANDLERS_H

@@ -423,6 +423,9 @@ WindowsAppIncludeProtocol *VpnConnection::createAppInclude(const QByteArray &own
     auto *protocol = new WindowsAppIncludeProtocol(configuration, container, paths, owner);
     m_vpnProtocol.reset(protocol);
     connect(protocol, &VpnProtocol::connectionStateChanged, this, [this, owner](Vpn::ConnectionState state) {
+        if (state == Vpn::Connected || state == Vpn::Disconnected) {
+            emit appIncludeRetryFinished();
+        }
         if (state == Vpn::Disconnected) {
             emit appPreparationFinished(owner);
         }

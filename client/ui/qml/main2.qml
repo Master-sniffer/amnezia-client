@@ -86,6 +86,10 @@ Window  {
             popupErrorMessage.show(errorMessage)
         }
 
+        function onDismissErrorMessage() {
+            popupErrorMessage.close()
+        }
+
         function onShowNotificationMessage(message) {
             popupNotificationMessage.show(message)
         }

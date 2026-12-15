@@ -74,6 +74,7 @@ public slots:
 signals:
 #ifdef AMNEZIA_WINDOWS_APP_INCLUDE
     void appPreparationFinished(const QByteArray &owner);
+    void appIncludeRetryFinished();
 #endif
     void bytesChanged(quint64 receivedBytes, quint64 sentBytes);
     void connectionStateChanged(Vpn::ConnectionState state);
