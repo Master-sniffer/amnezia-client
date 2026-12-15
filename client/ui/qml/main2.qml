@@ -87,7 +87,10 @@ Window  {
         }
 
         function onDismissErrorMessage() {
+            const exitTransition = popupErrorMessage.exit
+            popupErrorMessage.exit = null
             popupErrorMessage.close()
+            popupErrorMessage.exit = exitTransition
         }
 
         function onShowNotificationMessage(message) {
