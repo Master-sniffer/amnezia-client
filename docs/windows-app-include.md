@@ -6,6 +6,12 @@ should bypass the VPN. Keep the two lists separate when testing either mode.
 
 ## Before connecting
 
+**Do not use the tested IFW upgrade over 5.1.1.10 on a user installation.**
+The old uninstaller deleted all three test files in the installation
+directory even though the upgrade returned success. IFW rejected
+same-version replacements with code 1625. The MSI results cover upgrades
+between MSI packages only.
+
 1. Install a Windows x64 package built with `AMNEZIA_WINDOWS_APP_INCLUDE=ON`.
    Record the revision and installer SHA-256. Check that the installed client
    and running AmneziaVPN service come from the same package.
@@ -62,13 +68,21 @@ Via VPN uses a separate [Include path](../service/server/windowsappinclude.cpp).
 Test both IPv6 selections and identify the VPN source independently at the
 receiver. Report these observations separately from full-tunnel support.
 
-## Observations for revision `45d50821`
+## Windows x64 observations for revision `d020c77b`
 
-The Windows 11 x64 test used a Release build with MSVC 19.44 and Qt 6.10.1.
-The unsigned 5.1.1.11 ON installer had SHA-256
-`3615d27c58923daa7622d8025e34b70007ca2cba3df98d053d5fc98f651658a6`.
-After a reboot all 287 installed files matched the manifest and the service
-started under LocalSystem.
+The Windows 11 tests used MSVC 19.44 Release and Qt 6.10.1. Both installers
+were unsigned 5.1.1.11 laboratory builds. Verify the installer hash because
+the initial ON build and the ON rebuild have the same version.
+
+| Installation | Installer SHA-256 |
+|---|---|
+| Fresh Qt Installer Framework (IFW), ON | `df92004292268f08df9399f1f0e6969eb8c98392e13b0cc79d8744256489c092` |
+| Final MSI in the ON → OFF → ON upgrade | `030c59cce51cb077853bf85afcb5cbe9d4cb4b670dc72f0e74ee3512c571de47` |
+
+After reboot, all 287 installed files matched the corresponding manifest
+on each machine. The service started automatically under LocalSystem.
+The client and service kept their original process IDs and start times
+throughout each routing matrix.
 
 | Mode | Profile | Family | Disconnected | Full | Select A | Select B |
 |---|---|---|---|---|---|---|
@@ -80,9 +94,10 @@ started under LocalSystem.
 | Directly | Xray | IPv4 | 12 | 12 | 9 | 9 |
 | Directly | Xray | IPv6 | 12 | 0 | 0 | 0 |
 
-Each count is per profile and family, out of 12 expected receipts. In Via VPN
-all 144 selection requests matched the expected exit. The 12 missing full
-Xray receipts keep the IPv6 calibration incomplete.
+Each count is per installation, profile and family, out of 12 expected
+receipts. All 144 Via VPN selection requests on each installation matched
+the expected exit. Including calibration, IPv4 yielded 144/144 and IPv6
+yielded 132/144. The missing full Xray receipts keep IPv6 incomplete.
 
 Directly remains incomplete. Across both selections for each profile,
 the excluded app reached the direct IPv4 exit on all six HTTPS requests
@@ -90,6 +105,14 @@ over TCP and none of the six HTTP/3 requests. The control app used the VPN
 on all 12 IPv4 requests. Record the local address at bind time. Test a
 dual-stack UDP socket and an IPv4-only socket separately. Keep the original
 HTTP/3 probe in the acceptance run.
+
+Comparing Directly by executable, phase, family, transport and round gave
+the same outcomes on MSI ON, IFW ON and IFW OFF. Each had 210 replies
+and 78 missing receipts. Compared with `5af8a4de`, three more requests
+reached the receiver during the disconnected Awg2 IPv4 calibration.
+All selection losses remained. An earlier IFW ON attempt stopped at error
+804 before measuring Xray with A excluded. The Directly counts for Xray
+on IFW come from a repeat with a fresh receiver.
 
 ### Earlier comparison
 
@@ -110,20 +133,23 @@ unsigned installer had SHA-256
   during certificate and DNS failures and cleared after recovery or a normal
   disconnect. Verify that a later unrelated error stays visible. On a
   locked desktop, check the warning text after unlocking. A Close button alone
-  cannot identify the message.
+  cannot identify the message. In six sleep and resume cycles on
+  `d020c77b` under standard user accounts, none of 354 UI samples showed
+  Connected and Close together. All 1,568 requests made after recovery
+  used the expected exits. Across the entire cycles, including outages,
+  the receiver confirmed 2,264 of 2,832 requests.
 - Restart the Include helper during a controlled test. New control connections
   kept working in the Awg2 test. Test existing TCP and QUIC connections
   independently. A change of tunnel can interrupt either application's
   existing connections.
-- Repeat **Directly** with A and B on both ON and OFF packages. Keep B in
-  the Via VPN list throughout. After disconnecting Xray, verify the
-  exclusion rules disappear and both apps can reach the direct exit.
+- Repeat **Directly** with A and B on both ON and OFF packages.
+  Keep B in the Via VPN list on builds with Include enabled. Disconnect
+  Xray and verify that the exclusion rules disappear and both apps can
+  reach the direct exit.
   Reconnect using Via VPN and repeat both selections. Compare the outcomes
   by executable path, transport, family and round.
 - Reconfigure ON → OFF → ON in one build directory. Compare staged,
   packaged and installed files. Check that OFF omits the Include helper
   and callout package, and that upgrades preserve unrelated files. On
-  `45d50821`, MSI preserved all three test files through both upgrades.
-  Qt Installer Framework rejected same-version replacements with code
-  1625. During the 5.1.1.10 to 5.1.1.11 upgrade, the old uninstaller
-  deleted all three test files placed in the installation directory.
+  `d020c77b`, the MSI sequence installed 287, 198 and 287 matching files.
+  All three unrelated test files survived both upgrades and another reboot.
