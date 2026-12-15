@@ -12,6 +12,12 @@
                 Vital="no">
             <ServiceDependency Id="BFE" />
             <ServiceDependency Id="nsi" />
+            <util:ServiceConfig
+                    FirstFailureActionType="restart"
+                    SecondFailureActionType="restart"
+                    ThirdFailureActionType="restart"
+                    RestartServiceDelayInSeconds="2"
+                    ResetPeriodInDays="1" />
         </ServiceInstall>
         <ServiceControl
                 Id="AmneziaServiceControl"
