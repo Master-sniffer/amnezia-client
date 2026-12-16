@@ -141,6 +141,69 @@ the receiver confirmed 135/152 and 134/152 requests from A through the VPN
 and none directly. B reached the direct exit on all 152 requests in each
 run. Check new connections separately from sockets opened before the crash.
 
+## Check new sockets in running apps
+
+Start both apps while disconnected. Record each full executable path, process
+ID and creation time. Keep both processes alive while you disconnect,
+change the selection in the UI and reconnect. Open fresh TCP and QUIC
+connections in each phase. Return to Via VPN after testing Directly and
+check that B is still selected. Restart both apps while connected and
+repeat the requests.
+
+On the upgraded MSI at `fdae681f`, the receiver confirmed these results
+across Awg, Awg2 and Xray with the same client and service processes.
+
+| Phase | IPv4 | IPv6 |
+|---|---|---|
+| Via VPN, select A then B | 72/72 | 72/72 |
+| Return to Via VPN with B selected | 36/36 | 36/36 |
+| Restart both apps with B selected | 36/36 | 36/36 |
+| Disconnect | 36/36 | 36/36 |
+
+All 288 requests in the first three rows matched the expected exits.
+Directly remained incomplete in this run, with 42/72 replies for IPv4
+and 14/72 for IPv6.
+
+### Check the list limit and service availability
+
+On Xray, start with 255 valid paths. Add A through the file picker,
+try to add B, then repeat from 255 with B first. The client accepted
+the 256th path and refused the 257th. Windows filtering rules covered
+the 255 original paths and the accepted path. The rejected path was absent.
+All 24 requests per run matched the expected exits across IPv4 and IPv6.
+
+With A saved in Via VPN and B in Directly, stop the service while
+disconnected. Check that the warning appears and A remains selected.
+You can still switch to Directly. Once there, Via VPN stays disabled
+until the service is available again. Check both lists after restarting
+the service.
+
+### Record the size of the first QUIC datagram
+
+Record the UDP payload length of the QUIC Initial and the Windows path
+MTU. The earlier routing table used a lab build of RouteProbe with two
+test destinations and a 1200-byte Initial. The running apps above used
+[the 1280-byte default in quic-go v0.55.0](https://github.com/quic-go/quic-go/blob/v0.55.0/internal/protocol/params.go#L12).
+Keep the two results separate.
+
+In a third run, two instances of one probe varied only the Initial size
+in each phase on Awg2. The full tunnel had an MTU of 1280. Each cell below
+counts HTTP/3 replies at the expected exit out of six attempts.
+
+| Phase | Family | 1200 | 1232 | 1233 | 1252 | 1253 | 1280 |
+|---|---|---|---|---|---|---|---|
+| Disconnected | IPv4, IPv6 | 6 | 6 | 6 | 6 | 6 | 6 |
+| Full tunnel | IPv4 | 6 | 6 | 6 | 6 | 0 | 0 |
+| Full tunnel | IPv6 | 6 | 6 | 0 | 0 | 0 | 0 |
+| Via VPN, B only | IPv4, IPv6 | 6 | 6 | 6 | 6 | 6 | 6 |
+
+Counts are per family. All 216 concurrent HTTPS/TCP requests reached
+the expected exit. In Via VPN, Windows reported an MTU of 1376 on the
+capture interface. We reassembled the IP fragments and matched the
+larger datagrams at the VPN peer and the receiver. Count the entire
+[UDP payload size](https://www.rfc-editor.org/rfc/rfc9000.html#section-14).
+The missing full-tunnel replies still count as failures.
+
 ## Check a second error during Xray recovery
 
 1. Select only A in **Via VPN**. On a test Xray server, present a certificate
