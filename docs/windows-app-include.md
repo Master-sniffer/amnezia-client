@@ -246,6 +246,23 @@ other we excluded A, then B, and reversed the request order. Each time,
 the first excluded app received 15/15 direct IPv6 replies across HTTPS and
 HTTP/3 and the second received 0/15.
 
+Before switching apps, reconnect with the same Directly selection. Repeat
+with B, then switch back to A. In a separate test on the upgraded MSI,
+each connection used five HTTPS and ten HTTP/3 requests from the excluded
+app over IPv6. Both apps reached the direct exit on all 30 requests
+before connecting and again after disconnecting on each profile.
+
+| Profile | A | Reconnect A | B | Reconnect B | Back to A |
+|---|---|---|---|---|---|
+| Awg2 | 15/15 | 15/15 | 0/15 | 0/15 | 0/15 |
+| Xray | 3/15 | 0/15 | 0/15 | 0/15 | 0/15 |
+
+Compare the physical adapter capture with the receiver log. On Xray,
+reconnecting with A sent 23 packets to the IPv6 receiver and none came
+back. After switching to B, no packets to that receiver left the adapter.
+Record the IPv6 gateway state with `Get-NetNeighbor -AddressFamily IPv6`
+before and after each phase. A single snapshot cannot establish delivery.
+
 [winsock]: https://learn.microsoft.com/en-us/windows/win32/winsock/windows-sockets-error-codes-2
 
 ## Regression checks
