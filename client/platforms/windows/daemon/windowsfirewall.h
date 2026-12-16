@@ -39,6 +39,8 @@ class WindowsFirewall final : public QObject {
   ~WindowsFirewall() override;
 
   bool enableInterface(int vpnAdapterIndex);
+  void startGatewayDiscovery(int adapterIndex, const QString &peer);
+  void stopGatewayDiscovery();
   bool enableLanBypass(const QList<IPAddress>& ranges);
   bool enablePeerTraffic(const InterfaceConfig& config);
   bool disablePeerTraffic(const QString& pubkey);
@@ -50,6 +52,7 @@ class WindowsFirewall final : public QObject {
   static bool initSublayer();
   WindowsFirewall(HANDLE session, QObject* parent);
   HANDLE m_sessionHandle;
+  HANDLE m_gatewaySession = nullptr;
   bool m_init = false;
   QList<uint64_t> m_activeRules;
   QMultiMap<QString, uint64_t> m_peerRules;

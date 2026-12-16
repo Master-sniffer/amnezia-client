@@ -14,6 +14,10 @@
 #include <stdio.h>
 #include <windows.h>
 #include <Ws2tcpip.h>
+#include <iphlpapi.h>
+#include <algorithm>
+#include <iterator>
+#include <optional>
 #include "winsock.h"
 
 #include <QApplication>
@@ -138,6 +142,7 @@ WindowsFirewall::WindowsFirewall(HANDLE session, QObject* parent)
 }
 
 WindowsFirewall::~WindowsFirewall() {
+    stopGatewayDiscovery();
   MZ_COUNT_DTOR(WindowsFirewall);
   if (m_sessionHandle != INVALID_HANDLE_VALUE) {
     CloseHandle(m_sessionHandle);
@@ -174,6 +179,7 @@ bool WindowsFirewall::initSublayer() {
 }
 
 bool WindowsFirewall::enableInterface(int vpnAdapterIndex) {
+    stopGatewayDiscovery();
 // Checks if the FW_Rule was enabled succesfully,
 // disables the whole killswitch and returns false if not.
 #define FW_OK(rule)                                                       \
@@ -369,6 +375,7 @@ bool WindowsFirewall::enablePeerTraffic(const InterfaceConfig& config) {
 }
 
 bool WindowsFirewall::disablePeerTraffic(const QString& pubkey) {
+    stopGatewayDiscovery();
   auto result = FwpmTransactionBegin(m_sessionHandle, NULL);
   auto cleanup = qScopeGuard([&] {
     if (result != ERROR_SUCCESS) {
@@ -402,6 +409,7 @@ bool WindowsFirewall::disableKillSwitch() {
 }
 
 bool WindowsFirewall::allowAllTraffic() {
+    stopGatewayDiscovery();
     auto result = FwpmTransactionBegin(m_sessionHandle, NULL);
     auto cleanup = qScopeGuard([&] {
         if (result != ERROR_SUCCESS) {
@@ -647,6 +655,169 @@ bool WindowsFirewall::allowTrafficTo(const QHostAddress& targetIP, uint port,
     return false;
   }
   return true;
+}
+
+void WindowsFirewall::stopGatewayDiscovery()
+{
+    if (m_gatewaySession) {
+        const auto result = FwpmEngineClose0(m_gatewaySession);
+        if (result != ERROR_SUCCESS) {
+            logger.error() << "Failed to close gateway discovery session" << result;
+            return;
+        }
+        m_gatewaySession = nullptr;
+    }
+}
+
+namespace
+{
+    std::optional<MIB_IPFORWARD_ROW2> ipv6Gateway(NET_IFINDEX adapterIndex)
+    {
+        MIB_IPFORWARD_TABLE2 *routes = nullptr;
+        if (GetIpForwardTable2(AF_INET6, &routes) != NO_ERROR) {
+            return std::nullopt;
+        }
+        const auto releaseRoutes = qScopeGuard([&] { FreeMibTable(routes); });
+        std::optional<MIB_IPFORWARD_ROW2> gateway;
+        for (ULONG i = 0; i < routes->NumEntries; ++i) {
+            const auto &route = routes->Table[i];
+            if (route.InterfaceIndex != adapterIndex || !route.InterfaceLuid.Value
+                || route.DestinationPrefix.PrefixLength != 0 || !route.ValidLifetime || route.Loopback
+                || route.NextHop.si_family != AF_INET6) {
+                continue;
+            }
+            const auto &address = route.NextHop.Ipv6.sin6_addr;
+            if (IN6_IS_ADDR_UNSPECIFIED(&address) || IN6_IS_ADDR_MULTICAST(&address) || IN6_IS_ADDR_LOOPBACK(&address)
+                || IN6_IS_ADDR_V4MAPPED(&address)) {
+                continue;
+            }
+            if (!gateway || route.Metric < gateway->Metric) {
+                gateway = route;
+            }
+        }
+        return gateway;
+    }
+
+    std::optional<IN6_ADDR> gatewayLinkLocalAddress(const MIB_IPFORWARD_ROW2 &gateway)
+    {
+        if (IN6_IS_ADDR_LINKLOCAL(&gateway.NextHop.Ipv6.sin6_addr)) {
+            return std::nullopt;
+        }
+        MIB_IPNET_ROW2 nextHop {};
+        nextHop.InterfaceLuid = gateway.InterfaceLuid;
+        nextHop.Address = gateway.NextHop;
+        if (GetIpNetEntry2(&nextHop) != NO_ERROR || nextHop.IsUnreachable || !nextHop.PhysicalAddressLength
+            || nextHop.PhysicalAddressLength > sizeof(nextHop.PhysicalAddress)) {
+            return std::nullopt;
+        }
+
+        MIB_IPNET_TABLE2 *neighbors = nullptr;
+        if (GetIpNetTable2(AF_INET6, &neighbors) != NO_ERROR) {
+            return std::nullopt;
+        }
+        const auto releaseNeighbors = qScopeGuard([&] { FreeMibTable(neighbors); });
+        std::optional<IN6_ADDR> linkLocal;
+        for (ULONG i = 0; i < neighbors->NumEntries; ++i) {
+            const auto &entry = neighbors->Table[i];
+            if (entry.InterfaceLuid.Value != gateway.InterfaceLuid.Value || entry.IsUnreachable
+                || !IN6_IS_ADDR_LINKLOCAL(&entry.Address.Ipv6.sin6_addr)
+                || entry.PhysicalAddressLength != nextHop.PhysicalAddressLength
+                || !std::equal(nextHop.PhysicalAddress, nextHop.PhysicalAddress + nextHop.PhysicalAddressLength,
+                               entry.PhysicalAddress)) {
+                continue;
+            }
+            if (linkLocal) {
+                return std::nullopt;
+            }
+            linkLocal = entry.Address.Ipv6.sin6_addr;
+        }
+        return linkLocal;
+    }
+
+    bool addDiscoveryRule(HANDLE engine, UINT64 luid, const GUID &layer, UINT16 type, const IN6_ADDR &address)
+    {
+        FWP_BYTE_ARRAY16 destination {};
+        std::copy_n(address.s6_addr, sizeof(destination.byteArray16), destination.byteArray16);
+        wchar_t systemApp[] = L"System";
+        FWP_BYTE_BLOB systemId { sizeof(systemApp), reinterpret_cast<UINT8 *>(systemApp) };
+        FWPM_FILTER_CONDITION0 conditions[6] {};
+        conditions[0].fieldKey = FWPM_CONDITION_ALE_APP_ID;
+        conditions[0].conditionValue.type = FWP_BYTE_BLOB_TYPE;
+        conditions[0].conditionValue.byteBlob = &systemId;
+        conditions[1].fieldKey = FWPM_CONDITION_IP_LOCAL_INTERFACE;
+        conditions[1].conditionValue.type = FWP_UINT64;
+        conditions[1].conditionValue.uint64 = &luid;
+        conditions[2].fieldKey = FWPM_CONDITION_IP_PROTOCOL;
+        conditions[2].conditionValue.type = FWP_UINT8;
+        conditions[2].conditionValue.uint8 = IPPROTO_ICMPV6;
+        conditions[3].fieldKey = FWPM_CONDITION_IP_LOCAL_PORT;
+        conditions[3].conditionValue.type = FWP_UINT16;
+        conditions[3].conditionValue.uint16 = type;
+        conditions[4].fieldKey = FWPM_CONDITION_IP_REMOTE_PORT;
+        conditions[4].conditionValue.type = FWP_UINT16;
+        conditions[4].conditionValue.uint16 = 0;
+        conditions[5].fieldKey = FWPM_CONDITION_IP_REMOTE_ADDRESS;
+        conditions[5].conditionValue.type = FWP_BYTE_ARRAY16_TYPE;
+        conditions[5].conditionValue.byteArray16 = &destination;
+        for (auto &condition : conditions) {
+            condition.matchType = FWP_MATCH_EQUAL;
+        }
+
+        wchar_t title[] = L"AmneziaVPN Directly gateway discovery";
+        FWPM_FILTER0 filter {};
+        filter.displayData.name = title;
+        filter.layerKey = layer;
+        filter.subLayerKey = ST_FW_WINFW_BASELINE_SUBLAYER_KEY;
+        filter.weight.type = FWP_UINT8;
+        filter.weight.uint8 = LOW_WEIGHT + 1;
+        filter.action.type = FWP_ACTION_PERMIT;
+        filter.filterCondition = conditions;
+        filter.numFilterConditions = std::size(conditions);
+        return FwpmFilterAdd0(engine, &filter, nullptr, nullptr) == ERROR_SUCCESS;
+    }
+}
+
+void WindowsFirewall::startGatewayDiscovery(int adapterIndex, const QString &peer)
+{
+    if (m_gatewaySession || adapterIndex <= 0 || !m_peerRules.contains(peer)) {
+        return;
+    }
+    const auto gateway = ipv6Gateway(static_cast<NET_IFINDEX>(adapterIndex));
+    if (!gateway) {
+        return;
+    }
+
+    const auto &nextHop = gateway->NextHop.Ipv6.sin6_addr;
+    IN6_ADDR multicast {};
+    multicast.s6_addr[0] = 0xff;
+    multicast.s6_addr[1] = 0x02;
+    multicast.s6_addr[11] = 1;
+    multicast.s6_addr[12] = 0xff;
+    std::copy_n(nextHop.s6_addr + 13, 3, multicast.s6_addr + 13);
+    const auto linkLocal = gatewayLinkLocalAddress(*gateway);
+    const auto luid = gateway->InterfaceLuid.Value;
+    FWPM_SESSION0 session {};
+    session.flags = FWPM_SESSION_FLAG_DYNAMIC;
+    HANDLE engine = nullptr;
+    if (FwpmEngineOpen0(nullptr, RPC_C_AUTHN_WINNT, nullptr, &session, &engine) != ERROR_SUCCESS) {
+        return;
+    }
+    constexpr UINT16 solicitation = 135;
+    constexpr UINT16 advertisement = 136;
+    const auto allowResponse = [&](const IN6_ADDR &remote) {
+        return addDiscoveryRule(engine, luid, FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6, solicitation, remote)
+                && addDiscoveryRule(engine, luid, FWPM_LAYER_ALE_AUTH_CONNECT_V6, advertisement, remote);
+    };
+    if (FwpmTransactionBegin0(engine, 0) != ERROR_SUCCESS
+        || !addDiscoveryRule(engine, luid, FWPM_LAYER_ALE_AUTH_CONNECT_V6, solicitation, multicast)
+        || !addDiscoveryRule(engine, luid, FWPM_LAYER_ALE_AUTH_CONNECT_V6, solicitation, nextHop)
+        || !allowResponse(nextHop) || (linkLocal && !allowResponse(*linkLocal))
+        || FwpmTransactionCommit0(engine) != ERROR_SUCCESS) {
+        logger.error() << "Failed to enable gateway discovery";
+        FwpmEngineClose0(engine);
+        return;
+    }
+    m_gatewaySession = engine;
 }
 
 bool WindowsFirewall::allowDHCPTraffic(uint8_t weight, const QString& title) {

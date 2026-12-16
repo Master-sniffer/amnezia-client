@@ -76,6 +76,7 @@ void WindowsDaemon::activateSplitTunnel(const InterfaceConfig& config, int vpnAd
         return;
     }
 
+  m_firewallManager->stopGatewayDiscovery();
   if (config.m_vpnDisabledApps.length() > 0) {
       if (!m_splitTunnelManager->start(m_inetAdapterIndex, vpnAdapterIndex)) {
           logger.error() << "Failed to start split tunnel";
@@ -92,6 +93,7 @@ void WindowsDaemon::activateSplitTunnel(const InterfaceConfig& config, int vpnAd
           emit backendFailure(DaemonError::ERROR_SPLIT_TUNNEL_START_FAILURE);
           return;
       }
+      m_firewallManager->startGatewayDiscovery(m_inetAdapterIndex, config.m_serverPublicKey);
       m_splitTunnelXrayOwner = config.m_xrayOwnerToken;
   } else {
       m_splitTunnelManager->stop();
@@ -102,6 +104,7 @@ void WindowsDaemon::releaseXraySplitTunnel(qint64 ownerToken)
 {
     if (ownerToken != 0 && ownerToken == m_splitTunnelXrayOwner) {
         m_splitTunnelXrayOwner = 0;
+        m_firewallManager->stopGatewayDiscovery();
         m_splitTunnelManager->stop();
     }
 }
@@ -121,6 +124,7 @@ bool WindowsDaemon::run(Op op, const InterfaceConfig& config) {
     return true;
   }
 
+  m_firewallManager->stopGatewayDiscovery();
   if (op == Down) {
     m_splitTunnelManager->stop();
     return true;
@@ -142,6 +146,7 @@ bool WindowsDaemon::run(Op op, const InterfaceConfig& config) {
       emit backendFailure(DaemonError::ERROR_SPLIT_TUNNEL_START_FAILURE);
       return false;
     }
+    m_firewallManager->startGatewayDiscovery(m_inetAdapterIndex, config.m_serverPublicKey);
     return true;
   }
   m_splitTunnelManager->stop();
