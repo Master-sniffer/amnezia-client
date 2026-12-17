@@ -26,6 +26,7 @@
 #include <QNetworkInterface>
 #include <QObject>
 #include <QScopeGuard>
+#include <QWinEventNotifier>
 #include <QtEndian>
 
 #include "ipaddress.h"
@@ -659,19 +660,46 @@ bool WindowsFirewall::allowTrafficTo(const QHostAddress& targetIP, uint port,
 
 void WindowsFirewall::stopGatewayDiscovery()
 {
+    if (m_gatewayNotifier) {
+        m_gatewayNotifier->setEnabled(false);
+        const auto result = CancelMibChangeNotify2(m_gatewayWatch);
+        if (result == NO_ERROR) {
+            const auto event = m_gatewayNotifier->handle();
+            delete m_gatewayNotifier;
+            m_gatewayNotifier = nullptr;
+            m_gatewayWatch = nullptr;
+            CloseHandle(event);
+        } else {
+            logger.error() << "Failed to cancel IPv6 route notifications" << result;
+        }
+    }
+    clearGatewayRules();
+}
+
+bool WindowsFirewall::clearGatewayRules()
+{
     if (m_gatewaySession) {
         const auto result = FwpmEngineClose0(m_gatewaySession);
         if (result != ERROR_SUCCESS) {
             logger.error() << "Failed to close gateway discovery session" << result;
-            return;
+            return false;
         }
         m_gatewaySession = nullptr;
+        m_gatewayAddress.clear();
     }
+    return true;
 }
 
 namespace
 {
-    std::optional<MIB_IPFORWARD_ROW2> ipv6Gateway(NET_IFINDEX adapterIndex)
+    void CALLBACK ipv6RouteChanged(PVOID event, PMIB_IPFORWARD_ROW2 row, MIB_NOTIFICATION_TYPE)
+    {
+        if (row && row->DestinationPrefix.PrefixLength == 0) {
+            SetEvent(event);
+        }
+    }
+
+    std::optional<MIB_IPFORWARD_ROW2> ipv6Gateway(quint64 interfaceLuid)
     {
         MIB_IPFORWARD_TABLE2 *routes = nullptr;
         if (GetIpForwardTable2(AF_INET6, &routes) != NO_ERROR) {
@@ -681,9 +709,8 @@ namespace
         std::optional<MIB_IPFORWARD_ROW2> gateway;
         for (ULONG i = 0; i < routes->NumEntries; ++i) {
             const auto &route = routes->Table[i];
-            if (route.InterfaceIndex != adapterIndex || !route.InterfaceLuid.Value
-                || route.DestinationPrefix.PrefixLength != 0 || !route.ValidLifetime || route.Loopback
-                || route.NextHop.si_family != AF_INET6) {
+            if (route.InterfaceLuid.Value != interfaceLuid || route.DestinationPrefix.PrefixLength != 0
+                || !route.ValidLifetime || route.Loopback || route.NextHop.si_family != AF_INET6) {
                 continue;
             }
             const auto &address = route.NextHop.Ipv6.sin6_addr;
@@ -779,11 +806,35 @@ namespace
 
 void WindowsFirewall::startGatewayDiscovery(int adapterIndex, const QString &peer)
 {
-    if (m_gatewaySession || adapterIndex <= 0 || !m_peerRules.contains(peer)) {
+    if (m_gatewaySession || m_gatewayNotifier || adapterIndex <= 0 || !m_peerRules.contains(peer)) {
         return;
     }
-    const auto gateway = ipv6Gateway(static_cast<NET_IFINDEX>(adapterIndex));
-    if (!gateway) {
+    NET_LUID adapter {};
+    if (ConvertInterfaceIndexToLuid(static_cast<NET_IFINDEX>(adapterIndex), &adapter) != NO_ERROR || !adapter.Value) {
+        return;
+    }
+    if (const auto event = CreateEventW(nullptr, FALSE, FALSE, nullptr)) {
+        const auto result = NotifyRouteChange2(AF_INET6, ipv6RouteChanged, event, FALSE, &m_gatewayWatch);
+        if (result == NO_ERROR) {
+            m_gatewayNotifier = new QWinEventNotifier(event, this);
+            connect(m_gatewayNotifier, &QWinEventNotifier::activated, m_gatewayNotifier,
+                    [this, luid = adapter.Value] { updateGatewayDiscovery(luid); });
+        } else {
+            CloseHandle(event);
+            logger.error() << "Failed to watch IPv6 routes" << result;
+        }
+    }
+    updateGatewayDiscovery(adapter.Value);
+}
+
+void WindowsFirewall::updateGatewayDiscovery(quint64 interfaceLuid)
+{
+    const auto gateway = ipv6Gateway(interfaceLuid);
+    const auto address = gateway ? QHostAddress(gateway->NextHop.Ipv6.sin6_addr.s6_addr) : QHostAddress();
+    if (address == m_gatewayAddress) {
+        return;
+    }
+    if (!clearGatewayRules() || !gateway) {
         return;
     }
 
@@ -818,6 +869,7 @@ void WindowsFirewall::startGatewayDiscovery(int adapterIndex, const QString &pee
         return;
     }
     m_gatewaySession = engine;
+    m_gatewayAddress = address;
 }
 
 bool WindowsFirewall::allowDHCPTraffic(uint8_t weight, const QString& title) {

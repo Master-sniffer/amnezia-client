@@ -21,6 +21,7 @@
 #include "../client/daemon/interfaceconfig.h"
 
 class IpAdressRange;
+class QWinEventNotifier;
 struct FWP_VALUE0_;
 struct FWP_CONDITION_VALUE0_;
 
@@ -51,8 +52,13 @@ class WindowsFirewall final : public QObject {
  private:
   static bool initSublayer();
   WindowsFirewall(HANDLE session, QObject* parent);
+  void updateGatewayDiscovery(quint64 interfaceLuid);
+  bool clearGatewayRules();
   HANDLE m_sessionHandle;
   HANDLE m_gatewaySession = nullptr;
+  HANDLE m_gatewayWatch = nullptr;
+  QWinEventNotifier *m_gatewayNotifier = nullptr;
+  QHostAddress m_gatewayAddress;
   bool m_init = false;
   QList<uint64_t> m_activeRules;
   QMultiMap<QString, uint64_t> m_peerRules;
