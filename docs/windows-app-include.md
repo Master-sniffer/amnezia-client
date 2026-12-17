@@ -326,6 +326,42 @@ The first Directly captures lost packets on Xray with ON and on Xray
 and Awg with OFF. New receivers gave the same per-request exit codes
 on repeat runs with no capture drops. The cause of error 101 remains open.
 
+### Change IPv6 routers while Directly is connected
+
+Use two routers on the same physical adapter. Check the return path at
+each router and the exit recorded by the receiver. Keep the interface
+LUID and the client and service processes unchanged.
+
+1. Exclude A in Directly and connect with Awg2. Replace the IPv6 default
+   route. Before reconnecting, check that the System rules for Neighbor
+   Solicitation and Advertisement now refer to the new gateway. Open new
+   connections from both apps.
+2. Disconnect, change the exclusion to B and reconnect. Switch back to
+   the original router while connected. Verify that B goes directly and A
+   uses the VPN. Check that the gateway rules disappear on disconnect.
+3. Repeat with a fresh receiver and clear dynamic neighbor entries in
+   the lab when changing routers. Record packet times on both sides.
+   Count late replies as timeouts.
+
+With the neighbor cache left intact, Awg2 gave these IPv6 results on
+the two MSI installations. Each cell covers both apps, three rounds
+and two transports.
+
+| Revision | Disconnected | Full | Exclude A, second router | Exclude B, original router |
+|---|---|---|---|---|
+| `8bdf47c3` | 12/12 | 12/12 | 6/12 | 6/12 |
+| `349e079b` | 12/12 | 12/12 | 12/12 | 12/12 |
+
+All 12 recovered replies came from the direct exit. The other 84 outcomes
+across IPv4 and IPv6 were unchanged, including six missing dual-stack
+HTTP/3 replies on IPv4. In a separate router change test with Awg2 in
+Via VPN, both revisions passed all 96 requests.
+
+With dynamic entries cleared, `349e079b` received 10/12 in the final
+IPv6 phase. Both first-round requests from B timed out at 5.03 seconds.
+The receiver sent its first reply at 17 ms. Incoming packets reached
+the Windows adapter at 6.17 seconds. This case remains incomplete.
+
 ## Regression checks
 
 - Restart the client and service separately. Verify saved paths and both
