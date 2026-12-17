@@ -12,6 +12,7 @@
 #include <array>
 #include <chrono>
 #include <memory>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -27,12 +28,14 @@ namespace
     constexpr std::string_view PackageSha256 = "58ecdebd470cf74b5db081d18f0ab310d618b17f6defb55ce07804493c129d19";
     constexpr std::string_view GuiSha256 = "7114323399037c88b2e3200a87a3ba4e89e06e0ec33f918d0e0cbc7299fe134c";
     constexpr std::string_view ServiceSha256 = "5554c81ada3029497e15730cb7ad5e5cb40c8b64fd73cf4d357cba9e8bac756f";
+    constexpr std::string_view InventorySha256 = "12b9db2c60d16d404e1cd684cc3f480ffdb7d4b8debc370ee07f3229e4037833";
+    constexpr size_t InventoryEntries = 263;
     constexpr DWORD BlockSize = 64 * 1024;
 
     using FileHandle = std::unique_ptr<void, decltype(&CloseHandle)>;
     using HttpHandle = std::unique_ptr<void, decltype(&WinHttpCloseHandle)>;
 
-    FileHandle openForRead(const fs::path &path)
+    FileHandle openForRead(const fs::path &path, BY_HANDLE_FILE_INFORMATION *details = nullptr)
     {
         const auto handle = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                                         FILE_FLAG_SEQUENTIAL_SCAN | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
@@ -41,6 +44,8 @@ namespace
         if (!file || GetFileType(file.get()) != FILE_TYPE_DISK || !GetFileInformationByHandle(file.get(), &info)
             || (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) {
             file.reset();
+        } else if (details) {
+            *details = info;
         }
         return file;
     }
@@ -51,38 +56,24 @@ namespace
         return GetFileSizeEx(file, &size) && size.QuadPart == PackageSize;
     }
 
-    bool hasDigest(HANDLE file, std::string_view expected)
+    template<typename Update> std::string sha256(Update update)
     {
         BCRYPT_ALG_HANDLE algorithm = nullptr;
         if (BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0) {
-            return false;
+            return {};
         }
         const auto closeAlgorithm = [](BCRYPT_ALG_HANDLE handle) { BCryptCloseAlgorithmProvider(handle, 0); };
         const std::unique_ptr<void, decltype(closeAlgorithm)> algorithmOwner(algorithm, closeAlgorithm);
 
         BCRYPT_HASH_HANDLE hash = nullptr;
         if (BCryptCreateHash(algorithm, &hash, nullptr, 0, nullptr, 0, 0) < 0) {
-            return false;
+            return {};
         }
         const std::unique_ptr<void, decltype(&BCryptDestroyHash)> hashOwner(hash, BCryptDestroyHash);
 
-        std::array<BYTE, BlockSize> block;
-        for (;;) {
-            DWORD read = 0;
-            if (!ReadFile(file, block.data(), BlockSize, &read, nullptr)) {
-                return false;
-            }
-            if (!read) {
-                break;
-            }
-            if (BCryptHashData(hash, block.data(), read, 0) < 0) {
-                return false;
-            }
-        }
-
         std::array<BYTE, 32> digest;
-        if (BCryptFinishHash(hash, digest.data(), static_cast<ULONG>(digest.size()), 0) < 0) {
-            return false;
+        if (!update(hash) || BCryptFinishHash(hash, digest.data(), static_cast<ULONG>(digest.size()), 0) < 0) {
+            return {};
         }
         constexpr char hex[] = "0123456789abcdef";
         std::array<char, digest.size() * 2> actual;
@@ -90,7 +81,81 @@ namespace
             actual[2 * i] = hex[digest[i] >> 4];
             actual[2 * i + 1] = hex[digest[i] & 15];
         }
-        return std::string_view(actual.data(), actual.size()) == expected;
+        return std::string(actual.data(), actual.size());
+    }
+
+    std::string fileSha256(HANDLE file)
+    {
+        return sha256([file](BCRYPT_HASH_HANDLE hash) {
+            std::array<BYTE, BlockSize> block;
+            for (;;) {
+                DWORD read = 0;
+                if (!ReadFile(file, block.data(), BlockSize, &read, nullptr)) {
+                    return false;
+                }
+                if (!read) {
+                    return true;
+                }
+                if (BCryptHashData(hash, block.data(), read, 0) < 0) {
+                    return false;
+                }
+            }
+        });
+    }
+
+    bool hasOnlyDefaultStream(const fs::path &path, bool directory)
+    {
+        WIN32_FIND_STREAM_DATA stream {};
+        const auto search = FindFirstStreamW(path.c_str(), FindStreamInfoStandard, &stream, 0);
+        if (search == INVALID_HANDLE_VALUE) {
+            return directory && GetLastError() == ERROR_HANDLE_EOF;
+        }
+        const bool valid = !directory && std::wstring_view(stream.cStreamName) == L"::$DATA"
+                && !FindNextStreamW(search, &stream) && GetLastError() == ERROR_HANDLE_EOF;
+        FindClose(search);
+        return valid;
+    }
+
+    bool generatedByInstaller(std::string_view name)
+    {
+        return name == "InstallationLog.txt" || name == "components.xml" || name == "network.xml"
+                || name == "maintenancetool.dat" || name == "maintenancetool.ini";
+    }
+
+    bool matchesInventory(const fs::path &root, const std::set<std::string> &entries)
+    {
+        if (entries.size() != InventoryEntries) {
+            return false;
+        }
+        std::string inventory;
+        for (const auto &name : entries) {
+            inventory.append(name).push_back('\0');
+            if (name.back() != '/') {
+                BY_HANDLE_FILE_INFORMATION info {};
+                const auto file = openForRead(root / fs::u8path(name), &info);
+                if (!file || info.nNumberOfLinks != 1 || info.nFileSizeHigh || info.nFileSizeLow > PackageSize) {
+                    return false;
+                }
+                if (generatedByInstaller(name)) {
+                    if (!info.nFileSizeLow) {
+                        return false;
+                    }
+                } else {
+                    const auto digest = fileSha256(file.get());
+                    if (digest.empty()) {
+                        return false;
+                    }
+                    inventory.append(digest);
+                }
+            }
+            inventory.push_back('\0');
+        }
+        return sha256([&inventory](BCRYPT_HASH_HANDLE hash) {
+                   return BCryptHashData(hash, reinterpret_cast<PUCHAR>(inventory.data()),
+                                         static_cast<ULONG>(inventory.size()), 0)
+                           >= 0;
+               })
+                == InventorySha256;
     }
 
     bool hasTrustedSignature(const fs::path &path, HANDLE file)
@@ -254,7 +319,33 @@ namespace ifw
         }
         const auto gui = openForRead(root / L"AmneziaVPN.exe");
         const auto service = openForRead(root / L"AmneziaVPN-service.exe");
-        return gui && service && hasDigest(gui.get(), GuiSha256) && hasDigest(service.get(), ServiceSha256);
+        return gui && service && fileSha256(gui.get()) == GuiSha256 && fileSha256(service.get()) == ServiceSha256;
+    }
+
+    bool canRemovePreviousRelease(const fs::path &root)
+    {
+        const auto attributes = GetFileAttributesW(root.c_str());
+        if (!root.is_absolute() || (attributes & FILE_ATTRIBUTE_REPARSE_POINT)
+            || !(attributes & FILE_ATTRIBUTE_DIRECTORY) || !hasOnlyDefaultStream(root, true)) {
+            return false;
+        }
+        std::set<std::string> entries;
+        std::error_code error;
+        for (fs::recursive_directory_iterator it(root, error), end; !error && it != end; it.increment(error)) {
+            const auto &path = it->path();
+            const auto flags = GetFileAttributesW(path.c_str());
+            const bool directory = flags & FILE_ATTRIBUTE_DIRECTORY;
+            if ((flags & FILE_ATTRIBUTE_REPARSE_POINT) || entries.size() >= InventoryEntries
+                || !hasOnlyDefaultStream(path, directory)) {
+                return false;
+            }
+            auto name = path.lexically_relative(root).generic_u8string();
+            if (directory) {
+                name.push_back('/');
+            }
+            entries.insert(std::move(name));
+        }
+        return !error && matchesInventory(root, entries);
     }
 
     bool stagePreviousRelease(const fs::path &installerPath, const fs::path &destination)
@@ -280,7 +371,7 @@ namespace ifw
             return false;
         }
         const auto file = openForRead(package);
-        return file && hasPackageSize(file.get()) && hasDigest(file.get(), PackageSha256)
+        return file && hasPackageSize(file.get()) && fileSha256(file.get()) == PackageSha256
                 && hasTrustedSignature(package, file.get());
     }
 }

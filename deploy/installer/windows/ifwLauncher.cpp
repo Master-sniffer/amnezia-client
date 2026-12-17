@@ -552,14 +552,17 @@ namespace
         return previousInstalled(root) && serviceRunning(root, true) ? ERROR_SUCCESS : ERROR_INSTALL_FAILURE;
     }
 
-    DWORD preparePrevious(const fs::path &self, const StagedPackages &staged, ProcessHandle &previous)
+    DWORD preparePrevious(const fs::path &self, const fs::path &root, const StagedPackages &staged,
+                          ProcessHandle &previous)
     {
         if (!staged.valid() || !ifw::stagePreviousRelease(self, staged.previous())) {
             return ERROR_INSTALL_SOURCE_ABSENT;
         }
         previous = lockFile(staged.previous());
-        return previous && ifw::isKnownPreviousPackage(staged.previous()) ? ERROR_SUCCESS
-                                                                          : ERROR_INSTALL_PACKAGE_REJECTED;
+        if (!previous || !ifw::isKnownPreviousPackage(staged.previous()) || !ifw::canRemovePreviousRelease(root)) {
+            return ERROR_INSTALL_PACKAGE_REJECTED;
+        }
+        return ERROR_SUCCESS;
     }
 
     DWORD finishUpgrade(StagedPackages &staged, const fs::path &root, bool expectedRunning, DWORD code,
@@ -660,7 +663,7 @@ namespace
         const bool expectedRunning = serviceRunning(root, false);
         StagedPackages staged(root.parent_path());
         ProcessHandle previous;
-        const DWORD prepared = preparePrevious(self, staged, previous);
+        const DWORD prepared = preparePrevious(self, root, staged, previous);
         if (prepared != ERROR_SUCCESS) {
             return prepared;
         }
@@ -723,7 +726,8 @@ namespace
         if (!inspecting && hasOtherIfw(root)) {
             return ERROR_INSTALL_PACKAGE_REJECTED;
         }
-        if (updating && (!previousInstalled(root) || !keepsInstallRoot(arguments, root))) {
+        if (updating
+            && (!previousInstalled(root) || !keepsInstallRoot(arguments, root) || !ifw::canRemovePreviousRelease(root))) {
             return ERROR_INSTALL_PACKAGE_REJECTED;
         }
 
@@ -748,7 +752,7 @@ namespace
         }
         const bool expectedRunning = serviceRunning(root, false);
         ProcessHandle previous;
-        const DWORD prepared = preparePrevious(self, staged, previous);
+        const DWORD prepared = preparePrevious(self, root, staged, previous);
         if (prepared != ERROR_SUCCESS) {
             return prepared;
         }
