@@ -265,6 +265,67 @@ before and after each phase. A single snapshot cannot establish delivery.
 
 [winsock]: https://learn.microsoft.com/en-us/windows/win32/winsock/windows-sockets-error-codes-2
 
+## IPv6 gateway discovery in Directly
+
+With the `fdae681f` MSI, the excluded apps reported physical IPv6
+addresses, but the receiver saw none of their 36 IPv6 requests.
+Windows Packet Monitor recorded dropped Neighbor Solicitations for
+the default gateway. With a temporary neighbor entry on the isolated
+test machine, all 24 excluded IPv6 requests on Xray and Awg2 arrived.
+The client does not install static neighbor entries.
+
+On `8bdf47c3`, verify gateway resolution while Directly is connected.
+Check the rules for ICMPv6 Neighbor Solicitation and Advertisement on
+the physical adapter. They apply to System. Check that the rules disappear
+on disconnect and stay absent in Via VPN. If the gateway changes on the
+same adapter, inspect the addresses in the rules before and after
+reconnecting. The previous addresses can remain until reconnect.
+Testing two addresses on one router does not cover changing routers.
+
+### MSI results at `8bdf47c3`
+
+The unsigned x64 ON installer had SHA-256
+`2946c0920d76f136b12780e11570ed77ec7e6a9ea89680e28d04b49e3d5d1c80`.
+After an ON → OFF → ON upgrade and reboot, all 287 installed files
+matched and the service started automatically under LocalSystem.
+The same client and service processes ran all six combinations of
+profile and mode.
+Each count is out of 12 per profile and family.
+
+| Mode | Profile | Family | Disconnected | Full | Select A | Select B |
+|---|---|---|---|---|---|---|
+| Via VPN | Awg, Awg2 | IPv4, IPv6 | 12 | 12 | 12 | 12 |
+| Via VPN | Xray | IPv4 | 12 | 12 | 12 | 12 |
+| Via VPN | Xray | IPv6 | 12 | 0 | 12 | 12 |
+| Directly | Awg, Awg2, Xray | IPv4 | 12 | 12 | 9 | 9 |
+| Directly | Awg, Awg2 | IPv6 | 12 | 12 | 12 | 12 |
+| Directly | Xray | IPv6 | 12 | 0 | 6 | 6 |
+
+All 144 requests in the Via VPN selection phases reached the expected
+exit. Full Xray keeps IPv6 calibration incomplete. In Directly, the
+excluded apps reached the direct IPv6 exit on 36/36 requests. The six
+IPv6 replies in each Xray selection came from the excluded app. On IPv4
+the excluded apps received 18/18 HTTPS responses and 0/18 dual-stack HTTP/3
+responses. Control apps received 36/36 IPv4 responses through the VPN.
+
+The OFF MSI had SHA-256
+`6d118f0908f31a476ab5903b6bf78174cac1f74538847ff67fb63541afb5b85f`.
+After upgrading ON to OFF and rebooting, the Directly tests gave the
+same exit and probe result on all 288 pairs, including 42 missing replies.
+Compare the executable and path hashes, profile, family, phase, transport
+and round. DNS and socket samples differed between runs.
+
+If OFF opens with a saved Via VPN selection, verify that it still shows
+the selected path and warns that Via VPN is unavailable. Switch to
+Directly and check that Via VPN can no longer be selected.
+
+Keep incomplete runs separately. An earlier installation of the ON MSI
+reported error 101 before the first Xray exclusion could be measured.
+After a cold boot of that disk, Xray completed both exclusion phases.
+The first Directly captures lost packets on Xray with ON and on Xray
+and Awg with OFF. New receivers gave the same per-request exit codes
+on repeat runs with no capture drops. The cause of error 101 remains open.
+
 ## Regression checks
 
 - Restart the client and service separately. Verify saved paths and both
