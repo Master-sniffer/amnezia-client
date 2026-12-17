@@ -414,6 +414,14 @@ process and a recursive inventory of the installation directory.
 3. Restore the clean test directory. Upgrade to ON, reboot, then verify
    all 287 packaged files and the automatic LocalSystem service against
    the ON manifest. Check the signatures of Wintun and the callout driver.
+4. Repeat the clean upgrade on a separate installation with OFF. Compare
+   the 198 packaged files with the OFF manifest before and after reboot.
+   Check for Box and the Proton callout package in the installation
+   directory. Compare system drivers with an inventory taken before
+   installing 5.1.1.10, including hashes, state and startup type.
+5. Try to install ON over OFF at the same version, first with a clean
+   directory and then with the three extra files. Check the return code,
+   registered version, service process and file hashes after each attempt.
 
 The launcher's 5.1.1.10 inventory covers 215 files and 48 directories.
 To reproduce its SHA-256, sort the UTF-8 relative paths by byte value.
@@ -431,6 +439,17 @@ three-file case with 1625. All 215 original files, all three extra files
 and the running service process survived each attempt. The clean upgrade
 to ON returned 0. All 287 packaged files matched before and after the
 reboot, and the service started automatically under LocalSystem.
+
+The clean upgrade to OFF also returned 0. Both inventories matched all
+198 packaged files, with 12 additional IFW files. The OFF directory
+contained neither Box nor the Proton callout package. The check for a
+system without Proton failed. A signed Proton driver was already present
+before installation and remained stopped with manual startup and the
+same hash. Both attempts to install ON over OFF at 5.1.1.11 returned
+1625. All 210 files, the registration and the running service process
+were unchanged. The second attempt also preserved all three extra files.
+The ON → OFF → ON upgrade results above apply to MSI.
+
 The unsigned test installers used the unchanged IFW payloads from
 `349e079b`. Their outer SHA-256 values were
 `fe392ddca3625c2fb057d5a0a5eaa3ff42cc7f7138c9e228eba2b12bd96cf36f`
