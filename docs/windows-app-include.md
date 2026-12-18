@@ -613,6 +613,41 @@ registrations and the service processes were unchanged. All three extra
 files survived on each system. The successful ON → OFF → ON sequence
 above applies to MSI. These four IFW attempts tested refusal.
 
+### Compare Directly before the first Via VPN connection
+
+After each upgrade, reboot and check that only the Directly driver is
+running. In the ON build, save B in **Via VPN** without connecting in
+that mode. Run the four phases in **Directly** on both installations.
+Check the saved Via VPN list after each profile in the ON build.
+
+Pair requests by profile, address family, phase, app, transport and
+round. Check the executable path through the process handle and match
+the request ID against the receiver log. Keep the two machines' clocks
+separate. In two Awg2 runs with ON, the offset between Windows and the
+receiver changed by about 4.68 seconds between phases. We kept both
+runs as inconclusive and repeated all four phases with fresh IDs.
+
+The receiver confirmed 90/96 requests on Awg, 90/96 on Awg2 and 66/96
+on Xray on each installation. All 288 pairs agreed on exit path or
+missing receipt, probe exit code, socket error category, route type,
+prefix length, metric and WFP filter count. DNS query counts differed
+in three of the twelve phases, all on Xray. Socket polling caught
+189/288 launches with ON and 196/288 with OFF. The process handles
+confirmed the executable path for all 576 launches.
+
+On each system, 18 excluded HTTP/3 requests to IPv4 failed with
+[10049][winsock]. The remaining 24 missing replies were on the full
+Xray IPv6 path, including the control app in Directly. Both failures
+occurred before the first Via VPN connection. After disconnecting,
+Wintun was stopped and Proton was absent from the driver store.
+
+On the upgraded ON installation we then switched to Via VPN without
+restarting the GUI or service. For each profile we selected A, then B.
+The receiver confirmed all 144 requests in these selection phases.
+Each selected app used the VPN and the other app went directly. With
+calibration included, we received 96/96 on Awg, 96/96 on Awg2 and 84/96
+on Xray. The 12 missing replies were all in the full Xray IPv6 phase.
+
 ### Verify the first Via VPN connection
 
 On a third system we installed ON directly, rebooted and started the
