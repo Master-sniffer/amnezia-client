@@ -90,6 +90,21 @@ missing replies arrived. No previously successful request failed. The
 exit, process result and error type matched the `349e079b` OFF MSI on all
 288 pairs. Socket visibility and DNS observations differed between runs.
 
+### Check who owns the direct connection
+
+Keep each TCP or QUIC connection open for six requests. Match the source
+port on the physical adapter to the Windows socket table, then verify the
+executable path, process ID and creation time. Check the exit separately
+at the receiver.
+
+Across Awg, Awg2 and Xray, the receiver confirmed 432/432 requests on
+72 connections. With the VPN disconnected, the apps owned all 24 outbound
+sockets. With Via VPN enabled, the selected app used the VPN on 24
+connections. The unselected app reached the direct exit on the other 24,
+but Box owned every external socket (12 TCP and 12 UDP). A Box restart
+can interrupt those connections. Test existing sockets and new connections
+separately after a restart.
+
 ## Windows x64 observations for revision `d020c77b`
 
 The Windows 11 tests used MSVC 19.44 Release and Qt 6.10.1. Both installers
@@ -283,12 +298,19 @@ and disappeared only on **Close**. The receiver confirmed 306/472
 requests, including all 152 launched after recovery. A had no direct
 receipts in this run either.
 
-With DNS and TLS available throughout, the first sample after waking
-showed **Connected**, followed by six **Reconnecting** samples. Between
-the first two samples (0.9 seconds), A received 0/4 replies and B got
-4/4 directly. The receiver confirmed 406/424 requests launched after
-the initial sample and 368/368 after the return to **Connected**.
-Across the whole cycle, 448/472 arrived, with no direct receipts from A.
+With DNS and TLS available throughout, UI Automation reported **Connected**
+once, **Reconnecting** six times and then **Connected** again, all while
+the desktop was locked. Between the first two samples (0.9 seconds), A
+received 0/4 replies and B got 4/4 directly. The receiver confirmed
+406/424 requests launched after the initial sample and 368/368 after the
+return to **Connected**. Across the whole cycle, 448/472 arrived, with no
+direct receipts from A.
+
+Check what the user could see separately. The first readable **Connected**
+after sign-in appeared 56 seconds after wake. The first screenshot showing
+that state with a matching UI Automation sequence number was sample 32.
+For requests launched after that sample, A used Xray 108/108 times and B
+went directly 108/108 times.
 
 After all three cycles, disconnect and check that Via VPN still lists A.
 Replace A with B, reopen the page and check the full path before
@@ -302,6 +324,49 @@ On the upgraded MSI, repeat each exclusion with both a dual-stack UDP
 socket and an IPv4-only socket. Record the local address after binding
 with `getsockname`. Check the receiver separately. Keep the original
 HTTP/3 probe in the main test.
+
+To isolate the effect of binding, open a fresh dual-stack socket and
+verify that `IPV6_V6ONLY` is zero. Before sending, record its local address
+and port. Send to an [IPv4-mapped destination][dual] and to a native IPv6
+destination on that socket, then try IPv4 on a separate IPv4-only socket
+in the same process. Repeat with IPv6 first. Give each datagram and each
+HTTP/3 request a different identifier. Check the datagrams in the receiver's
+packet capture and the HTTP/3 replies in its application log.
+
+### IFW results with the `7cd4641b` launcher
+
+We repeated the two selections on Awg, Awg2 and Xray with a diagnostic
+probe. Each app made three HTTPS requests and six HTTP/3 requests per
+address family, half of the HTTP/3 requests on family-specific sockets.
+Via VPN delivered 216/216 requests to the expected exits. In Directly,
+reopening Via VPN after each exclusion confirmed that B was still listed.
+
+| Excluded app, both selections combined | Awg | Awg2 | Xray |
+|---|---|---|---|
+| IPv4 HTTPS | 6/6 | 6/6 | 6/6 |
+| IPv4 HTTP/3, dual-stack socket | 0/6 | 0/6 | 0/6 |
+| IPv4 HTTP/3, IPv4-only socket | 6/6 | 6/6 | 6/6 |
+| IPv6, all three cases | 18/18 | 18/18 | 18/18 |
+
+All 18 failed sockets had the physical adapter's IPv6 address before
+the first send. Windows reported [10049][winsock]. No corresponding UDP
+packet appeared on the physical adapter. The control apps reached the VPN
+exit on all 54 IPv4 requests. On IPv6 they reached it on 36/36 requests
+on Awg and Awg2 combined and 0/18 on Xray.
+
+We also tested both destination orders on the same socket. Across 36
+excluded processes, all 36 IPv6 requests went directly and all 36
+IPv4-mapped requests failed with 10049. A separate IPv4 socket in each
+process delivered 36/36. The receiver confirmed the same outcomes for
+the tagged datagrams and HTTP/3. In Via VPN it confirmed all 216 datagrams
+and 216 HTTP/3 requests, including both selections on every profile.
+
+Record the socket error even if the send reports a positive byte count.
+On the full Xray path, including control apps in Directly, the probe
+reported 32 bytes and [10051][winsock] for all 24 IPv6 datagrams.
+None reached the receiver.
+
+### Earlier MSI diagnostics
 
 In two diagnostic runs each for Xray and Awg2, the excluded app reached the
 direct IPv4 exit on 12/12 HTTP/3 requests with IPv4-only sockets. With
@@ -337,6 +402,7 @@ Record the IPv6 gateway state with `Get-NetNeighbor -AddressFamily IPv6`
 before and after each phase. A single snapshot cannot establish delivery.
 
 [winsock]: https://learn.microsoft.com/en-us/windows/win32/winsock/windows-sockets-error-codes-2
+[dual]: https://learn.microsoft.com/en-us/windows/win32/winsock/dual-stack-sockets
 
 ## IPv6 gateway discovery in Directly
 
