@@ -74,7 +74,7 @@ receiver. Report these observations separately from full-tunnel support.
 ## IFW routing results with the `7cd4641b` launcher
 
 The [ON installer](#check-the-ifw-upgrade-from-51110) contains the
-`349e079b` client and service. On a fresh Windows 11 installation, the
+`349e079b` client and service. On a Windows 11 installation, the
 same two processes handled both matrices. The results in every phase
 matched the [MSI table](#msi-results-at-8bdf47c3).
 
@@ -85,10 +85,12 @@ matched the [MSI table](#msi-results-at-8bdf47c3).
 
 With B saved in Via VPN, changing the Directly list left 18 dual-stack
 HTTP/3 requests to IPv4 and 12 Xray control requests to IPv6 unanswered.
-Compared with `5af8a4de`, 249 Directly outcomes stayed the same and 39
-missing replies arrived. No previously successful request failed. The
-exit, process result and error type matched the `349e079b` OFF MSI on all
-288 pairs. Socket visibility and DNS observations differed between runs.
+Compared with `5af8a4de`, 249 Directly outcomes stayed the same. The
+39 additional replies included 36 from excluded apps over IPv6 and three
+from the disconnected Awg2 IPv4 calibration. No previously successful
+request failed. The exit, process result and error type matched the
+`349e079b` OFF MSI on all 288 pairs. Socket visibility and DNS observations
+differed between runs.
 
 ### Check who owns the direct connection
 
@@ -503,6 +505,14 @@ the Windows adapter at 6.17 seconds. This case remains incomplete.
 
 ## Regression checks
 
+- Check the individual method results in `ConnectionTest`. A successful
+  suite can include a skipped `testConnect` when no profiles are configured.
+  Run that method separately with the GUI closed and the installed service
+  running. Supply one isolated test profile per process. Require a passing
+  method and a verified fixture message in the Qt XML. On the IFW upgrade
+  from 5.1.1.10 to ON, Awg, Awg2 and Xray each passed three times with
+  the same service process. All 301 installed files and three extra files
+  were unchanged. Use the receiver tests above to check app routing.
 - Restart the client and service separately. Verify saved paths and both
   lists. An unavailable service must leave the selection intact and report
   that Via VPN is unavailable.
@@ -555,9 +565,10 @@ process and a recursive inventory of the installation directory.
    Check for Box and the Proton callout package in the installation
    directory. Compare system drivers with an inventory taken before
    installing 5.1.1.10, including hashes, state and startup type.
-5. Try to install ON over OFF at the same version, first with a clean
-   directory and then with the three extra files. Check the return code,
-   registered version, service process and file hashes after each attempt.
+5. Try both ON over OFF and OFF over ON at the same version. Test a clean
+   directory first, then repeat with the three extra files. Check the
+   return code, registered version, service process and file hashes after
+   each attempt.
 
 The launcher's 5.1.1.10 inventory covers 215 files and 48 directories.
 To reproduce its SHA-256, sort the UTF-8 relative paths by byte value.
@@ -578,13 +589,56 @@ reboot, and the service started automatically under LocalSystem.
 
 The clean upgrade to OFF also returned 0. Both inventories matched all
 198 packaged files, with 12 additional IFW files. The OFF directory
-contained neither Box nor the Proton callout package. The check for a
-system without Proton failed. A signed Proton driver was already present
-before installation and remained stopped with manual startup and the
-same hash. Both attempts to install ON over OFF at 5.1.1.11 returned
-1625. All 210 files, the registration and the running service process
-were unchanged. The second attempt also preserved all three extra files.
-The ON → OFF → ON upgrade results above apply to MSI.
+contained neither Box nor the Proton callout package. The first OFF
+test failed the check for a system without Proton. A pre-existing signed
+driver remained stopped with manual startup and the same hash.
+
+### Check which drivers the installer adds
+
+Before installing 5.1.1.10, inventory the driver store with
+`Get-WindowsDriver -Online`. Check the system driver files, service
+registry and `Win32_SystemDriver` too. Repeat after starting the service,
+after upgrading and after rebooting.
+
+We repeated the two upgrades on separate Windows 11 x64 systems (build
+26300) without Proton, Wintun or the Directly driver. Starting the
+5.1.1.10 service loaded the signed Directly driver. It was still running
+after each upgrade and reboot. Both installations included a signed
+`wintun.dll`. Only ON included the Proton driver package. Both systems
+passed the checks for absent Proton and Wintun system drivers.
+
+Both directions of the same-version test at 5.1.1.11 returned 1625 with
+and without the extra files. The 301 ON files and 210 OFF files, the
+registrations and the service processes were unchanged. All three extra
+files survived on each system. The successful ON → OFF → ON sequence
+above applies to MSI. These four IFW attempts tested refusal.
+
+### Verify the first Via VPN connection
+
+On a third system we installed ON directly, rebooted and started the
+client. All 301 files matched across the reboot. Windows had no previous
+AmneziaVPN registration, service or split tunnel driver, but the account
+had saved WireGuard settings. Check the driver inventory again with the
+GUI open. At this point Proton and Wintun were still absent from the
+system driver store.
+
+Import a separate Xray profile, select only A in **Via VPN** and connect.
+Check the driver signatures and compare the loaded Proton driver hash
+with the packaged file. During the first connection Windows reported
+both Proton and Wintun as running. Both signatures were valid and the
+Proton hashes matched. The receiver confirmed all 12 requests from A
+through Xray and all 12 from B directly across IPv4, IPv6, HTTPS and
+HTTP/3.
+
+After a normal disconnect, Box had exited and Wintun had stopped.
+The Proton driver was still running. Both packages remained in the
+driver store. Verify routing separately from driver state.
+
+We then repeated both routing matrices on this installation, keeping
+the same GUI and service processes. All 576 outcomes and probe exit codes
+matched the previous IFW run, including missing receipts. The Via VPN
+list still contained only B after each Directly test. All 301 files still
+matched after the final disconnect.
 
 The unsigned test installers used the unchanged IFW payloads from
 `349e079b`. Their outer SHA-256 values were
