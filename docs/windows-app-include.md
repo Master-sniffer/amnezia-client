@@ -673,6 +673,47 @@ expected ON hash. The Directly driver was running. This offline MSI
 test did not activate Wintun or the Proton driver. Check activation
 separately on the [first Via VPN connection](#verify-the-first-via-vpn-connection).
 
+### Upgrade the MSI with saved app lists
+
+Use the same-SDK packages above. Install ON and select A in **Via VPN**.
+Connect to Xray and verify both exits. Disconnect, add B in **Directly**,
+switch back to **Via VPN** and verify A's full path. Exit the GUI from
+Settings, leave the service running and install OFF.
+
+OFF removed Box and the bundled Proton files. The system copies of Proton
+and Wintun remained installed. Proton was still running. OFF showed A's
+path and warned that Via VPN was unavailable. Pressing **Connect** produced
+error 105. The client stayed disconnected. We found no Box process, tunnel
+adapter or Include filters.
+
+Switch to **Directly** without editing the list. Our first Xray attempt
+stayed at Connecting for over 100 seconds and later showed error 101.
+The same tun2socks process was still running after dismissal. A second
+attempt did not connect within 56 seconds. Neither reached the traffic
+test. We restarted Windows with OFF still installed. The service started
+automatically. Proton and Wintun were stopped.
+
+Connect with the saved list on OFF. Upgrade to ON, reboot and reconnect
+without editing either list. In our run all 24 pairs agreed on exit,
+probe status and error category. The receiver got 9/12 replies on IPv4
+and 6/12 on IPv6 on each build. B went directly except for its three
+dual-stack IPv4 HTTP/3 requests, which failed locally. A used Xray for
+all six IPv4 requests and had no IPv6 replies.
+
+Switch to **Via VPN** and check A's original path before connecting.
+On both the first and final ON installations the receiver confirmed
+12/12 requests from A through Xray and 12/12 from B directly. All 290
+installed files and the three unrelated files matched their expected
+hashes after reboot.
+
+Check the Proton SYS hash and both signatures. Before driver installation
+Windows reported the embedded signature. After the upgrade back to ON,
+[Get-AuthenticodeSignature][catalog-signer] reported the catalog signature
+for the same bytes. We verified the catalog signer and timestamp against
+the signed manifest and checked the embedded certificate separately.
+
+[catalog-signer]: https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.security/get-authenticodesignature
+
 ## Check the IFW upgrade from 5.1.1.10
 
 Use an isolated Windows x64 installation of the signed 5.1.1.10 release.
