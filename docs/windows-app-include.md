@@ -58,7 +58,8 @@ The standard Xray full tunnel carries IPv4. During setup,
 [`XrayProtocol::setupRouting`](../client/core/protocols/xrayProtocol.cpp)
 requires `StopRoutingIpv6` to succeed.
 [`RouterWin`](../service/server/router_win.cpp) adds active loopback routes
-for `2000::/4`, `3000::/4` and `fc00::/7`. Disconnect requests their removal.
+for `2000::/4`, `3000::/4` and `fc00::/7`. Disconnect waits for all three
+removal commands and reports a failure if any command fails.
 Check the effective route to the test destination before, during and after
 the connection. More specific routes can take precedence.
 
@@ -70,6 +71,23 @@ full-tunnel VPN source to compare against. Leave the loopback routes intact.
 Via VPN uses a separate [Include path](../service/server/windowsappinclude.cpp).
 Test both IPv6 selections and identify the VPN source independently at the
 receiver. Report these observations separately from full-tunnel support.
+
+### Check Xray route cleanup before reconnecting
+
+On each of the OFF and restored ON installations, disconnect after a full
+connection and after each **Directly** selection. Sample the IPv6 route
+table from before disconnect until all three loopback routes are absent.
+Use `XrayProtocol::stop()` as time zero. Record the last nonempty sample,
+the first empty sample, any IPv6 cleanup warning and the service's
+`Xray::stopXray()` entry. Check the routes again on the next connection.
+
+| MSI build | Disconnects with a warning | First sample with all three routes absent | `Xray::stopXray()` |
+|---|---|---|---|
+| `8d952971` | 6/6 at 26–32 ms | 543–686 ms | 61–70 ms |
+| `f52de481` | 0/6 | 168–186 ms | 193–218 ms |
+
+These are observed times on one Windows x64 test system. Check the order
+of events on each run. Keep the receiver checks for both address families.
 
 ## IFW routing results with the `7cd4641b` launcher
 
@@ -692,6 +710,13 @@ The same tun2socks process was still running after dismissal. A second
 attempt did not connect within 56 seconds. Neither reached the traffic
 test. We restarted Windows with OFF still installed. The service started
 automatically. Proton and Wintun were stopped.
+
+On `f52de481` we saw error 101 again before reboot. The last service
+event we recorded was `Pushing new Ruleset for Split-Tunnel`. Eight subsequent
+attempts to list Windows Filtering Platform filters timed out. No probe
+started. Keep this attempt **INCOMPLETE** and record the first connection
+after reboot separately. The last log line alone cannot identify the
+blocking call.
 
 Connect with the saved list on OFF. Upgrade to ON, reboot and reconnect
 without editing either list. In our run all 24 pairs agreed on exit,
