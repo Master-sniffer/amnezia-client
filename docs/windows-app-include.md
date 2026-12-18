@@ -544,6 +544,69 @@ the Windows adapter at 6.17 seconds. This case remains incomplete.
   `d020c77b`, the MSI sequence installed 287, 198 and 287 matching files.
   All three unrelated test files survived both upgrades and another reboot.
 
+## Verify the signed Windows packages
+
+Record the build environment with the file inventory. On the same MSVC
+2022 Release build of `8d952971` with Qt 6.10.1 and Include enabled,
+`cmake --install` deployed 287 files from a plain shell and 290 from
+a shell initialized with `vcvars64.bat`. The two trees shared 286
+identical files. The latter used the name `d3dcompiler_47.dll` instead
+of `D3Dcompiler_47.dll` and also deployed `dxcompiler.dll`, `dxil.dll`
+and `vc_redist.x64.exe`.
+
+1. Save separate inventories after signing the IFW and WiX payloads.
+   Verify all signatures on files with multiple signers using
+   `signtool verify /pa /all`. Check the timestamp on each added signature.
+2. Compare the SHA-256 hashes of Box, Wintun and the driver's SYS, INF
+   and CAT files with the five values embedded in the signed service.
+   Check the installed service against its own package's final hash.
+   In the laboratory build the two packages had different
+   bytes for 66 signed files, including the GUI and service. The other
+   224 files matched, including Box and Wintun.
+3. Check both the IFW launcher and its embedded installer. Unpack all
+   seven IFW archives and compare each file with its signed staging copy.
+   Verify the MSI separately and map its extracted files back to their
+   paths using `files.wxs`. All 290 files matched in each package.
+   For each package, the 67 added signatures on payload files, including
+   Box, matched their recorded RFC 3161 timestamp tokens.
+4. After installing IFW, verify the registered service image, all 290
+   payload files and any additional files created by the installer.
+   Repeat after reboot. Both a clean Windows 11 installation and an
+   upgrade from 5.1.1.10 kept all 304 files unchanged across the reboot.
+   The service started as LocalSystem. On both installations Windows
+   reported valid signatures for all 68 EXE and DLL files at the root of
+   the payload and `NotSigned` for the generated `maintenancetool.exe`.
+
+We also tested the two installations in different orders. On the clean
+installation the first Via VPN connection used Xray. On the upgraded
+installation we first ran `ConnectionTest::testConnect` with the GUI
+closed. Awg, Awg2 and Xray each passed three times with the same service
+process. This left Wintun installed. On both machines the first Xray
+selection delivered 24/24 requests to the expected exits. On disconnect
+the Box process exited and Wintun stopped. The Proton driver stayed
+loaded.
+
+Run the four Via VPN phases with all three profiles on each installation.
+We tested Xray first on the clean system and last on the upgraded system.
+Each installation delivered all 144 requests in the A and B selection
+phases. With calibration, each installation delivered 144/144 for IPv4
+and 132/144 for IPv6. The 12 missing replies on each were in the full
+Xray IPv6 phase. Keep the IPv6 result incomplete.
+
+On the clean installation we then ran Directly in the same GUI and
+service processes. B remained in the Via VPN list
+after each Directly trial. Compare these trials with the two
+[runs before first use](#compare-directly-before-the-first-via-vpn-connection).
+All 288 Directly requests agreed with both runs on exit or missing
+receipt, error category, executable path, route type, prefix length,
+metric and WFP filter count. The receiver confirmed 246/288. DNS query
+counts differed from ON in one phase and from OFF in three phases,
+all on Xray. Socket polling recorded 186/288 launches. The process
+handles identified all 288 executables.
+
+These packages used a temporary laboratory certificate. Publisher
+signing still needs a separate check on the release artifacts.
+
 ## Check the IFW upgrade from 5.1.1.10
 
 Use an isolated Windows x64 installation of the signed 5.1.1.10 release.
