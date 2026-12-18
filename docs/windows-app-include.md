@@ -71,6 +71,25 @@ Via VPN uses a separate [Include path](../service/server/windowsappinclude.cpp).
 Test both IPv6 selections and identify the VPN source independently at the
 receiver. Report these observations separately from full-tunnel support.
 
+## IFW routing results with the `7cd4641b` launcher
+
+The [ON installer](#check-the-ifw-upgrade-from-51110) contains the
+`349e079b` client and service. On a fresh Windows 11 installation, the
+same two processes handled both matrices. The results in every phase
+matched the [MSI table](#msi-results-at-8bdf47c3).
+
+| Mode | IPv4 with calibration | IPv6 with calibration | Both selection phases only |
+|---|---|---|---|
+| Via VPN | 144/144 | 132/144 | 144/144 |
+| Directly | 126/144 | 120/144 | 114/144 |
+
+With B saved in Via VPN, changing the Directly list left 18 dual-stack
+HTTP/3 requests to IPv4 and 12 Xray control requests to IPv6 unanswered.
+Compared with `5af8a4de`, 249 Directly outcomes stayed the same and 39
+missing replies arrived. No previously successful request failed. The
+exit, process result and error type matched the `349e079b` OFF MSI on all
+288 pairs. Socket visibility and DNS observations differed between runs.
+
 ## Windows x64 observations for revision `d020c77b`
 
 The Windows 11 tests used MSVC 19.44 Release and Qt 6.10.1. Both installers
@@ -225,6 +244,57 @@ direct exit 28/28 times in each run. After recovery, A reached the VPN
 exit 24/24 times and B reached the direct exit 24/24 times. After the
 normal disconnect, all 24 requests went directly. Error 900 stayed visible
 in both runs until closed manually.
+
+## Check error 113 across sleep and resume
+
+1. Sign in as a standard Windows user. Select only A in **Via VPN**,
+   connect to Xray and confirm both exits over IPv4 and IPv6. Record the
+   process IDs and creation times of the client and the LocalSystem service.
+2. Put Windows into S3. Make the test DNS server unavailable and wake the
+   machine. Sign back in and read the warning while **Reconnecting** is
+   visible. Leave the warning open. Confirm that the DNS failure persists.
+3. Restore DNS and verify the certificate and name resolution. Record
+   **Connected** and the disappearance of error 113 separately. Observe
+   the window for at least 150 seconds after recovery. The original report
+   still showed the warning after 148 seconds.
+4. Match fresh TCP and QUIC requests to the independent receiver log.
+   Count probes launched after the first recovered **Connected** state.
+   A request from the same round may have started before the window
+   changed. Check the entire cycle for direct receipts from A. Repeat
+   with DNS available throughout.
+
+On the `7cd4641b` IFW installation, Windows recorded Kernel-Power events
+42 and 107 and Power-Troubleshooter event 1. DNS was unavailable for
+115 seconds, including an eight-second link interruption. Between the
+first and last application snapshots showing error 113 during the DNS
+failure, 11 complete rounds yielded 0/44 replies to A and 44/44 direct
+replies to B. The warning cleared without a click. It stayed absent in
+90 observations of **Connected** spanning 207 seconds.
+
+The receiver confirmed 304/472 requests across that cycle, including all
+144 launched after the observed recovery. A used Xray 72/72 times and B
+went directly 72/72 times after recovery. No direct receipt from A
+appeared in any of its 236 attempts.
+
+Repeat the DNS interruption. While error 113 is visible, trigger
+[the unrelated import error](#check-a-second-error-during-xray-recovery).
+In this run, error 900 replaced 113, remained visible after recovery
+and disappeared only on **Close**. The receiver confirmed 306/472
+requests, including all 152 launched after recovery. A had no direct
+receipts in this run either.
+
+With DNS and TLS available throughout, the first sample after waking
+showed **Connected**, followed by six **Reconnecting** samples. Between
+the first two samples (0.9 seconds), A received 0/4 replies and B got
+4/4 directly. The receiver confirmed 406/424 requests launched after
+the initial sample and 368/368 after the return to **Connected**.
+Across the whole cycle, 448/472 arrived, with no direct receipts from A.
+
+After all three cycles, disconnect and check that Via VPN still lists A.
+Replace A with B, reopen the page and check the full path before
+reconnecting. On the same client and service processes, all 12 new
+requests from A went directly and all 12 from B used Xray. After the
+final disconnect, all 24 requests went directly.
 
 ## Directly and the UDP socket family
 
