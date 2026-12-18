@@ -564,6 +564,8 @@ bool RouterWin::StartRoutingIpv6()
         [](bool &result, bool success) {
             result = result && success;
         }, true);
+
+        return res.result();
     }
 
     return false;
