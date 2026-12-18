@@ -107,6 +107,35 @@ but Box owned every external socket (12 TCP and 12 UDP). A Box restart
 can interrupt those connections. Test existing sockets and new connections
 separately after a restart.
 
+On the lab-signed IFW upgrade, we selected A in Via VPN with Awg2. Each
+app held one TCP and one QUIC connection open per address family. The
+probe rejected a second dial. Without a restart all eight connections
+completed 28 requests each. A Box crash interrupted all four connections
+from A and both TCP connections from B. Each QUIC connection from B
+delivered another 21 requests after the crash.
+
+In parallel, the receiver confirmed 106/120 new requests from A through
+the VPN and 120/120 from B directly. None of the 14 missing requests
+from A arrived directly. Without a crash it confirmed all 240.
+
+### Distinguish application DNS from the Windows resolver
+
+Give each lookup a unique name. Log queries at the resolver and capture
+both exits. Group all queries for a name before assigning an exit. A
+single Windows API call can produce multiple queries.
+
+On the clean lab-signed IFW installation, we tested Awg2 with UDP echo,
+DNS and DNS over HTTPS. For sockets opened by the app or its child,
+all 144 requests in the two Via VPN selections followed the expected
+path for the executable that opened the socket. With calibration, 264
+of 288 succeeded. In full VPN mode, 24 plain DNS requests to a separate
+resolver received no reply.
+
+We also issued 96 Windows resolver calls. All 72 names from the
+disconnected and selection phases appeared once each at the direct
+exit. In full VPN mode each of the 24 names appeared at **both** exits.
+Keep those results separate from the application socket measurements.
+
 ## Windows x64 observations for revision `d020c77b`
 
 The Windows 11 tests used MSVC 19.44 Release and Qt 6.10.1. Both installers
@@ -606,6 +635,43 @@ handles identified all 288 executables.
 
 These packages used a temporary laboratory certificate. Publisher
 signing still needs a separate check on the release artifacts.
+
+### Check the Windows SDK files across MSI upgrades
+
+Use the same x64 Visual Studio developer environment for ON and OFF.
+Record the Windows SDK version and inspect the `File` and `Component`
+tables of both packages. Match `d3dcompiler_47.dll` by destination and
+component GUID, ignoring filename case. Check its version and hash.
+Signing can change the bytes without changing the version.
+
+Run ON → OFF → ON with verbose Windows Installer logging. After each
+step, compare the whole installation with the incoming manifest and
+verify the service image. Check three unrelated files by hash. Repeat
+the inventory after reboot.
+
+We tested two OFF packages against the same lab-signed ON. Both OFF
+installers returned zero.
+
+| OFF build | DLL version in ON | DLL version in OFF | Files matching OFF |
+|---|---|---|---|
+| Earlier build without the developer shell | 10.0.26100.9457 | 6.3.9600.16384 | 197/198 |
+| Reconfigured in the ON environment | 10.0.26100.9457 | 10.0.26100.9457 | 201/201 |
+
+In the first run, Windows Installer found the newer installed DLL and
+scheduled no action for the incoming component. `RemoveExistingProducts`
+then removed the DLL. There was no subsequent `FileCopy` for it. In
+the second run, the log showed a copy after the removal and the file
+matched the incoming hash. Check this order when investigating a
+[file versioning decision][msi-version].
+
+[msi-version]: https://learn.microsoft.com/en-us/windows/win32/msi/file-versioning-rules
+
+With the same SDK, all 290 ON files matched on the first install, on
+returning to ON and after reboot. All three unrelated files survived
+both upgrades. The automatic LocalSystem service restarted with the
+expected ON hash. The Directly driver was running. This offline MSI
+test did not activate Wintun or the Proton driver. Check activation
+separately on the [first Via VPN connection](#verify-the-first-via-vpn-connection).
 
 ## Check the IFW upgrade from 5.1.1.10
 
