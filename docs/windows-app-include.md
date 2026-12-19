@@ -236,8 +236,9 @@ connections in each phase. Return to Via VPN after testing Directly and
 check that B is still selected. Restart both apps while connected and
 repeat the requests.
 
-On the upgraded MSI at `fdae681f`, the receiver confirmed these results
-across Awg, Awg2 and Xray with the same client and service processes.
+On the upgraded MSIs at `fdae681f` and `f52de481`, the receiver confirmed
+the following results across Awg, Awg2 and Xray. Each run used one client
+process and one service process. The counts are per run.
 
 | Phase | IPv4 | IPv6 |
 |---|---|---|
@@ -247,8 +248,15 @@ across Awg, Awg2 and Xray with the same client and service processes.
 | Disconnect | 36/36 | 36/36 |
 
 All 288 requests in the first three rows matched the expected exits.
-Directly remained incomplete in this run, with 42/72 replies for IPv4
-and 14/72 for IPv6.
+At `f52de481` we also matched each of those replies to a distinct network
+flow. The selected app used the VPN 144 times and its peer went directly
+144 times. This checks new connections after reconnecting. Test sockets
+opened before the change separately.
+
+Directly remained **INCOMPLETE**. The receiver got 42/72 IPv4 replies
+on each build and 14/72 and 48/72 IPv6 replies respectively. On
+`f52de481` the full VPN calibration yielded 36/72 replies with this
+probe. Record the initial QUIC datagram size as described below.
 
 ### Check the list limit and service availability
 
@@ -258,11 +266,49 @@ the 256th path and refused the 257th. Windows filtering rules covered
 the 255 original paths and the accepted path. The rejected path was absent.
 All 24 requests per run matched the expected exits across IPv4 and IPv6.
 
+Restore settings with one invalid condition at a time. Press **Connect**
+and check that the client stays disconnected. On `f52de481` an empty
+Via VPN list produced error 106. A missing file, a relative path and a
+list of 257 valid paths each produced 105. Combining Via VPN with site
+split tunneling or Strict Kill Switch produced 108. In the file picker,
+check that changing the case and slashes of an existing path does not
+add a second entry.
+
 With A saved in Via VPN and B in Directly, stop the service while
 disconnected. Check that the warning appears and A remains selected.
 You can still switch to Directly. Once there, Via VPN stays disabled
 until the service is available again. Check both lists after restarting
 the service.
+
+On the installed ON package at `f52de481`, we switched back to Via VPN
+and verified A's path. We then selected Directly again without editing B.
+The first Xray connection stayed at Connecting for over 100 seconds.
+Error 101 was visible about 523 seconds after the click. No traffic probe
+started. We also saw 101 during the
+[MSI upgrade test](#upgrade-the-msi-with-saved-app-lists).
+
+If this happens, record service process IDs, creation times and executable
+paths alongside the Service Control Manager state. In our ON run, the
+stop command timed out after 38 seconds. Windows reported Stopped, yet the
+old process was still present alongside the new one in Start Pending.
+Six independent checks opened the Windows Filtering Platform engine but
+timed out waiting for a filter enumeration handle, twice with a 47-second
+limit. These observations do not identify the blocking call in the service.
+
+Record a retry after restarting Windows separately. With the same ON
+installation and B still selected in Directly, the receiver got 9/12
+IPv4 replies and 6/12 IPv6 replies. Switching back to Via VPN restored
+A's path without using the file picker. All 24 requests then reached
+the expected exits. Keep the first attempt **INCOMPLETE**.
+
+We repeated the service restart on a separate copy of the ON installation
+with only one path per list. Via VPN A delivered 24/24 requests. Directly B
+showed 101 about 309 seconds after Connect. Event Tracing for Windows
+recorded the service issuing `IOCTL_SET_CONFIGURATION`. The same
+thread entered a wait 37 microseconds later and remained there for the
+last 27.59 seconds of the trace. We saw no subsequent state query on
+that handle. The trace did not establish whether the request completed
+or `DeviceIoControl` returned to the service.
 
 ### Record the size of the first QUIC datagram
 
