@@ -24,6 +24,7 @@
 #include <QDeadlineTimer>
 #include <QDir>
 #include <QFileInfo>
+#include <QMap>
 #include <QNetworkInterface>
 #include <QScopeGuard>
 #include <QUrl>
@@ -149,6 +150,18 @@ ProcessInfo getProcessInfo(HANDLE process, const PROCESSENTRY32W& processMeta) {
     pi.DevicePath = imagepath;
   }
   return pi;
+}
+
+DWORD verifiedParentId(const ProcessInfo &process, const QMap<DWORD, ProcessInfo> &processes, const FILETIME &snapshotTime)
+{
+    const FILETIME unknownTime {};
+    const auto parent = processes.constFind(process.ParentProcessId);
+    if (parent == processes.cend() || CompareFileTime(&parent->CreationTime, &unknownTime) == 0
+        || CompareFileTime(&parent->CreationTime, &process.CreationTime) >= 0
+        || CompareFileTime(&process.CreationTime, &snapshotTime) > 0) {
+        return 0;
+    }
+    return parent->ProcessId;
 }
 
 QString normalizeExecutablePath(const QString& path) {
@@ -538,6 +551,8 @@ bool WindowsSplitTunnel::getAddress(int adapterIndex, IN_ADDR* out_ipv4,
 
 std::vector<uint8_t> WindowsSplitTunnel::generateProcessBlob() {
   // Get a Snapshot of all processes that are running:
+  FILETIME snapshotTime;
+  GetSystemTimePreciseAsFileTime(&snapshotTime);
   HANDLE snapshot_handle = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
   if (snapshot_handle == INVALID_HANDLE_VALUE) {
     WindowsUtils::windowsLog("Creating Process snapshot failed");
@@ -550,6 +565,7 @@ std::vector<uint8_t> WindowsSplitTunnel::generateProcessBlob() {
 
   if (FALSE == (Process32First(snapshot_handle, &currentProcess))) {
     WindowsUtils::windowsLog("Cant read first entry");
+    return {};
   }
 
   QMap<DWORD, ProcessInfo> processes;
@@ -595,7 +611,7 @@ std::vector<uint8_t> WindowsSplitTunnel::generateProcessBlob() {
   for (const auto& process : process_list) {
     // Wierd DWORD -> Handle Pointer magic.
     entry->ProcessId = (HANDLE)((size_t)process.ProcessId);
-    entry->ParentProcessId = (HANDLE)((size_t)process.ParentProcessId);
+    entry->ParentProcessId = ULongToHandle(verifiedParentId(process, processes, snapshotTime));
 
     if (process.DevicePath.empty()) {
       entry->ImageNameOffset = 0;
