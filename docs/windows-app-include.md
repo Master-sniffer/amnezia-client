@@ -466,6 +466,35 @@ in the same process. Repeat with IPv6 first. Give each datagram and each
 HTTP/3 request a different identifier. Check the datagrams in the receiver's
 packet capture and the HTTP/3 replies in its application log.
 
+### Check an IPv4 uplink with link-local IPv6
+
+On an isolated test adapter, keep IPv6 enabled with its link-local address
+but no other IPv6 address or IPv6 default gateway. Save B in Via VPN, then
+exclude A and B in turn in Directly. Check the saved Via VPN path after
+each exclusion. Match the address on the socket before its first send to
+the addresses on the physical adapter. Record both bind redirect layers
+and check the UDP source port at the adapter.
+
+On the upgraded MSI at `8cfce5cc`, the excluded apps gave the following
+results across both destination orders and both selections. Each count
+applies separately to tagged datagrams and HTTP/3 requests.
+
+| Physical adapter | Profile | IPv4 on dual-stack socket | IPv4 on IPv4 socket | IPv6 on dual-stack socket |
+|---|---|---|---|---|
+| IPv4 and link-local IPv6 | Awg, Awg2, Xray, each | 0/12 | 12/12 | 0/12 |
+| IPv4 and routed IPv6 restored | Xray | 0/12 | 12/12 | 12/12 |
+
+With only link-local IPv6, all 36 excluded dual-stack sockets were bound
+to that address. After restoring routed IPv6, all 12 new sockets were
+bound to the adapter's routed IPv6 address. Both sets returned
+[10049][winsock] for IPv4-mapped destinations. No matching datagram
+appeared on the physical adapter. The separate IPv4 sockets in the same
+processes sent directly and retained their source ports.
+
+Check the full tunnel independently. Without native IPv6 connectivity,
+Awg and Awg2 each delivered all 12 IPv6 requests through the tunnel.
+Full Xray delivered none, including after routed IPv6 was restored.
+
 ### IFW results with the `7cd4641b` launcher
 
 We repeated the two selections on Awg, Awg2 and Xray with a diagnostic
