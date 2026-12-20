@@ -461,9 +461,8 @@ connections and that TLS still works on the replacement.
 
 On the upgraded MSI at `8cfce5cc`, leaving both listeners available gave
 488/488 receipts. With the old listener stopped, we measured the following
-times in seconds from each DNS change. The service checks the name every
-75 seconds and requires two successive lookups without the old address
-and with a usable replacement.
+times in seconds from each DNS change. That version waited 75 seconds
+between the two lookups that confirmed the change.
 
 | Change | First two DNS replies with replacement | First TLS ClientHello to replacement | First VPN receipt from A |
 |---|---|---|---|
@@ -475,6 +474,50 @@ at sampling time while all four requests from A went unanswered. Each
 round covered HTTPS and HTTP/3 over IPv4 and IPv6. Check the receiver
 even when the GUI shows no warning. Across all 60 rounds, A had 120 VPN
 receipts, 120 missing and zero direct. B had 240/240 direct receipts.
+
+### Check the second DNS lookup
+
+The Windows service at `0376e958` still checks the name every 75 seconds.
+When a reply omits the current address and offers a usable replacement
+on the same uplink, the service schedules another system lookup four
+seconds later. DNS caching by the OS still applies. Measure the time
+from each DNS change to the first request that reaches the receiver
+through the replacement.
+
+With the old listener stopped, we measured these times in seconds.
+
+| Change | First two DNS replies with replacement | First TLS ClientHello to replacement | First VPN receipt from A |
+|---|---|---|---|
+| Outbound | 56.455 and 60.464 | 62.502 | 68.135 |
+| Return | 61.917 and 65.917 | 67.955 | 69.651 |
+
+A had 182 VPN receipts, 58 missing and zero direct. B had 240/240 direct
+receipts. In seven consecutive rounds each way the GUI showed **Connected**
+while all four requests from A went unanswered. Keep the two extra TCP
+connections seen at the receiver on the return trip separate from the
+90 HTTPS receipts from A. Neither connection had a matching request ID.
+
+When both listeners stayed up, we received 486/488 replies on this build.
+The two missing replies were HTTPS requests from A, one per IP family,
+during the switch to the second address. Both HTTP/3 requests from A in
+that round reached the receiver through the VPN.
+
+## Check the source of Awg2 replies
+
+When repeating the DNS change with Awg2, record the outer UDP packets on
+the physical adapter. Check which address replies to each client port.
+A server listening on two addresses can reply from the first address even
+when the client sends to the second.
+
+On the same MSI at `0376e958`, A had 132/240 VPN receipts when all replies
+came from the first address. We repeated the run with the test server
+using the current DNS address as its reply source. The first VPN receipts
+from A arrived 68.400 and 77.137 seconds after the two changes. A had
+180/240 VPN receipts. In each run A had zero direct receipts and B had
+240/240 direct receipts. Keep the two runs separate when comparing builds.
+
+In 13 rounds of the second run, **Connected** was visible while all four
+requests from A went unanswered. Verify the request IDs on the receiver.
 
 ## Directly and the UDP socket family
 
