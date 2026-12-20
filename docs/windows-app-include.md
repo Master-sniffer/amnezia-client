@@ -258,6 +258,44 @@ on each build and 14/72 and 48/72 IPv6 replies respectively. On
 `f52de481` the full VPN calibration yielded 36/72 replies with this
 probe. Record the initial QUIC datagram size as described below.
 
+### Check a launcher and its child process
+
+Put a launcher P in a third directory. Give it the same filename as A and
+B. Have P start A, keep P alive and start B independently. Record the full
+paths, process IDs and creation times. Check that the parent of A is the
+live instance of P. Only A and B open test sockets.
+
+1. Save B in Via VPN. In Directly, select P with A already running.
+   Repeat with fresh processes started while connected. Switch to B and
+   back to P, disconnecting before each change.
+2. Return to Via VPN and verify B's saved path. Select only P, then repeat
+   with fresh processes while connected. Finally select B and then A.
+3. Match each new HTTPS and HTTP/3 request to its own receiver record.
+   Check for missing replies even when every observed exit is correct.
+
+On the upgraded x64 MSI at `8cfce5cc`, one client and service session
+covered Awg, Awg2 and Xray over both IP families. Each cell below counts
+replies from the indicated exit across all three profiles.
+
+| Via VPN selection | A | B |
+|---|---|---|
+| B restored after Directly | Direct 36/36 | VPN 36/36 |
+| P only, A already running | Direct 36/36 | Direct 36/36 |
+| P only, A started while connected | Direct 36/36 | Direct 36/36 |
+| B only | Direct 36/36 | VPN 36/36 |
+| A only | VPN 36/36 | Direct 36/36 |
+
+Select the executable that opens the socket in Via VPN. Selecting P alone
+left A on the direct path in both launch orders.
+
+Directly remained **INCOMPLETE**. Across the three phases excluding P,
+A reached the direct exit 81/108 times. All 27 missing requests used
+IPv4 HTTP/3 on dual-stack sockets and reported [10049][winsock].
+B reached the VPN exit 54/108 times. With B excluded, B went directly
+27/36 times and A reached the VPN exit 18/36 times. Use the same probe
+binary when testing A without the launcher. Different QUIC Initial
+datagram sizes can change the number of replies.
+
 ### Check the list limit and service availability
 
 On Xray, start with 255 valid paths. Add A through the file picker,
