@@ -13,6 +13,7 @@
 #include <memory>
 #include <optional>
 
+class QHostInfo;
 class WindowsAppIncludeFilters;
 
 class WindowsAppInclude final : public QObject
@@ -97,7 +98,7 @@ private:
     QTimer m_awgLookupTimer;
     QTimer m_peerCheckTimer;
     QString m_peerDomain;
-    int m_peerLookupId = -1;
+    QFutureWatcher<QHostInfo> *m_peerLookup = nullptr;
     bool m_peerMissing = false;
     int m_awgLookupId = -1;
     int m_startupChecks = 0;

@@ -470,7 +470,6 @@ WindowsAppInclude::WindowsAppInclude(QObject *parent)
     m_startupTimer.setInterval(startupIntervalMs);
     m_recoveryTimer.setInterval(recoveryIntervalMs);
     m_recoveryTimer.setSingleShot(true);
-    m_peerCheckTimer.setInterval(peerCheckIntervalMs);
     connect(&m_peerCheckTimer, &QTimer::timeout, this, &WindowsAppInclude::checkPeerDomain);
     m_awgLookupTimer.setInterval(awgLookupTimeoutMs);
     m_awgLookupTimer.setSingleShot(true);
@@ -862,7 +861,7 @@ void WindowsAppInclude::checkStartup()
     m_startupChecks = 0;
     m_peerDomain = m_awgProfile ? m_awgProfile->serverHost : Xray::getInstance().appIncludeDomain(m_serverAddress);
     if (!m_peerDomain.isEmpty() && QHostAddress(m_peerDomain).isNull()) {
-        m_peerCheckTimer.start();
+        m_peerCheckTimer.start(peerCheckIntervalMs);
     }
     setState(State::Active);
 }
@@ -872,16 +871,20 @@ void WindowsAppInclude::checkPeerDomain()
     if (m_state != State::Active || m_stopping || !m_peerCheckTimer.isActive()) {
         return;
     }
-    if (m_peerLookupId >= 0) {
-        QHostInfo::abortHostLookup(std::exchange(m_peerLookupId, -1));
-        m_peerMissing = false;
-    }
-    m_peerLookupId = QHostInfo::lookupHost(m_peerDomain, this, [this, generation = m_generation](const QHostInfo &result) {
-        if (generation != m_generation || m_state != State::Active || m_stopping || result.lookupId() != m_peerLookupId) {
+    m_peerCheckTimer.start(peerCheckIntervalMs);
+    auto *lookup = new QFutureWatcher<QHostInfo>(this);
+    m_peerLookup = lookup;
+    const bool confirming = std::exchange(m_peerMissing, false);
+    connect(lookup, &QFutureWatcher<QHostInfo>::finished, this, [this, lookup, confirming, generation = m_generation] {
+        lookup->deleteLater();
+        if (lookup != m_peerLookup) {
             return;
         }
-        m_peerLookupId = -1;
-        const bool confirmed = std::exchange(m_peerMissing, false);
+        m_peerLookup = nullptr;
+        if (generation != m_generation || m_state != State::Active || m_stopping) {
+            return;
+        }
+        const auto result = lookup->result();
         const auto addresses = result.addresses();
         if (result.error() != QHostInfo::NoError || addresses.contains(m_serverAddress)) {
             return;
@@ -892,8 +895,9 @@ void WindowsAppInclude::checkPeerDomain()
                 || uplinkName(candidate, m_uplink) != m_uplink) {
                 continue;
             }
-            if (!confirmed) {
+            if (!confirming) {
                 m_peerMissing = true;
+                m_peerCheckTimer.start(recoveryIntervalMs);
                 return;
             }
             if (!m_awgProfile) {
@@ -903,6 +907,7 @@ void WindowsAppInclude::checkPeerDomain()
             return;
         }
     });
+    lookup->setFuture(QtConcurrent::run([domain = m_peerDomain] { return QHostInfo::fromName(domain); }));
 }
 
 void WindowsAppInclude::enterRecovery()
@@ -949,9 +954,7 @@ bool WindowsAppInclude::clearBox()
 {
     m_startupTimer.stop();
     m_peerCheckTimer.stop();
-    if (m_peerLookupId >= 0) {
-        QHostInfo::abortHostLookup(std::exchange(m_peerLookupId, -1));
-    }
+    m_peerLookup = nullptr;
     m_peerMissing = false;
     m_peerDomain.clear();
     m_boxInput.clear();
