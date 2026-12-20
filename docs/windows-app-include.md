@@ -451,6 +451,31 @@ reconnecting. On the same client and service processes, all 12 new
 requests from A went directly and all 12 from B used Xray. After the
 final disconnect, all 24 requests went directly.
 
+## Check Xray when the old server stops accepting connections
+
+Select only A in Via VPN and connect to Xray by name. Prepare two addresses
+with valid certificates for that name. Change the DNS answer, then change
+it back. First keep both listeners available. Repeat with fresh request
+IDs, stopping the old listener at each change. Verify that it refuses new
+connections and that TLS still works on the replacement.
+
+On the upgraded MSI at `8cfce5cc`, leaving both listeners available gave
+488/488 receipts. With the old listener stopped, we measured the following
+times in seconds from each DNS change. The service checks the name every
+75 seconds and requires two successive lookups without the old address
+and with a usable replacement.
+
+| Change | First two DNS replies with replacement | First TLS ClientHello to replacement | First VPN receipt from A |
+|---|---|---|---|
+| Outbound | 56.481 and 131.477 | 133.620 | 137.083 |
+| Return | 57.672 and 132.663 | 134.695 | 136.865 |
+
+For 15 consecutive rounds in each direction, the GUI showed **Connected**
+at sampling time while all four requests from A went unanswered. Each
+round covered HTTPS and HTTP/3 over IPv4 and IPv6. Check the receiver
+even when the GUI shows no warning. Across all 60 rounds, A had 120 VPN
+receipts, 120 missing and zero direct. B had 240/240 direct receipts.
+
 ## Directly and the UDP socket family
 
 On the upgraded MSI, repeat each exclusion with both a dual-stack UDP
