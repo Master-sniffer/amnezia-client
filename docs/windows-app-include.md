@@ -52,6 +52,20 @@ This gives 12 expected receipts per phase and 48 per profile and family.
 Check the final disconnect separately. Treat missing receipts, duplicate IDs
 or indistinguishable exits as incomplete evidence.
 
+### Installed MSI at `0376e958`
+
+After the ON → OFF → ON upgrade and reboot, one GUI and service session
+covered Awg, Awg2 and Xray. With A selected, A reached the VPN exit
+36/36 times and B went directly 36/36 times. Selecting B in the UI
+swapped the exits for all 72 subsequent requests. Including calibrations,
+the receiver confirmed 144/144 on IPv4 and 132/144 on IPv6. All 12
+missing receipts were from the full Xray IPv6 calibration.
+
+With B saved in Via VPN, Directly delivered 126/144 on IPv4 and 120/144
+on IPv6. A clean OFF installation matched all 288 outcomes by app,
+profile, phase, family, transport and round. The gaps were 18 IPv4
+HTTP/3 requests on dual-stack sockets and 24 on the full Xray IPv6 path.
+
 ## Xray and IPv6 on Windows
 
 The standard Xray full tunnel carries IPv4. During setup,
@@ -534,6 +548,21 @@ in the same process. Repeat with IPv6 first. Give each datagram and each
 HTTP/3 request a different identifier. Check the datagrams in the receiver's
 packet capture and the HTTP/3 replies in its application log.
 
+### Directly on the upgraded MSI at `0376e958`
+
+With B saved in Via VPN, the receiver confirmed 372/432 tagged datagrams
+and 372/432 HTTP/3 requests. All 432 outcomes matched the same probe at
+`8cfce5cc`. Keep this diagnostic run separate from the HTTPS and HTTP/3
+acceptance test.
+
+In 36 launches of excluded apps, the dual-stack socket was bound to the
+physical adapter's IPv6 address before the first send. IPv4 failed with
+[10049][winsock] on all 36, including 18 with IPv6 first. No matching
+datagram reached the adapter. In the same processes, IPv6 on that socket
+and IPv4 on a separate socket both went directly 36/36 times. The other
+24 missing receipts were on the full Xray IPv6 path, including the
+control app in Directly. Windows reported [10051][winsock] for all 24.
+
 ### Check an IPv4 uplink with link-local IPv6
 
 On an isolated test adapter, keep IPv6 enabled with its link-local address
@@ -933,11 +962,13 @@ process and a recursive inventory of the installation directory.
    available for rollback. Expect exit code 1625 from both. Verify the
    original installation, registration, service process and three files
    are unchanged.
-3. Restore the clean test directory. Upgrade to ON, reboot, then verify
-   all 287 packaged files and the automatic LocalSystem service against
-   the ON manifest. Check the signatures of Wintun and the callout driver.
-4. Repeat the clean upgrade on a separate installation with OFF. Compare
-   the 198 packaged files with the OFF manifest before and after reboot.
+3. Remove only the test files and any empty directories you created.
+   Check the original inventory again. Upgrade to ON. Compare every
+   packaged file with the final ON manifest before and after reboot.
+   Check that a new service process starts automatically as LocalSystem.
+   Verify the signatures of Wintun and the Proton callout driver.
+4. Repeat the clean upgrade and reboot on a separate installation with
+   OFF. Use the final OFF manifest and repeat the service checks.
    Check for Box and the Proton callout package in the installation
    directory. Compare system drivers with an inventory taken before
    installing 5.1.1.10, including hashes, state and startup type.
@@ -988,6 +1019,58 @@ and without the extra files. The 301 ON files and 210 OFF files, the
 registrations and the service processes were unchanged. All three extra
 files survived on each system. The successful ON → OFF → ON sequence
 above applies to MSI. These four IFW attempts tested refusal.
+
+### IFW upgrades at `0376e958`
+
+Both MSVC x64 installers upgraded clean copies of 5.1.1.10 with exit
+code 0. Every installed file matched its pre-reboot hash. Windows
+started a new LocalSystem service process on each system.
+
+| 5.1.1.11 package | Packaged files | IFW additions | Total on disk |
+| --- | ---: | ---: | ---: |
+| ON, laboratory signature | 290 | 14 | 304 |
+| OFF, unsigned installer | 201 | 12 | 213 |
+
+With three extra files, both upgrades returned 1625. Both same-version
+replacements returned 1625 with and without the files. Each refusal
+preserved all files, registration and the running service process.
+Only ON installed Box and the Proton files. All 201 files in OFF
+matched the OFF MSI byte for byte.
+
+With the laboratory certificate trusted, Windows validated all 131 ON
+executables, libraries, drivers and catalogs in the manifest. In OFF,
+119 of the 128 files checked had valid signatures and nine were unsigned.
+The generated IFW maintenance tool was unsigned on both systems.
+
+Compare the signed ON payloads from MSI and IFW by signer index. Eight
+files in each package had three signatures with the laboratory signature
+in the middle. We verified all 262 signatures and timestamps across the
+two sets of 67 files. The 66 pairs with different SHA-256 hashes matched
+byte for byte outside the [PE checksum and certificate fields][pe-hash].
+
+[pe-hash]: https://learn.microsoft.com/en-us/windows/win32/debug/pe-format#what-is-covered-in-an-authenticode-pe-image-hash
+
+### Verify the driver catalogs
+
+Record the signature type as well as the signer. For the same Proton SYS,
+[Get-AuthenticodeSignature][catalog-signer] reported an embedded signature
+on the clean upgrade and the catalog signer on the build system. Verify
+[each driver against its catalog][driver-signature] from the directory
+containing its files. For Proton, run these commands with SignTool on PATH.
+
+```powershell
+signtool verify /kp /v /c protonvpn.calloutdriver.cat ProtonVPN.CalloutDriver.sys
+signtool verify /pa /all /v ProtonVPN.CalloutDriver.sys
+```
+
+On Windows 11 x64 with SDK 10.0.26100.0, both Proton and Mullvad passed
+`/kp` and `/pa` for their SYS and INF with the matching catalog. Each
+policy rejected the other driver's catalog. The `/pa /all` check verified
+both embedded signatures on each SYS. Running `/kp /v` on each SYS alone
+returned 1 for an untrusted root. This SDK rejected `/kp` with
+`/all` or `/ds` before checking the file.
+
+[driver-signature]: https://learn.microsoft.com/en-us/windows-hardware/drivers/install/verifying-the-release-signature
 
 ### Compare Directly before the first Via VPN connection
 
