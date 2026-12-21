@@ -143,6 +143,7 @@ Button {
 
         FocusRingType {
             radius: root.width / 2
+            accent: true
             visible: root.visualFocus
         }
     }
