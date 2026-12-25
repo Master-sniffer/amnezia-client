@@ -305,7 +305,7 @@ bool Xray::stopWindowsEngine(qint64 nextTunnelToken)
 
 qint64 Xray::startTunnel(const QString &config, const QHostAddress &peer, qint64 previousToken)
 {
-    if (peer.isNull() || !m_appIncludeReservation.isEmpty()) {
+    if (peer.isNull() || !m_appIncludeReservation.isEmpty() || !RouterWin::initializeXrayGuard()) {
         return 0;
     }
 

@@ -115,6 +115,9 @@ bool WindowsDaemon::startDirectRelay(const InterfaceConfig &config, int vpnAdapt
 
 bool WindowsDaemon::revokeDirect()
 {
+    if (!m_firewallManager) {
+        return false;
+    }
     if (!m_direct) {
         return m_firewallManager->stopDirectRelay();
     }

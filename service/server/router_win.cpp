@@ -1,6 +1,9 @@
 #include "router_win.h"
 #include "core/protocols/xrayRoutes.h"
+#include "killswitch.h"
+#include "version.h"
 #include "xrayipv6routepolicy.h"
+#include "xraywindowsguard.h"
 #include "xraywindowsroutes.h"
 
 #include <algorithm>
@@ -13,7 +16,6 @@
 #include <QProcess>
 #include <QScopeGuard>
 #include <QThread>
-#include <QtConcurrent>
 #include <core/utils/constants/protocolConstants.h>
 
 #include <core/utils/networkUtilities.h>
@@ -25,6 +27,8 @@ LONG (NTAPI * NtResumeProcess)(HANDLE ProcessHandle)  = NULL;
 
 namespace
 {
+    const auto applicationKey = QStringLiteral("SOFTWARE\\" ORGANIZATION_NAME "\\" APPLICATION_NAME);
+
     bool waitForAddress(MIB_UNICASTIPADDRESS_ROW address)
     {
         for (int attempt = 0; attempt < 40; ++attempt) {
@@ -501,29 +505,12 @@ QNetworkInterface RouterWin::findLoopbackIface()
 
 bool RouterWin::StopRoutingIpv6()
 {
-    qDebug() << "RouterWin::StopRoutingIpv6";
+    return m_xrayToken == 0 && initializeXrayGuard() && acquireXrayGuard();
+}
 
-    if (m_xrayToken != 0) {
-        return false;
-    }
-
-    if (auto loopback = findLoopbackIface(); loopback.isValid()) {
-        QFuture<bool> res = QtConcurrent::mappedReduced(
-                XrayIpv6RoutePolicy::blockedPrefixes,
-                [loopback](const QString &subnet) -> bool {
-                    int res = QProcess::execute("netsh",
-                                                { "interface", "ipv6", "add", "route", subnet,
-                                                  QString("interface=%1").arg(loopback.index()), "metric=0",
-                                                  "store=active" });
-                    return res == 0;
-                },
-                [](bool &result, bool success) { result = result && success; }, true);
-
-        res.waitForFinished();
-        return res.result();
-    }
-
-    return false;
+bool RouterWin::StartRoutingIpv6()
+{
+    return m_xrayToken == 0 && initializeXrayGuard() && clearXrayGuard();
 }
 
 bool RouterWin::clampXrayTunMtus(NET_LUID tun)
@@ -585,32 +572,46 @@ bool RouterWin::restoreXrayTunMtus()
     return true;
 }
 
-bool RouterWin::blockXrayIpv6(qint64 token)
+bool RouterWin::initializeXrayGuard()
 {
-    if (token <= 0) {
+    static bool killSwitchReady = false;
+    static bool ready = false;
+    if (ready) {
+        return true;
+    }
+    if (!killSwitchReady && !KillSwitch::instance()->init()) {
         return false;
     }
-    if (m_xrayToken != 0) {
-        return XrayIpv6RoutePolicy::owns(token, m_xrayToken)
-                && XrayWindowsRoutes::ensure(m_xrayIpv6Blockers, XrayIpv6RoutePolicy::blockedPrefixes.size());
-    }
+    killSwitchReady = true;
+    const auto loopback = findLoopbackIface();
+    NET_LUID luid {};
+    ready = loopback.isValid() && ConvertInterfaceIndexToLuid(loopback.index(), &luid) == NO_ERROR
+            && XrayWindowsRoutes::GuardJournal(applicationKey).recover(luid, XrayIpv6RoutePolicy::blockedPrefixes);
+    return ready;
+}
 
+bool RouterWin::blockXrayIpv6(qint64 token)
+{
+    if (token <= 0 || (m_xrayToken && !XrayIpv6RoutePolicy::owns(token, m_xrayToken))) {
+        return false;
+    }
+    m_xrayToken = token;
+    return acquireXrayGuard();
+}
+
+bool RouterWin::acquireXrayGuard()
+{
+    if (!m_xrayIpv6Blockers.isEmpty()) {
+        return XrayWindowsRoutes::ensure(m_xrayIpv6Blockers, XrayIpv6RoutePolicy::blockedPrefixes.size());
+    }
     const auto loopback = findLoopbackIface();
     NET_LUID loopbackLuid {};
     if (!loopback.isValid() || ConvertInterfaceIndexToLuid(loopback.index(), &loopbackLuid) != NO_ERROR) {
         return false;
     }
 
-    m_xrayToken = token;
-    for (const auto &subnet : XrayIpv6RoutePolicy::blockedPrefixes) {
-        const auto blocker = XrayWindowsRoutes::route(loopbackLuid, subnet);
-        if (const auto status = CreateIpForwardEntry2(&blocker); status != NO_ERROR) {
-            qWarning() << "Failed to install Xray IPv6 loopback route" << subnet << status;
-            return false;
-        }
-        m_xrayIpv6Blockers.append(blocker);
-    }
-    return true;
+    return XrayWindowsRoutes::GuardJournal(applicationKey)
+            .install(loopbackLuid, XrayIpv6RoutePolicy::blockedPrefixes, m_xrayIpv6Blockers);
 }
 
 int RouterWin::prepareXrayTun(qint64 token, int uplink, bool fullTunnel)
@@ -711,34 +712,14 @@ bool RouterWin::releaseXrayGuard(qint64 token, qint64 nextTunnelToken)
         m_xrayToken = nextTunnelToken;
         return true;
     }
-    if (!XrayWindowsRoutes::remove(m_xrayIpv6Blockers)) {
+    if (!clearXrayGuard()) {
         return false;
     }
     m_xrayToken = 0;
     return true;
 }
 
-bool RouterWin::StartRoutingIpv6()
+bool RouterWin::clearXrayGuard()
 {
-    qDebug() << "RouterWin::StartRoutingIpv6";
-
-    if (m_xrayToken != 0) {
-        return false;
-    }
-
-    if (auto loopback = findLoopbackIface(); loopback.isValid()) {
-        QFuture<bool> res = QtConcurrent::mappedReduced(
-                XrayIpv6RoutePolicy::blockedPrefixes,
-                [loopback](const QString &subnet) -> bool {
-                    int res = QProcess::execute("netsh",
-                                                { "interface", "ipv6", "delete", "route", subnet,
-                                                  QString("interface=%1").arg(loopback.index()) });
-                    return res == 0;
-                },
-                [](bool &result, bool success) { result = result && success; }, true);
-
-        return res.result();
-    }
-
-    return false;
+    return XrayWindowsRoutes::GuardJournal(applicationKey).release(XrayIpv6RoutePolicy::blockedPrefixes, m_xrayIpv6Blockers);
 }

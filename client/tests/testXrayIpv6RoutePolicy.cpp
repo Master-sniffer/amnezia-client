@@ -3,11 +3,13 @@
 #include "xrayipv6routepolicy.h"
 
 #ifdef Q_OS_WIN
+    #include "xraywindowsguard.h"
     #include "xraywindowsroutes.h"
 
     #include "../platforms/windows/daemon/windowsroutingfilters.h"
     #include "../platforms/windows/windowsXrayRoute.h"
     #include <QNetworkInterface>
+    #include <QProcess>
     #include <QRandomGenerator>
     #include <QScopeGuard>
 #endif
@@ -44,6 +46,12 @@ class XrayIpv6RoutePolicyTest : public QObject
             }
         }
         return {};
+    }
+
+    static bool missing(MIB_IPFORWARD_ROW2 row)
+    {
+        const auto status = GetIpForwardEntry2(&row);
+        return status == ERROR_NOT_FOUND || status == ERROR_FILE_NOT_FOUND;
     }
 
     static auto removeOnExit(QList<MIB_IPFORWARD_ROW2> &owned)
@@ -283,6 +291,92 @@ private slots:
         QCOMPARE(restored.dwForwardMask, baseline.dwForwardMask);
     }
 
+    void nativeGuardRecoveryAfterServiceExit()
+    {
+        if (qgetenv("AMNEZIA_TEST_RUNNER") != "github-hosted" || qgetenv("GITHUB_ACTIONS") != "true") {
+            QSKIP("Requires the disposable Windows routing job");
+        }
+        using namespace XrayWindowsRoutes;
+        const auto loopback = loopbackLuid();
+        QVERIFY(loopback.Value);
+        const auto inherited = qgetenv("AMNEZIA_TEST_GUARD_ID");
+        const quint64 id = inherited.isEmpty() ? QRandomGenerator::system()->generate64() : inherited.toULongLong();
+        QVERIFY(id);
+        const auto key = QStringLiteral("SOFTWARE\\AmneziaVPN-GuardTest-%1").arg(id);
+        auto bytes = QHostAddress(QStringLiteral("2001:db8::")).toIPv6Address();
+        std::memcpy(&bytes[4], &id, sizeof(id));
+        const auto first = QHostAddress(bytes).toString() + QStringLiteral("/127");
+        bytes[15] = 2;
+        const auto second = QHostAddress(bytes).toString() + QStringLiteral("/127");
+        const QStringList prefixes { first, second };
+        QList<MIB_IPFORWARD_ROW2> state;
+        if (!inherited.isEmpty()) {
+            QVERIFY(GuardJournal(key).install(loopback, { first }, state));
+            ExitProcess(73);
+        }
+
+        const auto guard = route(loopback, first);
+        const auto foreign = route(loopback, second);
+        QVERIFY(missing(guard));
+        QVERIFY(missing(foreign));
+        const auto path = reinterpret_cast<LPCWSTR>(key.utf16());
+        HKEY root = nullptr;
+        DWORD disposition = 0;
+        QCOMPARE(RegCreateKeyExW(HKEY_LOCAL_MACHINE, path, 0, nullptr, REG_OPTION_NON_VOLATILE, KEY_CREATE_SUB_KEY,
+                                 nullptr, &root, &disposition),
+                 LSTATUS(ERROR_SUCCESS));
+        RegCloseKey(root);
+        QCOMPARE(disposition, DWORD(REG_CREATED_NEW_KEY));
+        const auto cleanupKey = qScopeGuard([&] {
+            if (RegDeleteTreeW(HKEY_LOCAL_MACHINE, path) != ERROR_SUCCESS) {
+                QTest::qFail("Failed to clean up test registry key", __FILE__, __LINE__);
+            }
+        });
+        QList<MIB_IPFORWARD_ROW2> cleanupRows { guard };
+        const auto cleanup = removeOnExit(cleanupRows);
+        QProcess child;
+        auto env = QProcessEnvironment::systemEnvironment();
+        env.insert(QStringLiteral("AMNEZIA_TEST_GUARD_ID"), QString::number(id));
+        child.setProcessEnvironment(env);
+        child.start(QCoreApplication::applicationFilePath(), { QStringLiteral("nativeGuardRecoveryAfterServiceExit") });
+        QVERIFY(child.waitForFinished(15000));
+        QCOMPARE(child.exitCode(), 73);
+        QVERIFY(!missing(guard));
+        QCOMPARE(CreateIpForwardEntry2(&foreign), DWORD(NO_ERROR));
+        cleanupRows.append(foreign);
+
+        GuardJournal journal(key);
+        NET_LUID other = loopback;
+        other.Value ^= 1;
+        QVERIFY(!journal.recover(other, prefixes));
+        QVERIFY(!missing(guard));
+        QVERIFY(journal.recover(loopback, prefixes));
+        QVERIFY(missing(guard));
+        QVERIFY(!missing(foreign));
+        QVERIFY(journal.recover(loopback, prefixes));
+        QVERIFY(!journal.install(loopback, prefixes, state));
+        QVERIFY(state.isEmpty());
+        QVERIFY(missing(guard));
+        QVERIFY(!missing(foreign));
+
+        QVERIFY(journal.install(loopback, { first }, state));
+        QVERIFY(journal.release({ first }, state));
+        QVERIFY(missing(guard));
+        QVERIFY(journal.install(loopback, { first }, state));
+        auto changed = guard;
+        changed.Metric = 123;
+        QCOMPARE(SetIpForwardEntry2(&changed), DWORD(NO_ERROR));
+        cleanupRows[0] = changed;
+        QVERIFY(!ensure(state, 1));
+        QVERIFY(journal.release({ first }, state));
+        QVERIFY(state.isEmpty());
+        QVERIFY(!missing(changed));
+        QVERIFY(!missing(foreign));
+        QVERIFY(XrayWindowsRoutes::remove(cleanupRows));
+        QVERIFY(missing(changed));
+        QVERIFY(missing(foreign));
+    }
+
     void nativeLoopbackRouteLifecycle()
     {
         if (qgetenv("AMNEZIA_TEST_RUNNER") != "github-hosted" || qgetenv("GITHUB_ACTIONS") != "true") {
@@ -297,10 +391,6 @@ private slots:
         const auto guard = XrayWindowsRoutes::route(loopback, QHostAddress(bytes).toString() + QStringLiteral("/127"));
         bytes[15] = 1;
         const auto target = XrayWindowsRoutes::route(loopback, QHostAddress(bytes).toString() + QStringLiteral("/128"));
-        const auto missing = [](MIB_IPFORWARD_ROW2 row) {
-            const auto status = GetIpForwardEntry2(&row);
-            return status == ERROR_NOT_FOUND || status == ERROR_FILE_NOT_FOUND;
-        };
         QVERIFY(missing(guard));
         QVERIFY(missing(target));
         QList<MIB_IPFORWARD_ROW2> owned;
@@ -472,5 +562,5 @@ private slots:
     }
 };
 
-QTEST_APPLESS_MAIN(XrayIpv6RoutePolicyTest)
+QTEST_GUILESS_MAIN(XrayIpv6RoutePolicyTest)
 #include "testXrayIpv6RoutePolicy.moc"

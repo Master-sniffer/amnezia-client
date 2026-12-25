@@ -110,6 +110,13 @@ The primary and secondary resolver permits use the tunnel interface.
 Check user-defined DNS exceptions separately. Refreshing the API address
 allowlist under Strict Kill Switch must preserve the active tunnel rules.
 Normal disconnect removes the tunnel routes before releasing the guard.
+The service records each guard prefix and loopback LUID in a volatile
+[registry key](../service/server/xraywindowsguard.h) after checking
+that the route is absent and before creating it. On service restart it
+initializes Strict Kill Switch first, then reconciles that boot's entries.
+An existing conflicting route prevents installation. A changed route stays
+in place. IP Helper provides no per-process ownership tag, so an identical
+replacement between the checks and deletion cannot be distinguished.
 Check the effective route at each transition, including any competing
 more-specific route on the physical adapter. Interrupt startup after
 the engine starts and check for cleanup after the 30-second timeout.
@@ -866,7 +873,10 @@ before removing the package. The server uses the Xray CLI version from
 the repository's Dockerfile.
 
 `XrayIpv6RoutePolicyTest` exercises route creation, repair and removal
-on the hosted Windows runner. It checks installation of the WFP transition
+on the hosted Windows runner. A child process exits with an active
+guard on a unique documentation prefix. The parent checks recovery,
+LUID mismatches, partial rollback and preservation of an unrelated
+route and a modified metric. The suite checks installation of the WFP transition
 blocks and the Directly TCP and UDP permits for both address families in
 a transaction that is always aborted.
 

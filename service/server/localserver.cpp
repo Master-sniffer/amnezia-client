@@ -18,6 +18,7 @@
 
 #ifdef Q_OS_WIN
     #include "platforms/windows/daemon/windowsdirect.h"
+    #include "router_win.h"
     #include "tapcontroller_win.h"
     #include "xray.h"
 #endif
@@ -73,8 +74,12 @@ LocalServer::LocalServer(QObject *parent)
     notify(m_standard.server);
 #ifdef Q_OS_WIN
     notify(m_installed.server);
-#endif
+    if (!RouterWin::initializeXrayGuard()) {
+        qWarning() << "Failed to initialize the Windows kill switch or recover the Xray IPv6 guard";
+    }
+#else
     KillSwitch::instance()->init();
+#endif
 
 #ifdef Q_OS_LINUX
     // Signal handling for a proper shutdown.

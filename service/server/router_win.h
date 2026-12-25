@@ -45,6 +45,7 @@ public:
 
     bool StartRoutingIpv6();
     bool StopRoutingIpv6();
+    static bool initializeXrayGuard();
     bool blockXrayIpv6(qint64 token);
     int prepareXrayTun(qint64 token, int uplink, bool fullTunnel);
     bool enableXrayRoutes(qint64 token, const QList<QHostAddress> &resolvers);
@@ -66,7 +67,9 @@ private:
     BOOL InitNtFunctions();
     BOOL SuspendProcess(BOOL fSuspend, DWORD dwProcessId);
 
-    QNetworkInterface findLoopbackIface();
+    static QNetworkInterface findLoopbackIface();
+    bool acquireXrayGuard();
+    bool clearXrayGuard();
     bool clampXrayTunMtus(NET_LUID tun);
     bool restoreXrayTunMtus();
 
