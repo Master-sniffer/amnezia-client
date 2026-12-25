@@ -34,10 +34,10 @@
     #include <winsock2.h>
     #include <ws2tcpip.h>
 
-    #include "core/protocols/windowsXrayPeer.h"
     #include "killswitch.h"
     #include "platforms/windows/daemon/windowsdaemon.h"
     #include "platforms/windows/daemon/windowsfirewall.h"
+    #include "platforms/windows/windowsXrayRoute.h"
     #include "router_win.h"
     #include "xrayipv6routepolicy.h"
 #endif
@@ -311,14 +311,23 @@ qint64 Xray::startTunnel(const QString &config, const QHostAddress &peer, qint64
 
     using WindowsXrayPeer::Route;
     int uplinkIndex = NetworkUtilities::AdapterIndexTo(peer);
+    quint64 expectedLuid = 0;
     auto adapter = QNetworkInterface::interfaceFromIndex(uplinkIndex);
     if (!m_tunnelPeer.isNull() && WindowsXrayPeer::route(adapter) == Route::Tunnel) {
-        uplinkIndex = tunnelUplink(m_currentToken, m_tunnelPeer);
+        if (previousToken && m_windowsTunnelMode == XrayIpv6RoutePolicy::TunnelMode::Full) {
+            const auto candidate = WindowsXrayPeer::coveredUplink(peer, m_tunnelUplinkLuid);
+            uplinkIndex = candidate.index;
+            expectedLuid = candidate.luid;
+        } else {
+            uplinkIndex = tunnelUplink(m_currentToken, m_tunnelPeer);
+            expectedLuid = m_tunnelUplinkLuid;
+        }
         adapter = QNetworkInterface::interfaceFromIndex(uplinkIndex);
     }
     NET_LUID uplink {};
     if (uplinkIndex <= 0 || WindowsXrayPeer::route(adapter) != Route::Uplink
-        || ConvertInterfaceIndexToLuid(uplinkIndex, &uplink) != NO_ERROR) {
+        || ConvertInterfaceIndexToLuid(uplinkIndex, &uplink) != NO_ERROR
+        || (expectedLuid && expectedLuid != uplink.Value)) {
         return 0;
     }
 

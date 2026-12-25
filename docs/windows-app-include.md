@@ -121,6 +121,12 @@ answers, including a source family specified by `sendThrough`. Verify the
 TLS name and the physical adapter used by the service. Profiles with
 custom DNS, routing or multiple outbounds retain their own configuration.
 
+During a full-tunnel reconnect, check a dual-stack peer on an IPv4-only
+uplink with AAAA first. When the old tunnel covers both answers, the
+client must still pick A. Repeat after changing the physical adapter.
+The service checks the underlying route and interface identity before
+handing the tunnel to the new connection.
+
 Run the full-tunnel IPv6 calibration with app split tunneling off on
 both ON and OFF packages. For a supported profile and destination
 covered by the tunnel, expect the VPN exit for both apps. Use an

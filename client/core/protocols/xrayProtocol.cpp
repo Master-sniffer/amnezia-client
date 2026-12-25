@@ -21,7 +21,7 @@
 #include <exception>
 
 #ifdef Q_OS_WIN
-    #include "windowsXrayPeer.h"
+    #include "platforms/windows/windowsXrayRoute.h"
     #include <QHostInfo>
     #include <QScopedValueRollback>
 
@@ -135,6 +135,9 @@ ErrorCode XrayProtocol::startSession(qint64 previousOwner)
                 [](const QHostAddress &candidate) {
                     const auto index = NetworkUtilities::AdapterIndexTo(candidate);
                     return WindowsXrayPeer::route(QNetworkInterface::interfaceFromIndex(index));
+                },
+                [previousOwner](const QHostAddress &candidate) {
+                    return !previousOwner || WindowsXrayPeer::coveredUplink(candidate).index > 0;
                 });
         if (address.isNull()) {
             return ErrorCode::ServerCheckFailed;

@@ -6,6 +6,7 @@
     #include "xraywindowsroutes.h"
 
     #include "../platforms/windows/daemon/windowsroutingfilters.h"
+    #include "../platforms/windows/windowsXrayRoute.h"
     #include <QNetworkInterface>
     #include <QRandomGenerator>
     #include <QScopeGuard>
@@ -43,6 +44,15 @@ class XrayIpv6RoutePolicyTest : public QObject
             }
         }
         return {};
+    }
+
+    static auto removeOnExit(QList<MIB_IPFORWARD_ROW2> &owned)
+    {
+        return qScopeGuard([&owned] {
+            if (!XrayWindowsRoutes::remove(owned)) {
+                QTest::qFail("Failed to clean up test-owned loopback routes", __FILE__, __LINE__);
+            }
+        });
     }
 #endif
 
@@ -94,6 +104,24 @@ private slots:
                          .value("interface"_L1)
                          .toString(),
                  "uplink"_L1);
+    }
+
+    void checksBothPeerFamiliesBehindTheOldTunnel()
+    {
+        using namespace WindowsXrayPeer;
+        const auto peer = directPeer(xrayPeer());
+        QVERIFY(peer);
+        const QHostAddress v4("192.0.2.1"_L1);
+        const QHostAddress v6("2001:db8::7"_L1);
+        const auto resolve = [&](const QString &) { return QList<QHostAddress> { v6, v4 }; };
+        const auto covered = [](const QHostAddress &) { return Route::Tunnel; };
+        const auto onlyV4 = [&](const QHostAddress &ip) { return ip == v4; };
+        const auto onlyV6 = [&](const QHostAddress &ip) { return ip == v6; };
+        QCOMPARE(selectAddress(*peer, resolve, covered, onlyV4), v4);
+        QCOMPARE(selectAddress(*peer, resolve, covered, onlyV6), v6);
+        QVERIFY(selectAddress(*peer, resolve, covered, [](const QHostAddress &) { return false; }).isNull());
+        const auto directV4 = [&](const QHostAddress &ip) { return ip == v4 ? Route::Uplink : Route::Tunnel; };
+        QCOMPARE(selectAddress(*peer, resolve, directV4, onlyV6), v4);
     }
 
     void respectsSourceFamilyAndLiteralPeers()
@@ -216,6 +244,45 @@ private slots:
                  DWORD(FWP_E_SUBLAYER_NOT_FOUND));
     }
 
+    void nativeUplinkBehindLoopbackRoute()
+    {
+        if (qgetenv("AMNEZIA_TEST_RUNNER") != "github-hosted" || qgetenv("GITHUB_ACTIONS") != "true") {
+            QSKIP("Requires the disposable Windows routing job");
+        }
+        const auto loopback = loopbackLuid();
+        QVERIFY(loopback.Value != 0);
+        NET_IFINDEX loopbackIndex = 0;
+        QCOMPARE(ConvertInterfaceLuidToIndex(&loopback, &loopbackIndex), DWORD(NO_ERROR));
+
+        const QHostAddress peer(QStringLiteral("192.0.2.%1").arg(QRandomGenerator::system()->bounded(1, 255)));
+        const auto destination = windowsinclude::socketAddress(peer).Ipv4.sin_addr.s_addr;
+        MIB_IPFORWARDROW baseline {};
+        QCOMPARE(GetBestRoute(destination, 0, &baseline), DWORD(NO_ERROR));
+        QVERIFY(baseline.dwForwardMask != 0xffffffffU);
+        QVERIFY(baseline.dwForwardIfIndex != loopbackIndex);
+        NET_LUID uplink {};
+        QCOMPARE(ConvertInterfaceIndexToLuid(baseline.dwForwardIfIndex, &uplink), DWORD(NO_ERROR));
+        QCOMPARE(WindowsXrayPeer::coveredUplink(peer, uplink.Value).index, int(baseline.dwForwardIfIndex));
+
+        const auto row = XrayWindowsRoutes::route(loopback, peer.toString() + QStringLiteral("/32"));
+        QList<MIB_IPFORWARD_ROW2> owned;
+        const auto cleanup = removeOnExit(owned);
+        QCOMPARE(CreateIpForwardEntry2(&row), DWORD(NO_ERROR));
+        owned.append(row);
+        MIB_IPFORWARDROW redirected {};
+        QCOMPARE(GetBestRoute(destination, 0, &redirected), DWORD(NO_ERROR));
+        QCOMPARE(redirected.dwForwardMask, DWORD(0xffffffffU));
+        QCOMPARE(redirected.dwForwardIfIndex, loopbackIndex);
+        const auto covered = WindowsXrayPeer::coveredUplink(peer);
+        QCOMPARE(covered.index, int(baseline.dwForwardIfIndex));
+        QCOMPARE(covered.luid, uplink.Value);
+        QVERIFY(XrayWindowsRoutes::remove(owned));
+        MIB_IPFORWARDROW restored {};
+        QCOMPARE(GetBestRoute(destination, 0, &restored), DWORD(NO_ERROR));
+        QCOMPARE(restored.dwForwardIfIndex, baseline.dwForwardIfIndex);
+        QCOMPARE(restored.dwForwardMask, baseline.dwForwardMask);
+    }
+
     void nativeLoopbackRouteLifecycle()
     {
         if (qgetenv("AMNEZIA_TEST_RUNNER") != "github-hosted" || qgetenv("GITHUB_ACTIONS") != "true") {
@@ -237,11 +304,7 @@ private slots:
         QVERIFY(missing(guard));
         QVERIFY(missing(target));
         QList<MIB_IPFORWARD_ROW2> owned;
-        const auto cleanup = qScopeGuard([&] {
-            if (!XrayWindowsRoutes::remove(owned)) {
-                QTest::qFail("Failed to clean up test-owned loopback routes", __FILE__, __LINE__);
-            }
-        });
+        const auto cleanup = removeOnExit(owned);
         QCOMPARE(CreateIpForwardEntry2(&guard), DWORD(NO_ERROR));
         owned.append(guard);
         QCOMPARE(CreateIpForwardEntry2(&target), DWORD(NO_ERROR));

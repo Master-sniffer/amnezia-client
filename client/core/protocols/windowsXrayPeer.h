@@ -9,6 +9,7 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <functional>
 #include <initializer_list>
 #include <optional>
 
@@ -128,7 +129,8 @@ namespace WindowsXrayPeer
     }
 
     template<typename Resolve, typename Lookup>
-    QHostAddress selectAddress(const Peer &peer, Resolve resolve, Lookup lookup)
+    QHostAddress selectAddress(const Peer &peer, Resolve resolve, Lookup lookup,
+                               const std::function<bool(const QHostAddress &)> &reachableBehindTunnel = {})
     {
         const QHostAddress literal(peer.host);
         const auto addresses = literal.isNull() ? resolve(peer.host) : QList<QHostAddress> { literal };
@@ -144,7 +146,8 @@ namespace WindowsXrayPeer
             if (path == Route::Uplink) {
                 return address;
             }
-            if (path == Route::Tunnel && previousTunnel.isNull()) {
+            if (path == Route::Tunnel && previousTunnel.isNull()
+                && (!reachableBehindTunnel || reachableBehindTunnel(address))) {
                 previousTunnel = address;
             }
         }
