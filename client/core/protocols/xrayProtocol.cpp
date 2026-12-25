@@ -110,7 +110,10 @@ ErrorCode XrayProtocol::start()
     if (peer) {
         const auto address = WindowsXrayPeer::selectAddress(
                 *peer, [](const QString &host) { return QHostInfo::fromName(host).addresses(); },
-                [](const QHostAddress &candidate) { return NetworkUtilities::AdapterIndexTo(candidate) > 0; });
+                [](const QHostAddress &candidate) {
+                    const auto index = NetworkUtilities::AdapterIndexTo(candidate);
+                    return WindowsXrayPeer::route(QNetworkInterface::interfaceFromIndex(index));
+                });
         if (address.isNull()) {
             return ErrorCode::ServerCheckFailed;
         }

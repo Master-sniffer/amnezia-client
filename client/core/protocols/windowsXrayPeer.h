@@ -5,6 +5,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QNetworkInterface>
 #include <QUrl>
 
 #include <algorithm>
@@ -110,21 +111,44 @@ namespace WindowsXrayPeer
         return Peer { domain, family };
     }
 
-    template<typename Resolve, typename Reachable>
-    QHostAddress selectAddress(const Peer &peer, Resolve resolve, Reachable reachable)
+    enum class Route {
+        Missing,
+        Uplink,
+        Tunnel
+    };
+
+    inline Route route(const QNetworkInterface &adapter)
+    {
+        if (!adapter.isValid() || !adapter.flags().testFlag(QNetworkInterface::IsUp)) {
+            return Route::Missing;
+        }
+        return adapter.flags().testFlag(QNetworkInterface::IsLoopBack) || adapter.humanReadableName() == "tun2"_L1
+                ? Route::Tunnel
+                : Route::Uplink;
+    }
+
+    template<typename Resolve, typename Lookup>
+    QHostAddress selectAddress(const Peer &peer, Resolve resolve, Lookup lookup)
     {
         const QHostAddress literal(peer.host);
         const auto addresses = literal.isNull() ? resolve(peer.host) : QList<QHostAddress> { literal };
+        QHostAddress previousTunnel;
         for (const auto &address : addresses) {
             bool mapped = false;
             address.toIPv4Address(&mapped);
-            if ((peer.family == QAbstractSocket::UnknownNetworkLayerProtocol || peer.family == address.protocol())
-                && usablePeerAddress(address) && !(address.protocol() == QAbstractSocket::IPv6Protocol && mapped)
-                && reachable(address)) {
+            if ((peer.family != QAbstractSocket::UnknownNetworkLayerProtocol && peer.family != address.protocol())
+                || !usablePeerAddress(address) || (address.protocol() == QAbstractSocket::IPv6Protocol && mapped)) {
+                continue;
+            }
+            const auto path = lookup(address);
+            if (path == Route::Uplink) {
                 return address;
             }
+            if (path == Route::Tunnel && previousTunnel.isNull()) {
+                previousTunnel = address;
+            }
         }
-        return {};
+        return previousTunnel;
     }
 
     inline QByteArray bindXrayPeer(QJsonObject configuration, const QString &host, const QHostAddress &address,
@@ -161,6 +185,28 @@ namespace WindowsXrayPeer
             return {};
         }
         return QHostAddress(hosts.value("full:"_L1 + QString::fromLatin1(QUrl::toAce(host))).toString());
+    }
+
+    inline QHostAddress tunnelPin(QJsonObject config, const QString &host)
+    {
+        const auto address = pinnedAddress(config, host);
+        if (address.isNull()) {
+            return {};
+        }
+        auto outbound = config.value("outbounds"_L1).toArray().first().toObject();
+        auto stream = outbound.value("streamSettings"_L1).toObject();
+        if (stream.take("sockopt"_L1).toObject().size() != 1) {
+            return {};
+        }
+        outbound.insert("streamSettings"_L1, stream);
+        config.insert("outbounds"_L1, QJsonArray { outbound });
+        config.remove("dns"_L1);
+        const auto peer = directPeer(config);
+        if (!peer || peer->host != host.toLower()
+            || (peer->family != QAbstractSocket::UnknownNetworkLayerProtocol && peer->family != address.protocol())) {
+            return {};
+        }
+        return address;
     }
 }
 

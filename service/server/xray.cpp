@@ -309,18 +309,15 @@ qint64 Xray::startTunnel(const QString &config, const QHostAddress &peer)
         return 0;
     }
 
+    using WindowsXrayPeer::Route;
     int uplinkIndex = NetworkUtilities::AdapterIndexTo(peer);
     auto adapter = QNetworkInterface::interfaceFromIndex(uplinkIndex);
-    if (!m_tunnelPeer.isNull()
-        && (adapter.flags().testFlag(QNetworkInterface::IsLoopBack)
-            || adapter.humanReadableName() == QStringLiteral("tun2"))) {
+    if (!m_tunnelPeer.isNull() && WindowsXrayPeer::route(adapter) == Route::Tunnel) {
         uplinkIndex = tunnelUplink(m_currentToken, m_tunnelPeer);
         adapter = QNetworkInterface::interfaceFromIndex(uplinkIndex);
     }
     NET_LUID uplink {};
-    if (uplinkIndex <= 0 || !adapter.flags().testFlag(QNetworkInterface::IsUp)
-        || adapter.flags().testFlag(QNetworkInterface::IsLoopBack)
-        || adapter.humanReadableName() == QStringLiteral("tun2")
+    if (uplinkIndex <= 0 || WindowsXrayPeer::route(adapter) != Route::Uplink
         || ConvertInterfaceIndexToLuid(uplinkIndex, &uplink) != NO_ERROR) {
         return 0;
     }
@@ -328,7 +325,7 @@ qint64 Xray::startTunnel(const QString &config, const QHostAddress &peer)
     if (peer.protocol() == QAbstractSocket::IPv6Protocol) {
         const auto profile = QJsonDocument::fromJson(config.toUtf8()).object();
         const auto resolve = [&profile](const QString &host) {
-            const auto pin = WindowsXrayPeer::pinnedAddress(profile, host);
+            const auto pin = WindowsXrayPeer::tunnelPin(profile, host);
             return pin.isNull() ? QHostInfo::fromName(host).addresses() : QList<QHostAddress> { pin };
         };
         if (!XrayIpv6RoutePolicy::isConfiguredPeer(peer, configuredPeerHosts(profile), resolve)) {

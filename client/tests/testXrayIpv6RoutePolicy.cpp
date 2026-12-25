@@ -50,11 +50,14 @@ private slots:
                     return QList<QHostAddress> { QHostAddress::LocalHostIPv6, QHostAddress("::ffff:192.0.2.1"_L1), v4,
                                                  v6 };
                 },
-                [&](const QHostAddress &address) { return address != v4; });
+                [&](const QHostAddress &address) { return address == v4 ? Route::Missing : Route::Uplink; });
         QCOMPARE(queries, QStringList { peer->host });
         QCOMPARE(selected, v6);
+        const auto behindGuard = [&](const QHostAddress &ip) { return ip == v6 ? Route::Tunnel : Route::Uplink; };
+        QCOMPARE(selectAddress(*peer, [&](const QString &) { return QList<QHostAddress> { v6, v4 }; }, behindGuard), v4);
+        QCOMPARE(selectAddress(*peer, [&](const QString &) { return QList<QHostAddress> { v6 }; }, behindGuard), v6);
         const auto bound = QJsonDocument::fromJson(bindXrayPeer(original, peer->host, selected)).object();
-        QCOMPARE(pinnedAddress(bound, peer->host), v6);
+        QCOMPARE(tunnelPin(bound, peer->host), v6);
         QVERIFY(pinnedAddress(bound, "other.invalid"_L1).isNull());
         const auto outbound = bound.value("outbounds"_L1).toArray().first().toObject();
         const auto stream = outbound.value("streamSettings"_L1).toObject();
@@ -84,7 +87,7 @@ private slots:
         using namespace WindowsXrayPeer;
         const QHostAddress v4("192.0.2.1"_L1);
         const QHostAddress v6("2001:db8::7"_L1);
-        const auto any = [](const QHostAddress &) { return true; };
+        const auto any = [](const QHostAddress &) { return Route::Uplink; };
         auto config = xrayPeer();
         auto outbound = config.value("outbounds"_L1).toArray().first().toObject();
         for (const auto &source : { "0.0.0.0"_L1, "::"_L1 }) {
@@ -94,6 +97,11 @@ private slots:
             QVERIFY(peer);
             const auto expected = source == "0.0.0.0"_L1 ? v4 : v6;
             const auto other = expected == v4 ? v6 : v4;
+            const auto pin = [&](const QHostAddress &ip) {
+                return tunnelPin(QJsonDocument::fromJson(bindXrayPeer(config, peer->host, ip)).object(), peer->host);
+            };
+            QCOMPARE(pin(expected), expected);
+            QVERIFY(pin(other).isNull());
             QCOMPARE(selectAddress(
                              *peer, [&](const QString &) { return QList<QHostAddress> { other, expected }; }, any),
                      expected);
