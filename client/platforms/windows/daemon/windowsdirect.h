@@ -23,6 +23,7 @@ namespace WindowsDirect
 
     private:
         void *m_server = nullptr;
+        QString m_name;
         bool m_stopping = false;
     };
 }

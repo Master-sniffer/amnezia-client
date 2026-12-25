@@ -1,6 +1,7 @@
 package direct
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"io"
@@ -13,13 +14,37 @@ type request struct {
 	Applications []string `json:"applications"`
 }
 
+func serve(ctx context.Context, listener net.Listener, tunnel uint64, activate func(request) (func(), error)) {
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		unregister := context.AfterFunc(ctx, func() { conn.Close() })
+		control(conn, tunnel, activate)
+		unregister()
+	}
+}
+
+func acknowledgeStop(conn net.Conn) {
+	if conn.SetDeadline(time.Now().Add(time.Second)) == nil {
+		if _, err := conn.Write([]byte{0}); err == nil {
+			conn.Read(make([]byte, 1))
+		}
+	}
+}
+
 func control(conn net.Conn, tunnel uint64, activate func(request) (func(), error)) {
 	defer conn.Close()
 	if conn.SetDeadline(time.Now().Add(5*time.Second)) != nil {
 		return
 	}
 	var size uint32
-	if binary.Read(conn, binary.BigEndian, &size) != nil || size == 0 || size > 1<<20 {
+	if binary.Read(conn, binary.BigEndian, &size) != nil || size > 1<<20 {
+		return
+	}
+	if size == 0 {
+		acknowledgeStop(conn)
 		return
 	}
 	data := make([]byte, size)
@@ -45,10 +70,6 @@ func control(conn net.Conn, tunnel uint64, activate func(request) (func(), error
 	_, err = io.ReadFull(conn, end[:])
 	stop()
 	if err == nil && end[0] == 0 {
-		if conn.SetDeadline(time.Now().Add(time.Second)) == nil {
-			if _, err := conn.Write([]byte{0}); err == nil {
-				conn.Read(end[:])
-			}
-		}
+		acknowledgeStop(conn)
 	}
 }

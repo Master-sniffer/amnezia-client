@@ -135,12 +135,13 @@ WindowsDirect::Session::start(quint64 tunnel, quint64 uplink, const QString &pro
     if (json.size() > 1024 * 1024) {
         return {};
     }
-    const auto name = QStringLiteral("\\\\.\\pipe\\AmneziaVPN-Direct-%1").arg(tunnel).toStdWString();
-    const auto pipe = openPipe(name);
+    const auto name = QStringLiteral("\\\\.\\pipe\\AmneziaVPN-Direct-%1").arg(tunnel);
+    const auto pipe = openPipe(name.toStdWString());
     if (pipe == INVALID_HANDLE_VALUE) {
         return {};
     }
     auto session = std::make_unique<Session>();
+    session->m_name = name;
     session->m_server = trustedServer(pipe, program);
     if (!session->m_server || !session->socket.setSocketDescriptor(reinterpret_cast<qintptr>(pipe))) {
         CloseHandle(pipe);
@@ -170,8 +171,22 @@ bool WindowsDirect::Session::stop()
         if (exchange(socket, QByteArray(1, 0), 0)) {
             return true;
         }
-    } else if (socket.bytesAvailable() && socket.read(1) == QByteArray(1, 0)) {
+        socket.abort();
+    }
+    if (WaitForSingleObject(m_server, 250) == WAIT_OBJECT_0) {
         return true;
     }
-    return WaitForSingleObject(m_server, 250) == WAIT_OBJECT_0;
+
+    const auto pipe = openPipe(m_name.toStdWString());
+    if (pipe == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    ULONG pid = 0;
+    QLocalSocket probe;
+    if (!GetNamedPipeServerProcessId(pipe, &pid) || !pid || pid != GetProcessId(m_server)
+        || !probe.setSocketDescriptor(reinterpret_cast<qintptr>(pipe))) {
+        CloseHandle(pipe);
+        return false;
+    }
+    return exchange(probe, QByteArray(sizeof(quint32), 0), 0);
 }

@@ -30,20 +30,12 @@ func listen(m *Mux, luid uint64) io.Closer {
 	pipe := &commandPipe{listener, cancel, make(chan struct{})}
 	go func() {
 		defer close(pipe.done)
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
+		serve(ctx, listener, luid, func(req request) (func(), error) {
+			if err := checkUplink(req.Uplink); err != nil {
+				return nil, err
 			}
-			unregister := context.AfterFunc(ctx, func() { conn.Close() })
-			control(conn, luid, func(req request) (func(), error) {
-				if err := checkUplink(req.Uplink); err != nil {
-					return nil, err
-				}
-				return m.activate(&policy{resolve: resolver(req.Applications), dial: uplink(req.Uplink).dial})
-			})
-			unregister()
-		}
+			return m.activate(&policy{resolve: resolver(req.Applications), dial: uplink(req.Uplink).dial})
+		})
 	}()
 	return pipe
 }
