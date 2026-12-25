@@ -1,4 +1,5 @@
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 $mode = $env:AMNEZIA_TEST_ACTION
 if ($mode -eq 'driver') {
     $drivers = @(Get-WindowsDriver -Online -All | Where-Object { [IO.Path]::GetFileName($_.OriginalFileName) -ieq 'wintun.inf' })

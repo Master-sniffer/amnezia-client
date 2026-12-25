@@ -40,9 +40,9 @@ def stage_wintun(directory):
     with recipe_archive("wintun", "https://www.wintun.net/builds/wintun-{}.zip") as package:
         dll = directory / "wintun.dll"
         dll.write_bytes(package.read("wintun/bin/amd64/wintun.dll"))
-    subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-                    "if ((Get-AuthenticodeSignature .\\wintun.dll).Status -ne 'Valid') "
-                    "{ throw 'Invalid Wintun signature' }"], cwd=directory, check=True)
+    subprocess.run(["pwsh.exe", "-NoProfile", "-NonInteractive", "-Command",
+                    "$ErrorActionPreference = 'Stop'; $s = Get-AuthenticodeSignature .\\wintun.dll; "
+                    "if ($s.Status -ne 'Valid') { throw $s.StatusMessage }"], cwd=directory, check=True)
 
 
 def stage_xray(directory):
@@ -91,6 +91,7 @@ def main():
     if (os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("AMNEZIA_TEST_RUNNER") != "github-hosted"
             or os.environ.get("RUNNER_OS") != "Windows" or os.environ.get("RUNNER_ARCH") != "X64"):
         raise RuntimeError("Requires a disposable GitHub-hosted Windows x64 runner")
+    os.environ.pop("PSModulePath", None)
     with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as temp:
         directory = Path(temp)
         stage_wintun(directory)
