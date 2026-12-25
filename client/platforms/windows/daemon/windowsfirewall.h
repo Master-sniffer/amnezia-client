@@ -51,13 +51,14 @@ class WindowsFirewall final : public QObject {
   bool disablePeerTraffic(const QString& pubkey);
   bool disableKillSwitch();
   bool allowAllTraffic();
-  bool allowTrafficRange(const QStringList& ranges);
+  bool allowTrafficRange(const QStringList &ranges, bool strict, bool append = false);
 
- private:
+  private:
   static bool initSublayer();
   WindowsFirewall(HANDLE session, QObject* parent);
   void updateGatewayDiscovery(quint64 interfaceLuid);
   bool clearGatewayRules();
+  bool deleteRules(const QList<uint64_t> &rules);
   template<typename Install> bool updateRules(bool replace, Install install);
   HANDLE m_sessionHandle;
   HANDLE m_directSession = nullptr;
@@ -67,11 +68,14 @@ class WindowsFirewall final : public QObject {
   QWinEventNotifier *m_gatewayNotifier = nullptr;
   QHostAddress m_gatewayAddress;
   bool m_init = false;
+  bool m_interfaceRulesInstalled = false;
   QList<uint64_t> m_activeRules;
+  QList<uint64_t> m_rangeRules;
+  QStringList m_allowedRanges;
   QMultiMap<QString, uint64_t> m_peerRules;
 
   bool addInterfaceRules(int vpnAdapterIndex, bool allowService);
-  bool addPeerRules(const InterfaceConfig &config);
+  bool addPeerRules(const InterfaceConfig &config, quint64 dnsInterface = 0);
   bool allowXrayPeer(const QHostAddress &address, int uplinkIndex, const QString &peer);
   bool allowTrafficForAppOnAll(const QString& exePath, int weight,
                                const QString& title);
@@ -82,8 +86,8 @@ class WindowsFirewall final : public QObject {
   bool blockTrafficOnPort(uint port, uint8_t weight, const QString& title);
   bool allowTrafficTo(const IPAddress& addr, int weight, const QString& title,
                       const QString& peer = QString());
-  bool allowTrafficTo(const QHostAddress& targetIP, uint port, int weight,
-                      const QString& title, const QString& peer = QString());
+  bool allowTrafficTo(const QHostAddress &targetIP, uint port, int weight, const QString &title,
+                      const QString &peer = QString(), quint64 dnsInterface = 0);
   bool allowTrafficOfAdapter(int networkAdapter, uint8_t weight,
                              const QString& title);
   bool allowDHCPTraffic(uint8_t weight, const QString& title);

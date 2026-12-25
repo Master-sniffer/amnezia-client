@@ -3,7 +3,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 #include "windowsfirewall.h"
-#include "windowsxraytransition.h"
+#include "windowsroutingfilters.h"
 
 #include "winsock.h"
 #include <Ws2tcpip.h>
@@ -18,7 +18,6 @@
 #include <optional>
 #include <qaccessible.h>
 #include <qassert.h>
-#include <sddl.h>
 #include <stdio.h>
 #include <windows.h>
 
@@ -59,33 +58,6 @@ constexpr uint8_t LOW_WEIGHT = 0;
 constexpr uint8_t MED_WEIGHT = 7;
 constexpr uint8_t HIGH_WEIGHT = 13;
 constexpr uint8_t MAX_WEIGHT = 15;
-
-template<typename Install> bool withSystemUplink(const QString &program, quint64 uplink, Install install)
-{
-    FWP_BYTE_BLOB *app = nullptr;
-    if (FwpmGetAppIdFromFileName0(reinterpret_cast<LPCWSTR>(program.utf16()), &app) != ERROR_SUCCESS) {
-        return false;
-    }
-    const auto freeApp = qScopeGuard([&] { FwpmFreeMemory0(reinterpret_cast<void **>(&app)); });
-    PSECURITY_DESCRIPTOR descriptor = nullptr;
-    ULONG size = 0;
-    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;0x1;;;SY)", SDDL_REVISION_1, &descriptor, &size)) {
-        return false;
-    }
-    const auto freeDescriptor = qScopeGuard([&] { LocalFree(descriptor); });
-    FWP_BYTE_BLOB system { size, static_cast<UINT8 *>(descriptor) };
-    FWPM_FILTER_CONDITION0 conditions[4] {};
-    conditions[0].fieldKey = FWPM_CONDITION_ALE_APP_ID;
-    conditions[0].conditionValue.type = FWP_BYTE_BLOB_TYPE;
-    conditions[0].conditionValue.byteBlob = app;
-    conditions[1].fieldKey = FWPM_CONDITION_ALE_USER_ID;
-    conditions[1].conditionValue.type = FWP_SECURITY_DESCRIPTOR_TYPE;
-    conditions[1].conditionValue.sd = &system;
-    conditions[2].fieldKey = FWPM_CONDITION_IP_NEXTHOP_INTERFACE;
-    conditions[2].conditionValue.type = FWP_UINT64;
-    conditions[2].conditionValue.uint64 = &uplink;
-    return install(conditions);
-}
 
 template<typename Install> bool startDynamicFilters(HANDLE &handle, Install install)
 {
@@ -250,6 +222,18 @@ bool WindowsFirewall::initSublayer() {
                         L"DNS filters for split tunneling");
 }
 
+bool WindowsFirewall::deleteRules(const QList<uint64_t> &rules)
+{
+    for (const auto id : rules) {
+        const auto result = FwpmFilterDeleteById0(m_sessionHandle, id);
+        if (result != ERROR_SUCCESS && result != FWP_E_FILTER_NOT_FOUND) {
+            logger.error() << "Failed to delete firewall filter" << id << result;
+            return false;
+        }
+    }
+    return true;
+}
+
 template<typename Install> bool WindowsFirewall::updateRules(bool replace, Install install)
 {
     auto result = FwpmTransactionBegin0(m_sessionHandle, 0);
@@ -260,24 +244,24 @@ template<typename Install> bool WindowsFirewall::updateRules(bool replace, Insta
 
     const auto previousActive = m_activeRules;
     const auto previousPeers = m_peerRules;
+    const bool previousInterface = m_interfaceRulesInstalled;
     auto rollback = qScopeGuard([&] {
         FwpmTransactionAbort0(m_sessionHandle);
         m_activeRules = previousActive;
         m_peerRules = previousPeers;
+        m_interfaceRulesInstalled = previousInterface;
     });
 
     if (replace) {
         auto previous = previousActive;
         previous.append(previousPeers.values());
-        for (const auto id : std::as_const(previous)) {
-            result = FwpmFilterDeleteById0(m_sessionHandle, id);
-            if (result != ERROR_SUCCESS && result != FWP_E_FILTER_NOT_FOUND) {
-                logger.error() << "Failed to delete firewall filter" << id << result;
-                return false;
-            }
+        previous.append(m_rangeRules);
+        if (!deleteRules(previous)) {
+            return false;
         }
         m_activeRules.clear();
         m_peerRules.clear();
+        m_interfaceRulesInstalled = false;
     }
 
     if (!install()) {
@@ -289,6 +273,10 @@ template<typename Install> bool WindowsFirewall::updateRules(bool replace, Insta
         return false;
     }
     rollback.dismiss();
+    if (replace) {
+        m_rangeRules.clear();
+        m_allowedRanges.clear();
+    }
     return true;
 }
 
@@ -305,10 +293,14 @@ bool WindowsFirewall::addInterfaceRules(int vpnAdapterIndex, bool allowService)
         return false;
     }
 
-    return allowDHCPTraffic(MED_WEIGHT, "Allow DHCP Traffic") && allowHyperVTraffic(MAX_WEIGHT, "Allow Hyper-V Traffic")
-            && (!allowService || allowTrafficForAppOnAll(getCurrentPath(), MAX_WEIGHT, "Allow AmneziaVPN service"))
-            && blockTrafficOnPort(53, MED_WEIGHT, "Block all DNS")
-            && allowLoopbackTraffic(MED_WEIGHT, "Allow Loopback traffic on device %1");
+    if (!allowDHCPTraffic(MED_WEIGHT, "Allow DHCP Traffic") || !allowHyperVTraffic(MAX_WEIGHT, "Allow Hyper-V Traffic")
+        || (allowService && !allowTrafficForAppOnAll(getCurrentPath(), MAX_WEIGHT, "Allow AmneziaVPN service"))
+        || !blockTrafficOnPort(53, MED_WEIGHT, "Block all DNS")
+        || !allowLoopbackTraffic(MED_WEIGHT, "Allow Loopback traffic on device %1")) {
+        return false;
+    }
+    m_interfaceRulesInstalled = true;
+    return true;
 }
 
 bool WindowsFirewall::enableInterface(int vpnAdapterIndex, bool replaceExisting)
@@ -353,33 +345,43 @@ bool WindowsFirewall::enableLanBypass(const QList<IPAddress> &ranges)
 }
 
 // Allow unprotected traffic sent to the following address ranges.
-bool WindowsFirewall::allowTrafficRange(const QStringList& ranges) {
-  // Start the firewall transaction
-  auto result = FwpmTransactionBegin(m_sessionHandle, NULL);
-  if (result != ERROR_SUCCESS) {
-    disableKillSwitch();
-    return false;
-  }
-  auto cleanup = qScopeGuard([&] {
-      FwpmTransactionAbort0(m_sessionHandle);
-      disableKillSwitch();
-  });
-
-  for (const QString& addr : ranges) {
-    logger.debug() << "Allow killswitch exclude: " << addr;
-    if (!allowTrafficTo(QHostAddress(addr), HIGH_WEIGHT, "Allow killswitch bypass traffic")) {
-      return false;
+bool WindowsFirewall::allowTrafficRange(const QStringList &ranges, bool strict, bool append)
+{
+    auto nextRanges = append ? m_allowedRanges + ranges : ranges;
+    nextRanges.removeDuplicates();
+    QList<IPAddress> prefixes;
+    for (const auto &range : std::as_const(nextRanges)) {
+        const IPAddress prefix(range);
+        if (prefix.type() != QAbstractSocket::IPv4Protocol) {
+            return false;
+        }
+        prefixes.append(prefix);
     }
-  }
 
-  result = FwpmTransactionCommit0(m_sessionHandle);
-  if (result != ERROR_SUCCESS) {
-    logger.error() << "FwpmTransactionCommit0 failed with error:" << result;
-    return false;
-  }
-
-  cleanup.dismiss();
-  return true;
+    const bool addBaseline = strict && !m_interfaceRulesInstalled;
+    QList<uint64_t> nextRules;
+    if (!updateRules(false, [&] {
+            if (!deleteRules(m_rangeRules) || (addBaseline && !addInterfaceRules(-1, true))) {
+                return false;
+            }
+            const auto start = m_activeRules.size();
+            for (const auto &prefix : std::as_const(prefixes)) {
+                if (!allowTrafficTo(prefix, HIGH_WEIGHT, "Allow killswitch bypass traffic")) {
+                    return false;
+                }
+            }
+            nextRules = m_activeRules.mid(start);
+            m_activeRules.resize(start);
+            return true;
+        })) {
+        return false;
+    }
+    m_rangeRules = std::move(nextRules);
+    m_allowedRanges = std::move(nextRanges);
+    if (addBaseline) {
+        stopGatewayDiscovery();
+    }
+    return true;
 }
 
 bool WindowsFirewall::allowXrayPeer(const QHostAddress &address, int uplinkIndex, const QString &peer)
@@ -389,7 +391,7 @@ bool WindowsFirewall::allowXrayPeer(const QHostAddress &address, int uplinkIndex
         return false;
     }
     const auto program = QDir::toNativeSeparators(QCoreApplication::applicationFilePath());
-    return withSystemUplink(program, uplink.Value, [&](auto &conditions) {
+    return WindowsRoutingFilters::withSystemUplink(program, uplink.Value, [&](auto &conditions) {
         QByteArray bytes;
         conditions[3].fieldKey = FWPM_CONDITION_IP_REMOTE_ADDRESS;
         importAddress(address, conditions[3].conditionValue, &bytes);
@@ -412,8 +414,12 @@ bool WindowsFirewall::enableXrayTunnel(const InterfaceConfig &config, int vpnAda
         || !config.m_excludedAddresses.isEmpty()) {
         return false;
     }
+    NET_LUID tunnel {};
+    if (ConvertInterfaceIndexToLuid(vpnAdapterIndex, &tunnel) != NO_ERROR || !tunnel.Value) {
+        return false;
+    }
     if (!updateRules(true, [&] {
-            return addInterfaceRules(vpnAdapterIndex, false) && addPeerRules(config)
+            return addInterfaceRules(vpnAdapterIndex, false) && addPeerRules(config, tunnel.Value)
                     && allowXrayPeer(QHostAddress(config.m_serverIpv4AddrIn), uplinkIndex, config.m_serverPublicKey);
         })) {
         return false;
@@ -434,7 +440,7 @@ bool WindowsFirewall::enablePeerTraffic(const InterfaceConfig &config)
     return true;
 }
 
-bool WindowsFirewall::addPeerRules(const InterfaceConfig &config)
+bool WindowsFirewall::addPeerRules(const InterfaceConfig &config, quint64 dnsInterface)
 {
   // Build the firewall rules for this peer.
   logger.info() << "Enabling traffic for peer"
@@ -443,38 +449,19 @@ bool WindowsFirewall::addPeerRules(const InterfaceConfig &config)
                       "Block Internet", config.m_serverPublicKey)) {
     return false;
   }
-  if (!config.m_primaryDnsServer.isEmpty()) {
-    if (!allowTrafficTo(QHostAddress(config.m_primaryDnsServer), 53, HIGH_WEIGHT,
-                        "Allow DNS-Server", config.m_serverPublicKey)) {
-      return false;
-    }
-    // In some cases, we might configure a 2nd DNS server for IPv6, however
-    // this should probably be cleaned up by converting m_dnsServer into
-    // a QStringList instead.
-    if (config.m_primaryDnsServer == config.m_serverIpv4Gateway) {
-      if (!allowTrafficTo(QHostAddress(config.m_serverIpv6Gateway), 53,
-                          HIGH_WEIGHT, "Allow extra IPv6 DNS-Server",
-                          config.m_serverPublicKey)) {
-        return false;
+  for (const auto &dns : { config.m_primaryDnsServer, config.m_secondaryDnsServer }) {
+      if (dns.isEmpty()) {
+          continue;
       }
-    }
-  }
-
-  if (!config.m_secondaryDnsServer.isEmpty()) {
-    if (!allowTrafficTo(QHostAddress(config.m_secondaryDnsServer), 53, HIGH_WEIGHT,
-                        "Allow DNS-Server", config.m_serverPublicKey)) {
-      return false;
-    }
-    // In some cases, we might configure a 2nd DNS server for IPv6, however
-    // this should probably be cleaned up by converting m_dnsServer into
-    // a QStringList instead.
-    if (config.m_secondaryDnsServer == config.m_serverIpv4Gateway) {
-      if (!allowTrafficTo(QHostAddress(config.m_serverIpv6Gateway), 53,
-                          HIGH_WEIGHT, "Allow extra IPv6 DNS-Server",
-                          config.m_serverPublicKey)) {
-        return false;
+      if (!allowTrafficTo(QHostAddress(dns), 53, HIGH_WEIGHT, QStringLiteral("Allow DNS-Server"),
+                          config.m_serverPublicKey, dnsInterface)) {
+          return false;
       }
-    }
+      if (dns == config.m_serverIpv4Gateway && !config.m_serverIpv6Gateway.isEmpty()
+          && !allowTrafficTo(QHostAddress(config.m_serverIpv6Gateway), 53, HIGH_WEIGHT,
+                             QStringLiteral("Allow extra IPv6 DNS-Server"), config.m_serverPublicKey, dnsInterface)) {
+          return false;
+      }
   }
 
   for (const QString& dns : config.m_allowedDnsServers) {
@@ -694,67 +681,62 @@ bool WindowsFirewall::allowTrafficTo(const IPAddress& addr, int weight,
   return true;
 }
 
-bool WindowsFirewall::allowTrafficTo(const QHostAddress& targetIP, uint port,
-                                     int weight, const QString& title,
-                                     const QString& peer) {
-  bool isIPv4 = targetIP.protocol() == QAbstractSocket::IPv4Protocol;
-  GUID layerOut =
-      isIPv4 ? FWPM_LAYER_ALE_AUTH_CONNECT_V4 : FWPM_LAYER_ALE_AUTH_CONNECT_V6;
-  GUID layerIn = isIPv4 ? FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4
-                        : FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6;
+bool WindowsFirewall::allowTrafficTo(const QHostAddress &targetIP, uint port, int weight, const QString &title,
+                                     const QString &peer, quint64 dnsInterface)
+{
+    bool isIPv4 = targetIP.protocol() == QAbstractSocket::IPv4Protocol;
+    GUID layerOut = isIPv4 ? FWPM_LAYER_ALE_AUTH_CONNECT_V4 : FWPM_LAYER_ALE_AUTH_CONNECT_V6;
+    GUID layerIn = isIPv4 ? FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4 : FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6;
 
-  quint32_be ipBigEndian;
-  quint32 ip = targetIP.toIPv4Address();
-  qToBigEndian(ip, &ipBigEndian);
+    FWPM_FILTER_CONDITION0 conds[5] {};
+    conds[0].fieldKey = FWPM_CONDITION_IP_PROTOCOL;
+    conds[0].matchType = FWP_MATCH_EQUAL;
+    conds[0].conditionValue.type = FWP_UINT8;
+    conds[0].conditionValue.uint8 = (IPPROTO_UDP);
 
-  // Allow Traffic to IP with PORT using any protocol
-  FWPM_FILTER_CONDITION0 conds[4];
-  conds[0].fieldKey = FWPM_CONDITION_IP_PROTOCOL;
-  conds[0].matchType = FWP_MATCH_EQUAL;
-  conds[0].conditionValue.type = FWP_UINT8;
-  conds[0].conditionValue.uint8 = (IPPROTO_UDP);
+    conds[1].fieldKey = FWPM_CONDITION_IP_PROTOCOL;
+    conds[1].matchType = FWP_MATCH_EQUAL;
+    conds[1].conditionValue.type = FWP_UINT8;
+    conds[1].conditionValue.uint8 = IPPROTO_TCP;
 
-  conds[1].fieldKey = FWPM_CONDITION_IP_PROTOCOL;
-  conds[1].matchType = FWP_MATCH_EQUAL;
-  conds[1].conditionValue.type = FWP_UINT8;
-  conds[1].conditionValue.uint16 = (IPPROTO_TCP);
+    conds[2].fieldKey = FWPM_CONDITION_IP_REMOTE_PORT;
+    conds[2].matchType = FWP_MATCH_EQUAL;
+    conds[2].conditionValue.type = FWP_UINT16;
+    conds[2].conditionValue.uint16 = port;
 
-  conds[2].fieldKey = FWPM_CONDITION_IP_REMOTE_PORT;
-  conds[2].matchType = FWP_MATCH_EQUAL;
-  conds[2].conditionValue.type = FWP_UINT16;
-  conds[2].conditionValue.uint16 = port;
+    conds[3].fieldKey = FWPM_CONDITION_IP_REMOTE_ADDRESS;
+    conds[3].matchType = FWP_MATCH_EQUAL;
+    QByteArray buffer;
+    importAddress(targetIP, conds[3].conditionValue, &buffer);
 
-  conds[3].fieldKey = FWPM_CONDITION_IP_REMOTE_ADDRESS;
-  conds[3].matchType = FWP_MATCH_EQUAL;
-  QByteArray buffer;
-  // will hold v6 Addess bytes if present
-  importAddress(targetIP, conds[3].conditionValue, &buffer);
+    FWPM_FILTER0 filter {};
+    filter.filterCondition = conds;
+    filter.numFilterConditions = 4;
+    if (dnsInterface) {
+        conds[4].fieldKey = FWPM_CONDITION_IP_NEXTHOP_INTERFACE;
+        conds[4].conditionValue.type = FWP_UINT64;
+        conds[4].conditionValue.uint64 = &dnsInterface;
+        ++filter.numFilterConditions;
+    }
+    filter.action.type = FWP_ACTION_PERMIT;
+    filter.weight.type = FWP_UINT8;
+    filter.weight.uint8 = weight;
+    filter.subLayerKey = ST_FW_WINFW_BASELINE_SUBLAYER_KEY;
+    filter.flags = FWPM_FILTER_FLAG_CLEAR_ACTION_RIGHT; // Hard Permit!
 
-  // Assemble the Filter base
-  FWPM_FILTER0 filter;
-  memset(&filter, 0, sizeof(filter));
-  filter.filterCondition = conds;
-  filter.numFilterConditions = 4;
-  filter.action.type = FWP_ACTION_PERMIT;
-  filter.weight.type = FWP_UINT8;
-  filter.weight.uint8 = weight;
-  filter.subLayerKey = ST_FW_WINFW_BASELINE_SUBLAYER_KEY;
-  filter.flags = FWPM_FILTER_FLAG_CLEAR_ACTION_RIGHT;  // Hard Permit!
-
-  QString description("Permit traffic %1 %2 on port %3");
-  filter.layerKey = layerOut;
-  if (!enableFilter(&filter, title,
-                    description.arg("to").arg(targetIP.toString()).arg(port),
-                    peer)) {
-    return false;
-  }
-  filter.layerKey = layerIn;
-  if (!enableFilter(&filter, title,
-                    description.arg("from").arg(targetIP.toString()).arg(port),
-                    peer)) {
-    return false;
-  }
-  return true;
+    QString description("Permit traffic %1 %2 on port %3");
+    filter.layerKey = layerOut;
+    if (!enableFilter(&filter, title, description.arg("to").arg(targetIP.toString()).arg(port), peer)) {
+        return false;
+    }
+    if (dnsInterface) {
+        conds[4].fieldKey = FWPM_CONDITION_IP_LOCAL_INTERFACE;
+    }
+    filter.layerKey = layerIn;
+    if (!enableFilter(&filter, title, description.arg("from").arg(targetIP.toString()).arg(port), peer)) {
+        return false;
+    }
+    return true;
 }
 
 void WindowsFirewall::stopGatewayDiscovery()
@@ -780,31 +762,9 @@ bool WindowsFirewall::allowDirectRelay(const QString &program, quint64 uplink)
     if (m_directSession || !uplink || KillSwitch::instance()->isStrictKillSwitchEnabled()) {
         return false;
     }
-    return withSystemUplink(program, uplink, [&](auto &conditions) {
-        conditions[3].fieldKey = FWPM_CONDITION_IP_PROTOCOL;
-        conditions[3].conditionValue.type = FWP_UINT8;
-
-        return startDynamicFilters(m_directSession, [&](HANDLE engine) {
-            wchar_t name[] = L"AmneziaVPN Directly";
-            FWPM_FILTER0 filter {};
-            filter.displayData.name = name;
-            filter.action.type = FWP_ACTION_PERMIT;
-            filter.subLayerKey = ST_FW_WINFW_BASELINE_SUBLAYER_KEY;
-            filter.weight.type = FWP_UINT8;
-            filter.weight.uint8 = LOW_WEIGHT + 1;
-            filter.numFilterConditions = std::size(conditions);
-            filter.filterCondition = conditions;
-            for (const auto &layer : { FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWPM_LAYER_ALE_AUTH_CONNECT_V6 }) {
-                filter.layerKey = layer;
-                for (const auto protocol : { IPPROTO_TCP, IPPROTO_UDP }) {
-                    conditions[3].conditionValue.uint8 = static_cast<UINT8>(protocol);
-                    if (FwpmFilterAdd0(engine, &filter, nullptr, nullptr) != ERROR_SUCCESS) {
-                        return false;
-                    }
-                }
-            }
-            return true;
-        });
+    return startDynamicFilters(m_directSession, [&](HANDLE engine) {
+        return WindowsRoutingFilters::installDirectRelay(engine, ST_FW_WINFW_BASELINE_SUBLAYER_KEY, program, uplink,
+                                                         LOW_WEIGHT + 1);
     });
 }
 
@@ -821,8 +781,9 @@ bool WindowsFirewall::guardXrayTransition(bool enabled)
     if (m_xrayTransition) {
         return true;
     }
-    return startDynamicFilters(m_xrayTransition,
-                               [](HANDLE engine) { return WindowsXrayTransition::install(engine) == ERROR_SUCCESS; });
+    return startDynamicFilters(m_xrayTransition, [](HANDLE engine) {
+        return WindowsRoutingFilters::installTransition(engine) == ERROR_SUCCESS;
+    });
 }
 
 bool WindowsFirewall::clearGatewayRules()

@@ -5,7 +5,7 @@
 #ifdef Q_OS_WIN
     #include "xraywindowsroutes.h"
 
-    #include "../platforms/windows/daemon/windowsxraytransition.h"
+    #include "../platforms/windows/daemon/windowsroutingfilters.h"
     #include <QNetworkInterface>
     #include <QRandomGenerator>
     #include <QScopeGuard>
@@ -31,6 +31,20 @@ class XrayIpv6RoutePolicyTest : public QObject
         })")
                 .object();
     }
+
+#ifdef Q_OS_WIN
+    static NET_LUID loopbackLuid()
+    {
+        NET_LUID loopback {};
+        for (const auto &iface : QNetworkInterface::allInterfaces()) {
+            if (iface.flags().testFlag(QNetworkInterface::IsLoopBack)
+                && ConvertInterfaceIndexToLuid(iface.index(), &loopback) == NO_ERROR) {
+                return loopback;
+            }
+        }
+        return {};
+    }
+#endif
 
 private slots:
     void pinsOneReachablePeerWithoutChangingTheTlsName()
@@ -168,11 +182,17 @@ private slots:
     }
 
 #ifdef Q_OS_WIN
-    void nativeTransitionFiltersRollBackTogether()
+    void nativeRoutingFiltersRollBackTogether()
     {
         if (qgetenv("AMNEZIA_TEST_RUNNER") != "github-hosted" || qgetenv("GITHUB_ACTIONS") != "true") {
             QSKIP("Requires the disposable Windows routing job");
         }
+        wchar_t path[MAX_PATH];
+        const auto length = GetModuleFileNameW(nullptr, path, MAX_PATH);
+        QVERIFY(length > 0 && length < MAX_PATH);
+        const auto program = QString::fromWCharArray(path, int(length));
+        const auto loopback = loopbackLuid();
+        QVERIFY(loopback.Value != 0);
         FWPM_SESSION0 session {};
         session.flags = FWPM_SESSION_FLAG_DYNAMIC;
         HANDLE engine = nullptr;
@@ -180,7 +200,9 @@ private slots:
         const auto close = qScopeGuard([&] { FwpmEngineClose0(engine); });
         QCOMPARE(FwpmTransactionBegin0(engine, 0), DWORD(ERROR_SUCCESS));
         auto abort = qScopeGuard([&] { FwpmTransactionAbort0(engine); });
-        QCOMPARE(WindowsXrayTransition::install(engine), DWORD(ERROR_SUCCESS));
+        QCOMPARE(WindowsRoutingFilters::installTransition(engine), DWORD(ERROR_SUCCESS));
+        QVERIFY(WindowsRoutingFilters::installDirectRelay(engine, WindowsRoutingFilters::transitionKey, program,
+                                                          loopback.Value, 1));
         QCOMPARE(FwpmTransactionAbort0(engine), DWORD(ERROR_SUCCESS));
         abort.dismiss();
 
@@ -190,7 +212,8 @@ private slots:
                 FwpmFreeMemory0(reinterpret_cast<void **>(&sublayer));
             }
         });
-        QCOMPARE(FwpmSubLayerGetByKey0(engine, &WindowsXrayTransition::key, &sublayer), DWORD(FWP_E_SUBLAYER_NOT_FOUND));
+        QCOMPARE(FwpmSubLayerGetByKey0(engine, &WindowsRoutingFilters::transitionKey, &sublayer),
+                 DWORD(FWP_E_SUBLAYER_NOT_FOUND));
     }
 
     void nativeLoopbackRouteLifecycle()
@@ -198,13 +221,7 @@ private slots:
         if (qgetenv("AMNEZIA_TEST_RUNNER") != "github-hosted" || qgetenv("GITHUB_ACTIONS") != "true") {
             QSKIP("Requires the disposable Windows routing job");
         }
-        NET_LUID loopback {};
-        for (const auto &iface : QNetworkInterface::allInterfaces()) {
-            if (iface.flags().testFlag(QNetworkInterface::IsLoopBack)) {
-                QCOMPARE(ConvertInterfaceIndexToLuid(iface.index(), &loopback), DWORD(NO_ERROR));
-                break;
-            }
-        }
+        const auto loopback = loopbackLuid();
         QVERIFY(loopback.Value != 0);
         auto bytes = QHostAddress(QStringLiteral("2001:db8::")).toIPv6Address();
         for (int i = 4; i < 15; ++i) {

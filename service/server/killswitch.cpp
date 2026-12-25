@@ -199,26 +199,24 @@ bool KillSwitch::resetAllowedRange(const QStringList &ranges) {
         qCritical() << "IPC: invalid IP/CIDR in ranges, rejecting resetAllowedRange";
         return false;
     }
+#ifdef Q_OS_WIN
+    auto *firewall = WindowsFirewall::create(this);
+    return firewall && firewall->allowTrafficRange(ranges, isStrictKillSwitchEnabled());
+#else
     m_allowedRanges = ranges;
 
-#ifdef Q_OS_LINUX
+    #ifdef Q_OS_LINUX
     LinuxFirewall::setAnchorEnabled(LinuxFirewall::IPv4, QStringLiteral("110.allowNets"), true);
     LinuxFirewall::updateAllowNets(m_allowedRanges);
-#endif
+    #endif
 
-#ifdef Q_OS_MACOS
+    #ifdef Q_OS_MACOS
     MacOSFirewall::setAnchorEnabled(QStringLiteral("110.allowNets"), true);
     MacOSFirewall::setAnchorTable(QStringLiteral("110.allowNets"), true, QStringLiteral("allownets"), m_allowedRanges);
-#endif
-
-#ifdef Q_OS_WIN
-    if (isStrictKillSwitchEnabled()) {
-        WindowsFirewall::create(this)->enableInterface(-1);
-    }
-    WindowsFirewall::create(this)->allowTrafficRange(m_allowedRanges);
-#endif
+    #endif
 
     return true;
+#endif
 }
 
 bool KillSwitch::addAllowedRange(const QStringList &ranges) {
@@ -226,6 +224,10 @@ bool KillSwitch::addAllowedRange(const QStringList &ranges) {
         qCritical() << "IPC: invalid IP/CIDR in ranges, rejecting addAllowedRange";
         return false;
     }
+#ifdef Q_OS_WIN
+    auto *firewall = WindowsFirewall::create(this);
+    return firewall && firewall->allowTrafficRange(ranges, isStrictKillSwitchEnabled(), true);
+#else
     for (const QString &range : ranges) {
         if (!range.isEmpty() && !m_allowedRanges.contains(range)) {
             m_allowedRanges.append(range);
@@ -233,6 +235,7 @@ bool KillSwitch::addAllowedRange(const QStringList &ranges) {
     }
 
     return resetAllowedRange(m_allowedRanges);
+#endif
 }
 
 bool KillSwitch::enablePeerTraffic(const QJsonObject &configStr) {
