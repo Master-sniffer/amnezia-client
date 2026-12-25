@@ -127,7 +127,7 @@ void TestXrayCoreAccepts::initTestCase()
 {
     m_xray = qEnvironmentVariable("XRAY_BIN");
     if (m_xray.isEmpty() || !QFileInfo(m_xray).isExecutable())
-        QSKIP("Set XRAY_BIN to an xray v26.7.28 binary to run the core checks");
+        QSKIP("Set XRAY_BIN to an xray v26.10.31 binary to run the core checks");
     QVERIFY(m_dir.isValid());
 
     QProcess version;
@@ -135,8 +135,8 @@ void TestXrayCoreAccepts::initTestCase()
     QVERIFY(version.waitForFinished(30000));
     const QString firstLine = QString::fromUtf8(version.readAllStandardOutput()).section(QLatin1Char('\n'), 0, 0);
     qInfo().noquote() << "xray under test:" << firstLine;
-    if (!firstLine.contains(QLatin1String("26.7.28")))
-        qWarning().noquote() << "XRAY_BIN is not v26.7.28, results may differ from the VPS";
+    if (!firstLine.contains(QLatin1String("26.10.31")))
+        qWarning().noquote() << "XRAY_BIN is not v26.10.31, results may differ from the VPS";
 
     const QString prefix = m_dir.filePath(QStringLiteral("tls"));
     QProcess cert;
@@ -199,7 +199,12 @@ void TestXrayCoreAccepts::generatedConfigs()
 
     QJsonObject server = serverJson(c.srv);
     useLocalCertificate(server);
-    const QJsonObject client = clientJson(c.srv);
+    auto inputs = outboundInputs();
+    if (c.srv.security == QLatin1String("none")
+        || (c.srv.transport == QLatin1String("mkcp") && c.srv.security == QLatin1String("reality"))) {
+        inputs.serverAddress = QStringLiteral("192.168.1.10");
+    }
+    const QJsonObject client = clientJson(c.srv, inputs);
     const QString base = fileNameFor(c.name);
 
     const Run serverRun = xrayTest(server, base + QStringLiteral("_server"));
@@ -228,6 +233,8 @@ void TestXrayCoreAccepts::coreRejectsWhatWeRelyOn_data()
     QTest::newRow("cookie uplinkDataPlacement outside packet-up") << "cookie" << "only in packet-up";
     QTest::newRow("GET outside packet-up") << "get" << "GET only in packet-up";
     QTest::newRow("allowInsecure") << "insecure" << "allowInsecure";
+    QTest::newRow("unencrypted VLESS to a public address") << "publicUnencryptedVless"
+                                                           << "vless without TLS or other encryption is prohibited";
 }
 
 void TestXrayCoreAccepts::coreRejectsWhatWeRelyOn()
@@ -241,6 +248,8 @@ void TestXrayCoreAccepts::coreRejectsWhatWeRelyOn()
         XrayServerInboundInputs in = inboundInputs(srv);
         in.clients = QJsonArray { XrayServerConfig::makeClientEntry(clientId(), "xtls-rprx-vision-udp443") };
         config = srv.toServerInboundJson(in);
+    } else if (what == QLatin1String("publicUnencryptedVless")) {
+        config = clientJson(baseConfig("raw", "none", ""));
     } else {
         XrayServerConfig srv = baseConfig("xhttp", "tls", "");
         srv.xhttp.mode = QStringLiteral("Stream-one");

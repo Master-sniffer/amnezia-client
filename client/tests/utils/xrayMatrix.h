@@ -149,11 +149,12 @@ namespace xraytest
         return srv.toServerInboundJson(inboundInputs(srv));
     }
 
-    inline QJsonObject clientJson(const amnezia::XrayServerConfig &srv)
+    inline QJsonObject clientJson(const amnezia::XrayServerConfig &srv,
+                                  const amnezia::XrayClientOutboundInputs &inputs = outboundInputs())
     {
         amnezia::XrayProtocolConfig cfg;
         cfg.serverConfig = srv;
-        return cfg.toClientOutboundJson(outboundInputs());
+        return cfg.toClientOutboundJson(inputs);
     }
 
     inline QJsonObject firstInbound(const QJsonObject &config)
