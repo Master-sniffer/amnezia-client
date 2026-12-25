@@ -33,6 +33,7 @@ jobs:
               - 'client/core/protocols/windowsXray*'
               - 'client/core/protocols/xray*'
               - 'client/tests/windows/**'
+              - 'client/tests/testWindowsDirectSession.cpp'
               - 'client/tests/testXrayIpv6RoutePolicy.cpp'
               - 'service/server/CMakeLists.txt'
               - 'service/server/windowsappinclude*'
