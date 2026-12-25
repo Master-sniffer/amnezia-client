@@ -3,6 +3,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 #include "windowsfirewall.h"
+#include "windowsxraytransition.h"
 
 #include "winsock.h"
 #include <Ws2tcpip.h>
@@ -57,6 +58,44 @@ constexpr uint8_t LOW_WEIGHT = 0;
 constexpr uint8_t MED_WEIGHT = 7;
 constexpr uint8_t HIGH_WEIGHT = 13;
 constexpr uint8_t MAX_WEIGHT = 15;
+
+template<typename Install> bool startDynamicFilters(HANDLE &handle, Install install)
+{
+    if (handle) {
+        return false;
+    }
+    FWPM_SESSION0 session {};
+    session.flags = FWPM_SESSION_FLAG_DYNAMIC;
+    HANDLE engine = nullptr;
+    if (FwpmEngineOpen0(nullptr, RPC_C_AUTHN_WINNT, nullptr, &session, &engine) != ERROR_SUCCESS) {
+        return false;
+    }
+    auto close = qScopeGuard([&] { FwpmEngineClose0(engine); });
+    if (FwpmTransactionBegin0(engine, 0) != ERROR_SUCCESS) {
+        return false;
+    }
+    auto abort = qScopeGuard([&] { FwpmTransactionAbort0(engine); });
+    if (!install(engine) || FwpmTransactionCommit0(engine) != ERROR_SUCCESS) {
+        return false;
+    }
+    abort.dismiss();
+    handle = engine;
+    close.dismiss();
+    return true;
+}
+
+bool closeDynamicFilters(HANDLE &handle)
+{
+    if (handle) {
+        const auto result = FwpmEngineClose0(handle);
+        if (result != ERROR_SUCCESS) {
+            logger.error() << "Failed to close firewall session" << result;
+            return false;
+        }
+        handle = nullptr;
+    }
+    return true;
+}
 
 bool ensureSublayer(HANDLE wfp, const GUID& key, const wchar_t* name,
                     const wchar_t* description) {
@@ -132,7 +171,8 @@ WindowsFirewall* WindowsFirewall::create(QObject* parent) {
   }
   logger.debug() << "Filter engine opened successfully.";
   if (!initSublayer()) {
-    return nullptr;
+      FwpmEngineClose0(engineHandle);
+      return nullptr;
   }
   s_instance = new WindowsFirewall(engineHandle, parent);
   return s_instance;
@@ -144,11 +184,12 @@ WindowsFirewall::WindowsFirewall(HANDLE session, QObject* parent)
 }
 
 WindowsFirewall::~WindowsFirewall() {
+    guardXrayTransition(false);
     stopDirectRelay();
     stopGatewayDiscovery();
   MZ_COUNT_DTOR(WindowsFirewall);
   if (m_sessionHandle != INVALID_HANDLE_VALUE) {
-    CloseHandle(m_sessionHandle);
+      FwpmEngineClose0(m_sessionHandle);
   }
 }
 
@@ -708,68 +749,52 @@ bool WindowsFirewall::allowDirectRelay(const QString &program, quint64 uplink)
     conditions[3].fieldKey = FWPM_CONDITION_IP_PROTOCOL;
     conditions[3].conditionValue.type = FWP_UINT8;
 
-    FWPM_SESSION0 session {};
-    session.flags = FWPM_SESSION_FLAG_DYNAMIC;
-    HANDLE engine = nullptr;
-    if (FwpmEngineOpen0(nullptr, RPC_C_AUTHN_WINNT, nullptr, &session, &engine) != ERROR_SUCCESS) {
-        return false;
-    }
-    auto close = qScopeGuard([&] { FwpmEngineClose0(engine); });
-    if (FwpmTransactionBegin0(engine, 0) != ERROR_SUCCESS) {
-        return false;
-    }
-    auto abort = qScopeGuard([&] { FwpmTransactionAbort0(engine); });
-    wchar_t name[] = L"AmneziaVPN Directly";
-    FWPM_FILTER0 filter {};
-    filter.displayData.name = name;
-    filter.action.type = FWP_ACTION_PERMIT;
-    filter.subLayerKey = ST_FW_WINFW_BASELINE_SUBLAYER_KEY;
-    filter.weight.type = FWP_UINT8;
-    filter.weight.uint8 = LOW_WEIGHT + 1;
-    filter.numFilterConditions = std::size(conditions);
-    filter.filterCondition = conditions;
-    for (const auto &layer : { FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWPM_LAYER_ALE_AUTH_CONNECT_V6 }) {
-        filter.layerKey = layer;
-        for (const auto protocol : { IPPROTO_TCP, IPPROTO_UDP }) {
-            conditions[3].conditionValue.uint8 = static_cast<UINT8>(protocol);
-            if (FwpmFilterAdd0(engine, &filter, nullptr, nullptr) != ERROR_SUCCESS) {
-                return false;
+    return startDynamicFilters(m_directSession, [&](HANDLE engine) {
+        wchar_t name[] = L"AmneziaVPN Directly";
+        FWPM_FILTER0 filter {};
+        filter.displayData.name = name;
+        filter.action.type = FWP_ACTION_PERMIT;
+        filter.subLayerKey = ST_FW_WINFW_BASELINE_SUBLAYER_KEY;
+        filter.weight.type = FWP_UINT8;
+        filter.weight.uint8 = LOW_WEIGHT + 1;
+        filter.numFilterConditions = std::size(conditions);
+        filter.filterCondition = conditions;
+        for (const auto &layer : { FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWPM_LAYER_ALE_AUTH_CONNECT_V6 }) {
+            filter.layerKey = layer;
+            for (const auto protocol : { IPPROTO_TCP, IPPROTO_UDP }) {
+                conditions[3].conditionValue.uint8 = static_cast<UINT8>(protocol);
+                if (FwpmFilterAdd0(engine, &filter, nullptr, nullptr) != ERROR_SUCCESS) {
+                    return false;
+                }
             }
         }
-    }
-    if (FwpmTransactionCommit0(engine) != ERROR_SUCCESS) {
-        return false;
-    }
-    abort.dismiss();
-    m_directSession = engine;
-    close.dismiss();
-    return true;
+        return true;
+    });
 }
 
 bool WindowsFirewall::stopDirectRelay()
 {
-    if (m_directSession) {
-        const auto result = FwpmEngineClose0(m_directSession);
-        if (result != ERROR_SUCCESS) {
-            logger.error() << "Failed to close Directly firewall session" << result;
-            return false;
-        }
+    return closeDynamicFilters(m_directSession);
+}
+
+bool WindowsFirewall::guardXrayTransition(bool enabled)
+{
+    if (!enabled) {
+        return closeDynamicFilters(m_xrayTransition);
     }
-    m_directSession = nullptr;
-    return true;
+    if (m_xrayTransition) {
+        return true;
+    }
+    return startDynamicFilters(m_xrayTransition,
+                               [](HANDLE engine) { return WindowsXrayTransition::install(engine) == ERROR_SUCCESS; });
 }
 
 bool WindowsFirewall::clearGatewayRules()
 {
-    if (m_gatewaySession) {
-        const auto result = FwpmEngineClose0(m_gatewaySession);
-        if (result != ERROR_SUCCESS) {
-            logger.error() << "Failed to close gateway discovery session" << result;
-            return false;
-        }
-        m_gatewaySession = nullptr;
-        m_gatewayAddress.clear();
+    if (!closeDynamicFilters(m_gatewaySession)) {
+        return false;
     }
+    m_gatewayAddress.clear();
     return true;
 }
 
@@ -930,28 +955,20 @@ void WindowsFirewall::updateGatewayDiscovery(quint64 interfaceLuid)
     std::copy_n(nextHop.s6_addr + 13, 3, multicast.s6_addr + 13);
     const auto linkLocal = gatewayLinkLocalAddress(*gateway);
     const auto luid = gateway->InterfaceLuid.Value;
-    FWPM_SESSION0 session {};
-    session.flags = FWPM_SESSION_FLAG_DYNAMIC;
-    HANDLE engine = nullptr;
-    if (FwpmEngineOpen0(nullptr, RPC_C_AUTHN_WINNT, nullptr, &session, &engine) != ERROR_SUCCESS) {
-        return;
-    }
-    constexpr UINT16 solicitation = 135;
-    constexpr UINT16 advertisement = 136;
-    const auto allowResponse = [&](const IN6_ADDR &remote) {
-        return addDiscoveryRule(engine, luid, FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6, solicitation, remote)
-                && addDiscoveryRule(engine, luid, FWPM_LAYER_ALE_AUTH_CONNECT_V6, advertisement, remote);
-    };
-    if (FwpmTransactionBegin0(engine, 0) != ERROR_SUCCESS
-        || !addDiscoveryRule(engine, luid, FWPM_LAYER_ALE_AUTH_CONNECT_V6, solicitation, multicast)
-        || !addDiscoveryRule(engine, luid, FWPM_LAYER_ALE_AUTH_CONNECT_V6, solicitation, nextHop)
-        || !allowResponse(nextHop) || (linkLocal && !allowResponse(*linkLocal))
-        || FwpmTransactionCommit0(engine) != ERROR_SUCCESS) {
+    if (!startDynamicFilters(m_gatewaySession, [&](HANDLE engine) {
+            constexpr UINT16 solicitation = 135;
+            constexpr UINT16 advertisement = 136;
+            const auto allowResponse = [&](const IN6_ADDR &remote) {
+                return addDiscoveryRule(engine, luid, FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6, solicitation, remote)
+                        && addDiscoveryRule(engine, luid, FWPM_LAYER_ALE_AUTH_CONNECT_V6, advertisement, remote);
+            };
+            return addDiscoveryRule(engine, luid, FWPM_LAYER_ALE_AUTH_CONNECT_V6, solicitation, multicast)
+                    && addDiscoveryRule(engine, luid, FWPM_LAYER_ALE_AUTH_CONNECT_V6, solicitation, nextHop)
+                    && allowResponse(nextHop) && (!linkLocal || allowResponse(*linkLocal));
+        })) {
         logger.error() << "Failed to enable gateway discovery";
-        FwpmEngineClose0(engine);
         return;
     }
-    m_gatewaySession = engine;
     m_gatewayAddress = address;
 }
 

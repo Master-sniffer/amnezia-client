@@ -3,6 +3,8 @@
 
 #ifdef Q_OS_WIN
     #include "xraywindowsroutes.h"
+
+    #include "../platforms/windows/daemon/windowsxraytransition.h"
     #include <QNetworkInterface>
     #include <QRandomGenerator>
     #include <QScopeGuard>
@@ -37,6 +39,31 @@ private slots:
     }
 
 #ifdef Q_OS_WIN
+    void nativeTransitionFiltersRollBackTogether()
+    {
+        if (qgetenv("AMNEZIA_TEST_RUNNER") != "github-hosted" || qgetenv("GITHUB_ACTIONS") != "true") {
+            QSKIP("Requires the disposable Windows routing job");
+        }
+        FWPM_SESSION0 session {};
+        session.flags = FWPM_SESSION_FLAG_DYNAMIC;
+        HANDLE engine = nullptr;
+        QCOMPARE(FwpmEngineOpen0(nullptr, RPC_C_AUTHN_WINNT, nullptr, &session, &engine), DWORD(ERROR_SUCCESS));
+        const auto close = qScopeGuard([&] { FwpmEngineClose0(engine); });
+        QCOMPARE(FwpmTransactionBegin0(engine, 0), DWORD(ERROR_SUCCESS));
+        auto abort = qScopeGuard([&] { FwpmTransactionAbort0(engine); });
+        QCOMPARE(WindowsXrayTransition::install(engine), DWORD(ERROR_SUCCESS));
+        QCOMPARE(FwpmTransactionAbort0(engine), DWORD(ERROR_SUCCESS));
+        abort.dismiss();
+
+        FWPM_SUBLAYER0 *sublayer = nullptr;
+        const auto release = qScopeGuard([&] {
+            if (sublayer) {
+                FwpmFreeMemory0(reinterpret_cast<void **>(&sublayer));
+            }
+        });
+        QCOMPARE(FwpmSubLayerGetByKey0(engine, &WindowsXrayTransition::key, &sublayer), DWORD(FWP_E_SUBLAYER_NOT_FOUND));
+    }
+
     void nativeLoopbackRouteLifecycle()
     {
         if (qgetenv("AMNEZIA_TEST_RUNNER") != "github-hosted" || qgetenv("GITHUB_ACTIONS") != "true") {

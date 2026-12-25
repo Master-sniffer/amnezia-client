@@ -259,7 +259,7 @@ if(NOT ANDROID)
     target_include_directories(test_xray_ipv6_route_policy PRIVATE ../../service/server)
     target_link_libraries(test_xray_ipv6_route_policy PRIVATE Qt6::Network Qt6::Test)
     if(WIN32)
-        target_link_libraries(test_xray_ipv6_route_policy PRIVATE iphlpapi ws2_32)
+        target_link_libraries(test_xray_ipv6_route_policy PRIVATE iphlpapi ws2_32 fwpuclnt)
     endif()
 
     add_executable(test_favorite_locations_restore

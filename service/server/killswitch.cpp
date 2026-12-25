@@ -338,8 +338,8 @@ bool KillSwitch::enablePeerTraffic(const QJsonObject &configStr) {
     if (config.m_xrayOwnerToken > 0 && !splitTunnelActive) {
         return false;
     }
-    if (config.m_xrayFullTunnel && !Xray::getInstance().enableFullTunnelRoutes(config.m_xrayOwnerToken, resolvers)) {
-        qCritical() << "Failed to activate full Xray tunnel with IPv6";
+    if (config.m_xrayOwnerToken > 0 && !Xray::getInstance().finishTunnel(config.m_xrayOwnerToken, resolvers)) {
+        qCritical() << "Failed to activate Windows Xray tunnel";
         return false;
     }
 #endif

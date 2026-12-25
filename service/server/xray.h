@@ -8,6 +8,7 @@
     #include <QByteArray>
     #include <QHostAddress>
     #include <QPair>
+    #include <QTimer>
     #include <atomic>
 #endif
 
@@ -32,7 +33,7 @@ public:
     qint64 startTunnel(const QString &config, const QHostAddress &peer);
     int tunnelUplink(qint64 token, const QHostAddress &peer) const;
     int prepareTunnel(qint64 token, bool fullTunnel);
-    bool enableFullTunnelRoutes(qint64 token, const QList<QHostAddress> &resolvers);
+    bool finishTunnel(qint64 token, const QList<QHostAddress> &resolvers);
     bool configureTunnelDns(qint64 token, const QList<QHostAddress> &resolvers);
     bool ownTunnelKillSwitch(qint64 token);
     bool reserveForAppInclude(quint16 port, const QString &username, const QString &password, bool renew = false);
@@ -51,12 +52,17 @@ private:
     qint64 m_lastToken = 0;
     bool m_sockCallbackRegistered = false;
 #ifdef Q_OS_WIN
+    Xray();
     bool prepareAppIncludeSockets(bool ipv6);
     bool stopWindowsEngine(qint64 nextTunnelToken);
+    bool guardTransition(bool enabled);
+    QTimer m_tunnelWatchdog;
     QByteArray m_appIncludeReservation;
     QHostAddress m_tunnelPeer;
     quint64 m_tunnelUplinkLuid = 0;
     bool m_tunnelKillSwitch = false;
+    bool m_transitionGuarded = false;
+    bool m_tunnelReady = false;
     bool m_tunnelDns = false;
     XrayIpv6RoutePolicy::TunnelMode m_windowsTunnelMode = XrayIpv6RoutePolicy::TunnelMode::Unset;
     QPair<QString, QHostAddress> m_appIncludePin;

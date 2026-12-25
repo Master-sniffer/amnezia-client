@@ -36,6 +36,7 @@
 
     #include "killswitch.h"
     #include "platforms/windows/daemon/windowsdaemon.h"
+    #include "platforms/windows/daemon/windowsfirewall.h"
     #include "router_win.h"
     #include "xrayipv6routepolicy.h"
 #endif
@@ -231,6 +232,29 @@ qint64 Xray::currentToken() const
 }
 
 #ifdef Q_OS_WIN
+Xray::Xray()
+{
+    m_tunnelWatchdog.setSingleShot(true);
+    QObject::connect(&m_tunnelWatchdog, &QTimer::timeout, [this] {
+        if (!m_tunnelPeer.isNull() && !stopWindowsEngine(0)) {
+            qWarning() << "Failed to clean up an incomplete Windows Xray transition";
+        }
+    });
+}
+
+bool Xray::guardTransition(bool enabled)
+{
+    if (m_transitionGuarded == enabled) {
+        return true;
+    }
+    auto *firewall = WindowsFirewall::create(KillSwitch::instance());
+    if (!firewall || !firewall->guardXrayTransition(enabled)) {
+        return false;
+    }
+    m_transitionGuarded = enabled;
+    return true;
+}
+
 bool Xray::stopWindowsEngine(qint64 nextTunnelToken)
 {
     if (!m_appIncludeReservation.isEmpty()) {
@@ -240,9 +264,18 @@ bool Xray::stopWindowsEngine(qint64 nextTunnelToken)
         return true;
     }
 
+    if (!m_tunnelPeer.isNull()) {
+        m_tunnelWatchdog.start(5000);
+    }
     const auto ownerToken = m_currentToken;
-    if (!WindowsDaemon::instance()->releaseXraySplitTunnel(ownerToken)
-        || !RouterWin::Instance().disableXrayRoutes(ownerToken)) {
+    if (!WindowsDaemon::instance()->releaseXraySplitTunnel(ownerToken)) {
+        return false;
+    }
+    if (nextTunnelToken > 0 && !m_tunnelPeer.isNull()
+        && (m_tunnelKillSwitch || KillSwitch::instance()->isStrictKillSwitchEnabled()) && !guardTransition(true)) {
+        return false;
+    }
+    if (!RouterWin::Instance().disableXrayRoutes(ownerToken)) {
         return false;
     }
     if (!stopXray()) {
@@ -259,6 +292,11 @@ bool Xray::stopWindowsEngine(qint64 nextTunnelToken)
     if (!RouterWin::Instance().releaseXrayGuard(ownerToken, nextTunnelToken)) {
         return false;
     }
+    if (!nextTunnelToken && !guardTransition(false)) {
+        return false;
+    }
+    m_tunnelWatchdog.stop();
+    m_tunnelReady = false;
     m_tunnelPeer.clear();
     m_tunnelUplinkLuid = 0;
     m_windowsTunnelMode = XrayIpv6RoutePolicy::TunnelMode::Unset;
@@ -323,6 +361,7 @@ qint64 Xray::startTunnel(const QString &config, const QHostAddress &peer)
     }
     m_currentToken = token;
     m_tunnelPeer = peer;
+    m_tunnelWatchdog.start(30000);
     m_defaultIfaceIdx = uplinkIndex;
     m_tunnelUplinkLuid = uplink.Value;
     if (!RouterWin::Instance().blockXrayIpv6(token) || !startXray(config)) {
@@ -350,17 +389,28 @@ int Xray::prepareTunnel(qint64 token, bool fullTunnel)
     using namespace XrayIpv6RoutePolicy;
     const auto mode = fullTunnel ? TunnelMode::Full : TunnelMode::Legacy;
     const auto uplink = tunnelUplink(token, m_tunnelPeer);
-    if (uplink <= 0 || !canPrepareMode(m_windowsTunnelMode, mode)) {
+    if (m_tunnelReady || uplink <= 0 || !canPrepareMode(m_windowsTunnelMode, mode)) {
         return -1;
     }
     m_windowsTunnelMode = mode;
     return RouterWin::Instance().prepareXrayTun(token, uplink, fullTunnel);
 }
 
-bool Xray::enableFullTunnelRoutes(qint64 token, const QList<QHostAddress> &resolvers)
+bool Xray::finishTunnel(qint64 token, const QList<QHostAddress> &resolvers)
 {
-    return tunnelUplink(token, m_tunnelPeer) > 0 && m_windowsTunnelMode == XrayIpv6RoutePolicy::TunnelMode::Full
-            && RouterWin::Instance().enableXrayRoutes(token, resolvers);
+    using namespace XrayIpv6RoutePolicy;
+    if (m_tunnelReady || tunnelUplink(token, m_tunnelPeer) <= 0 || m_windowsTunnelMode == TunnelMode::Unset) {
+        return false;
+    }
+    if (m_windowsTunnelMode == TunnelMode::Full && !RouterWin::Instance().enableXrayRoutes(token, resolvers)) {
+        return false;
+    }
+    if (!guardTransition(false)) {
+        return false;
+    }
+    m_tunnelWatchdog.stop();
+    m_tunnelReady = true;
+    return true;
 }
 
 bool Xray::configureTunnelDns(qint64 token, const QList<QHostAddress> &resolvers)
