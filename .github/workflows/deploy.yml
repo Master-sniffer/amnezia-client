@@ -15,12 +15,26 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       recipes_changed: ${{ steps.filter.outputs.recipes }}
+      windows_routing: ${{ steps.filter.outputs.windows_routing }}
     steps:
       - uses: actions/checkout@v4
       - uses: dorny/paths-filter@v3
         id: filter
         with:
           filters: |
+            windows_routing:
+              - '.github/workflows/deploy.yml'
+              - 'client/platforms/windows/**'
+              - 'client/core/protocols/windowsAppInclude*'
+              - 'client/core/protocols/xray*'
+              - 'client/tests/windows/**'
+              - 'service/server/windowsappinclude*'
+              - 'service/server/xray*'
+              - 'service/server/router_win*'
+              - 'service/server/killswitch.cpp'
+              - 'cmake/util/windows_include*'
+              - 'recipes/windows-direct/**'
+              - 'deploy/build.bat'
             recipes:
               - 'recipes/**'
               - 'conanfile.py'
@@ -185,6 +199,7 @@ jobs:
     needs: Bake-Prebuilts-Windows
     if: ${{ always() }}
     outputs:
+      msi_id: ${{ steps.windows-msi.outputs.artifact-id }}
       msi_digest: ${{ steps.windows-msi.outputs.artifact-digest }}
 
     env:
@@ -200,13 +215,15 @@ jobs:
       PREM_V1_ENDPOINT: ${{ secrets.PREM_V1_ENDPOINT }}
 
     steps:
-    - name: 'Get sources'
+    - &windows-source
+      name: 'Get sources'
       uses: actions/checkout@v4
       with:
         submodules: 'true'
         fetch-depth: 10
 
-    - name: 'Install Qt'
+    - &windows-qt
+      name: 'Install Qt'
       uses: jurplel/install-qt-action@v3
       with:
         version: ${{ env.QT_VERSION }}
@@ -222,17 +239,20 @@ jobs:
         py7zrversion: '==0.22.*'  
         extra: '--base ${{ env.QT_MIRROR }}' 
 
-    - name: 'Setup mvsc'
+    - &windows-msvc
+      name: 'Setup mvsc'
       uses: ilammy/msvc-dev-cmd@v1
       with:
         arch: 'x64'
 
-    - name: 'Setup .NET SDK'
+    - &windows-dotnet
+      name: 'Setup .NET SDK'
       uses: actions/setup-dotnet@v4
       with:
         dotnet-version: '8.0.x'
 
-    - name: 'Install WiX Toolset'
+    - &windows-wix
+      name: 'Install WiX Toolset'
       shell: powershell
       run: |
         dotnet tool install --global wix --version 4.0.6
@@ -242,12 +262,14 @@ jobs:
         $wixBinDir = Join-Path $env:USERPROFILE ".dotnet\tools"
         echo "WIX_BIN_DIR=$wixBinDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-    - name: 'Setup python'
+    - &windows-python
+      name: 'Setup python'
       uses: actions/setup-python@v6
       with:
         python-version: 3.14
 
-    - name: 'Install conan'
+    - &windows-conan
+      name: 'Install conan'
       run: pip install "conan==2.28.0"
 
     - name: 'Build project'
@@ -268,11 +290,13 @@ jobs:
           deploy/build/client/Release
         retention-days: 7
 
-    - name: 'Upload WIX installer artifact'
+    - &windows-msi-upload
+      name: 'Upload WIX installer artifact'
       id: windows-msi
       uses: actions/upload-artifact@v7
       with:
         path: deploy/build/AmneziaVPN_*_windows_x64.msi
+        if-no-files-found: error
         archive: false
         retention-days: 7
       
@@ -1079,6 +1103,43 @@ jobs:
 
 # ------------------------------------------------------
 
+  build-windows-without-include:
+    name: Build Windows MSI without App Include
+    needs: Detect-Changes
+    if: github.ref_type == 'branch' && needs.Detect-Changes.outputs.windows_routing == 'true'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    outputs:
+      msi_id: ${{ steps.windows-msi.outputs.artifact-id }}
+      msi_digest: ${{ steps.windows-msi.outputs.artifact-digest }}
+    env:
+      QT_VERSION: 6.10.1
+      AMNEZIA_WINDOWS_APP_INCLUDE: 'OFF'
+    steps:
+    - *windows-source
+    - *windows-qt
+    - *windows-msvc
+    - *windows-dotnet
+    - *windows-wix
+    - *windows-python
+    - *windows-conan
+    - name: Build and package without the Include helper or callout
+      shell: pwsh
+      env:
+        QT_INSTALL_DIR: ${{ runner.temp }}
+      run: |
+        $env:WIX_ROOT_PATH = $env:WIX_BIN_DIR
+        ./deploy/build.bat --installer wix
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        if (!(Select-String -Quiet -Path deploy/build/CMakeCache.txt -Pattern '^AMNEZIA_WINDOWS_APP_INCLUDE:BOOL=OFF$')) {
+          throw 'Expected Windows App Include to be disabled.'
+        }
+        $package = @(Get-ChildItem deploy/build/AmneziaVPN_*_windows_x64.msi -File)
+        if ($package.Count -ne 1) { throw 'Expected a single test MSI.' }
+        $package[0] | Rename-Item -NewName { $_.Name.Replace('AmneziaVPN_', 'AmneziaVPN_without_include_') }
+    - *windows-msi-upload
+
   test-windows-direct:
     name: Directly UDP and HTTP/3 (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -1328,25 +1389,47 @@ jobs:
     name: Verify Windows MSI installation and startup
     needs: Build-Windows
     runs-on: windows-latest
-    timeout-minutes: 12
+    timeout-minutes: 18
     permissions:
       contents: read
-    steps:
+    env:
+      AMNEZIA_MSI_ID: ${{ needs.Build-Windows.outputs.msi_id }}
+      AMNEZIA_MSI_DIGEST: ${{ needs.Build-Windows.outputs.msi_digest }}
+      AMNEZIA_WINDOWS_APP_INCLUDE: 'ON'
+    steps: &test-windows-installation
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          sparse-checkout: client/tests/windows
+          sparse-checkout: |
+            client/tests/windows
+            client/server_scripts/xray
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: client/tests/windows/go.mod
+          cache-dependency-path: client/tests/windows/go.sum
       - uses: actions/download-artifact@v8
         with:
-          pattern: 'AmneziaVPN_*_windows_x64.msi'
+          artifact-ids: ${{ env.AMNEZIA_MSI_ID }}
           path: package
           merge-multiple: true
       - name: Check the installed client and service on a disposable runner
         shell: pwsh
         env:
           AMNEZIA_TEST_RUNNER: ${{ runner.environment }}
-          AMNEZIA_MSI_DIGEST: ${{ needs.Build-Windows.outputs.msi_digest }}
-        run: ./client/tests/windows/testWindowsMsi.ps1
+        run: ./client/tests/windows/testWindowsMsi.ps1 -WithoutInclude:($env:AMNEZIA_WINDOWS_APP_INCLUDE -eq 'OFF')
+
+  test-windows-msi-without-include:
+    name: Verify Windows MSI without App Include
+    needs: build-windows-without-include
+    runs-on: windows-latest
+    timeout-minutes: 18
+    permissions:
+      contents: read
+    env:
+      AMNEZIA_MSI_ID: ${{ needs.build-windows-without-include.outputs.msi_id }}
+      AMNEZIA_MSI_DIGEST: ${{ needs.build-windows-without-include.outputs.msi_digest }}
+      AMNEZIA_WINDOWS_APP_INCLUDE: 'OFF'
+    steps: *test-windows-installation
 
   test-windows:
     name: Test Windows (${{ matrix.filter }})
