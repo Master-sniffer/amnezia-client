@@ -23,7 +23,14 @@ class ProtonWfpCallout(ConanFile):
 
     def source(self):
         source = self.conan_data["sources"][str(self.version)]
-        url = source["raw_url"]
+
+        def fetch(path, destination, sha256):
+            urls = [
+                f'{source["raw_url"]}/{path}',
+                f'https://api.github.com/repos/ProtonVPN/win-app/contents/{path}?ref={source["commit"]}',
+            ]
+            download(self, urls, str(destination), sha256=sha256, headers={"Accept": "application/vnd.github.raw+json"})
+
         driver = Path(self.source_folder, "driver")
         notices = Path(self.source_folder, "notices")
         driver.mkdir(exist_ok=True)
@@ -31,13 +38,13 @@ class ProtonWfpCallout(ConanFile):
 
         for name, hashes in source["files"].items():
             file = driver / name
-            download(self, f'{url}/{source["driver_path"]}/{name}', str(file), sha256=hashes["sha256"])
+            fetch(f'{source["driver_path"]}/{name}', file, hashes["sha256"])
             if "windows_sha256" in hashes:
                 file.write_bytes(file.read_bytes().replace(b"\n", b"\r\n"))
                 check_sha256(self, str(file), hashes["windows_sha256"])
 
         for name, sha256 in source["notices"].items():
-            download(self, f"{url}/{name}", str(notices / name), sha256=sha256)
+            fetch(name, notices / name, sha256)
 
     def package(self):
         licenses = str(Path(self.package_folder, "licenses"))
