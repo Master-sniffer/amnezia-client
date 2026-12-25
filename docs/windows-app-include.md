@@ -815,11 +815,16 @@ On disposable GitHub-hosted Windows x64, the
 [native probe runner](../client/tests/windows/runNativeWindowsTests.py)
 uses a temporary Wintun adapter for two additional checks.
 `TestNativeWintunDirectly` exercises the relay with local receivers.
-`TestWindowsNativeXrayIPv6` first checks for zero TLS/TCP and HTTP/3
-receipts with a loopback host route, then expects both protocols to
-reach IPv6 loopback through Wintun, tun2socks and a local Xray peer.
-The Xray probe uses VLESS without Vision and listens on separate
-local TCP and UDP receiver ports.
+`TestWindowsNativeXrayIPv6` checks for zero TLS/TCP and HTTP/3 receipts
+with a loopback `/127` route. With a more specific Wintun `/128`, both
+protocols must reach IPv6 loopback through tun2socks and a local Xray
+peer. Removing the tunnel route must stop both transports. The probe
+uses VLESS without Vision and separate local TCP and UDP receiver ports.
+
+The [MSI check](../client/tests/windows/testWindowsMsi.ps1) uses a fresh
+Windows x64 runner and the MSI digest from the same build. It checks
+both driver catalogs, the installed service, the Directly driver and
+GUI startup without a profile, then uninstalls the package.
 
 These probes establish behavior for their isolated test cases. Use the
 installed-package receiver tests to verify the service, WFP and kill

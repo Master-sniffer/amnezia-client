@@ -184,6 +184,8 @@ jobs:
 
     needs: Bake-Prebuilts-Windows
     if: ${{ always() }}
+    outputs:
+      msi_digest: ${{ steps.windows-msi.outputs.artifact-digest }}
 
     env:
       QT_VERSION: 6.10.1
@@ -267,6 +269,7 @@ jobs:
         retention-days: 7
 
     - name: 'Upload WIX installer artifact'
+      id: windows-msi
       uses: actions/upload-artifact@v7
       with:
         path: deploy/build/AmneziaVPN_*_windows_x64.msi
@@ -1320,6 +1323,30 @@ jobs:
             -R "^(SelfHostedServerSetupTest|MultipleExportsTest|AdminSelfHostedExportTest|XrayVpsMatrixTest)$"
 
 # ------------------------------------------------------
+
+  test-windows-msi:
+    name: Verify Windows MSI installation and startup
+    needs: Build-Windows
+    runs-on: windows-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: client/tests/windows
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: 'AmneziaVPN_*_windows_x64.msi'
+          path: package
+          merge-multiple: true
+      - name: Check the installed client and service on a disposable runner
+        shell: pwsh
+        env:
+          AMNEZIA_TEST_RUNNER: ${{ runner.environment }}
+          AMNEZIA_MSI_DIGEST: ${{ needs.Build-Windows.outputs.msi_digest }}
+        run: ./client/tests/windows/testWindowsMsi.ps1
 
   test-windows:
     name: Test Windows (${{ matrix.filter }})
