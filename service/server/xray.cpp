@@ -268,6 +268,7 @@ bool Xray::stopWindowsEngine(qint64 nextTunnelToken)
         return false;
     }
     if (!m_tunnelPeer.isNull()) {
+        m_tunnelReady = false;
         m_tunnelWatchdog.start(5000);
     }
     const auto ownerToken = m_currentToken;
@@ -295,7 +296,6 @@ bool Xray::stopWindowsEngine(qint64 nextTunnelToken)
         return false;
     }
     m_tunnelWatchdog.stop();
-    m_tunnelReady = false;
     m_tunnelPeer.clear();
     m_tunnelUplinkLuid = 0;
     m_windowsTunnelMode = XrayIpv6RoutePolicy::TunnelMode::Unset;
@@ -303,7 +303,7 @@ bool Xray::stopWindowsEngine(qint64 nextTunnelToken)
     return true;
 }
 
-qint64 Xray::startTunnel(const QString &config, const QHostAddress &peer)
+qint64 Xray::startTunnel(const QString &config, const QHostAddress &peer, qint64 previousToken)
 {
     if (peer.isNull() || !m_appIncludeReservation.isEmpty()) {
         return 0;
@@ -355,6 +355,9 @@ qint64 Xray::startTunnel(const QString &config, const QHostAddress &peer)
         }
     }
 
+    if (!XrayIpv6RoutePolicy::canStartTunnel(previousToken, m_currentToken, m_tunnelReady)) {
+        return 0;
+    }
     const auto token = ++m_lastToken;
     if (!stopWindowsEngine(token)) {
         return 0;

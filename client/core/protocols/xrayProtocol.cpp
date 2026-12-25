@@ -23,6 +23,9 @@
 #ifdef Q_OS_WIN
     #include "windowsXrayPeer.h"
     #include <QHostInfo>
+    #include <QScopedValueRollback>
+
+    #include <utility>
 #endif
 
 #ifdef Q_OS_MACOS
@@ -81,23 +84,38 @@ ErrorCode XrayProtocol::start()
     m_tun2socksRetryCount = 0;
 #endif
     resetStopGuard();
+    return startSession(0);
+}
 
+#ifdef Q_OS_WIN
+ErrorCode XrayProtocol::reconnect()
+{
+    if (!managesTunnelRoutes()) {
+        return VpnProtocol::reconnect();
+    }
+    if (m_xrayToken <= 0 || !m_tun2socksProcess || !isConnected()) {
+        return ErrorCode::AmneziaServiceConnectionFailed;
+    }
+    return startSession(m_xrayToken);
+}
+#endif
+
+ErrorCode XrayProtocol::startSession(qint64 previousOwner)
+{
     qDebug() << "XrayProtocol::start()";
 
     // Inject SOCKS5 auth into the inbound before starting xray.
     // Re-uses existing credentials if the config already has them (e.g. imported config).
+    auto xrayConfig = m_xrayConfig;
     amnezia::serialization::inbounds::InboundCredentials creds;
     try {
-        creds = amnezia::serialization::inbounds::EnsureInboundAuth(m_xrayConfig);
+        creds = amnezia::serialization::inbounds::EnsureInboundAuth(xrayConfig);
     } catch (const std::exception &e) {
         qCritical() << "EnsureInboundAuth failed:" << e.what();
         return ErrorCode::InternalError;
     }
-    m_socksUser = creds.username;
-    m_socksPassword = creds.password;
-    m_socksPort = creds.port;
-
-    QString xrayConfigStr = QJsonDocument(m_xrayConfig).toJson(QJsonDocument::Compact);
+    QString remoteAddress = m_remoteAddress;
+    QString xrayConfigStr = QJsonDocument(xrayConfig).toJson(QJsonDocument::Compact);
     if (xrayConfigStr.isEmpty()) {
         qCritical() << "Xray config is empty";
         return ErrorCode::XrayExecutableCrashed;
@@ -105,6 +123,10 @@ ErrorCode XrayProtocol::start()
 
     xrayConfigStr = amnezia::sanitizeNativeConfig(xrayConfigStr);
 #ifdef Q_OS_WIN
+    const auto previousGeneration = m_tun2socksGeneration;
+    const auto stillCurrent = [this, previousOwner, previousGeneration] {
+        return !m_stopped && m_xrayToken == previousOwner && m_tun2socksGeneration == previousGeneration;
+    };
     const auto configuration = QJsonDocument::fromJson(xrayConfigStr.toUtf8()).object();
     const auto peer = managesTunnelRoutes() ? WindowsXrayPeer::directPeer(configuration) : std::nullopt;
     if (peer) {
@@ -117,26 +139,76 @@ ErrorCode XrayProtocol::start()
         if (address.isNull()) {
             return ErrorCode::ServerCheckFailed;
         }
-        m_remoteAddress = address.toString();
+        remoteAddress = address.toString();
         if (QHostAddress(peer->host).isNull()) {
             xrayConfigStr = QString::fromUtf8(WindowsXrayPeer::bindXrayPeer(configuration, peer->host, address));
         }
     } else {
-        m_remoteAddress = NetworkUtilities::getIPAddress(m_rawConfig.value(amnezia::configKey::hostName).toString());
+        remoteAddress = NetworkUtilities::getIPAddress(m_rawConfig.value(amnezia::configKey::hostName).toString());
+        if (QHostAddress(remoteAddress).isNull()) {
+            return ErrorCode::ServerCheckFailed;
+        }
     }
 #endif
 
     return IpcClient::withInterface(
             [&](QSharedPointer<IpcInterfaceReplica> iface) {
-                auto xrayStart = iface->xrayStartTunnel(xrayConfigStr, m_remoteAddress);
-                if (!xrayStart.waitForFinished() || xrayStart.returnValue() == 0) {
+#ifdef Q_OS_WIN
+                const QScopedValueRollback handoff(m_handoffGeneration, previousOwner ? previousGeneration : quint64(0));
+                if (previousOwner != 0) {
+                    setConnectionState(Vpn::Reconnecting);
+                }
+                if (!stillCurrent()) {
+                    return ErrorCode::AmneziaServiceConnectionFailed;
+                }
+#endif
+                auto xrayStart = iface->xrayStartTunnel(xrayConfigStr, remoteAddress, previousOwner);
+                if (!xrayStart.waitForFinished() || xrayStart.returnValue() <= 0) {
+#ifdef Q_OS_WIN
+                    if (previousOwner != 0 && stillCurrent()) {
+                        auto owner = iface->xrayCurrentToken();
+                        if (owner.waitForFinished() && stillCurrent() && owner.returnValue() != previousOwner) {
+                            m_xrayToken = 0;
+                            ++m_tun2socksGeneration;
+                            stopWindowsTun2Socks();
+                        } else if (stillCurrent() && m_tun2socksProcess) {
+                            auto running = m_tun2socksProcess->waitForStarted(0);
+                            if (running.waitForFinished() && !running.returnValue() && stillCurrent()) {
+                                stop();
+                            }
+                        }
+                    }
+#endif
                     qCritical() << "Failed to start xray";
                     return ErrorCode::XrayExecutableCrashed;
                 }
-                m_xrayToken = xrayStart.returnValue();
+                const auto owner = xrayStart.returnValue();
+#ifdef Q_OS_WIN
+                if (!stillCurrent()) {
+                    auto stopAccepted = iface->xrayStopOwned(owner);
+                    stopAccepted.waitForFinished();
+                    return ErrorCode::AmneziaServiceConnectionFailed;
+                }
+#endif
+                m_xrayToken = owner;
+                m_xrayConfig = xrayConfig;
+                m_remoteAddress = remoteAddress;
+                m_socksUser = creds.username;
+                m_socksPassword = creds.password;
+                m_socksPort = creds.port;
+#ifdef Q_OS_WIN
+                if (previousOwner != 0) {
+                    const auto generation = ++m_tun2socksGeneration;
+                    m_tun2socksRetryCount = 0;
+                    stopWindowsTun2Socks();
+                    if (m_stopped || m_xrayToken != owner || m_tun2socksGeneration != generation) {
+                        return ErrorCode::AmneziaServiceConnectionFailed;
+                    }
+                }
+#endif
                 const auto result = startTun2Socks();
 #ifdef Q_OS_WIN
-                if (result != ErrorCode::NoError) {
+                if (result != ErrorCode::NoError && m_xrayToken == owner && !m_stopped) {
                     stop();
                 }
 #endif
@@ -163,6 +235,19 @@ bool XrayProtocol::stopWindowsOwner()
     }
     return stopped;
 }
+
+void XrayProtocol::stopWindowsTun2Socks()
+{
+    const auto process = std::exchange(m_tun2socksProcess, {});
+    if (!process) {
+        return;
+    }
+    process->blockSignals(true);
+    process->kill();
+    auto finished = process->waitForFinished(1500);
+    finished.waitForFinished();
+    process->close();
+}
 #endif
 
 void XrayProtocol::stop()
@@ -176,14 +261,7 @@ void XrayProtocol::stop()
 #ifdef Q_OS_WIN
     ++m_tun2socksGeneration;
     bool stopped = stopWindowsOwner();
-    if (m_tun2socksProcess) {
-        m_tun2socksProcess->blockSignals(true);
-        m_tun2socksProcess->kill();
-        auto finished = m_tun2socksProcess->waitForFinished(1500);
-        finished.waitForFinished();
-        m_tun2socksProcess->close();
-        m_tun2socksProcess.reset();
-    }
+    stopWindowsTun2Socks();
     if (!stopped) {
         stopped = stopWindowsOwner();
     }
@@ -242,14 +320,17 @@ ErrorCode XrayProtocol::startTun2Socks()
 #ifdef Q_OS_WIN
     m_routingStarted = false;
     const auto generation = ++m_tun2socksGeneration;
-    const auto isCurrent = [this, generation] { return generation == m_tun2socksGeneration; };
+    const auto isCurrent = [this, generation] {
+        return generation == m_tun2socksGeneration && generation != m_handoffGeneration;
+    };
 #else
     const auto isCurrent = [] { return true; };
 #endif
-    m_tun2socksProcess = IpcClient::CreatePrivilegedProcess();
-    if (!m_tun2socksProcess || !m_tun2socksProcess->waitForSource()) {
+    const auto process = IpcClient::CreatePrivilegedProcess();
+    if (!process || !process->waitForSource() || !isCurrent()) {
         return ErrorCode::AmneziaServiceConnectionFailed;
     }
+    m_tun2socksProcess = process;
 
     const QString proxyUrl = QString("socks5://%1:%2@127.0.0.1:%3").arg(m_socksUser, m_socksPassword, QString::number(m_socksPort));
 
@@ -269,6 +350,9 @@ ErrorCode XrayProtocol::startTun2Socks()
                     return;
                 }
 
+                if (!isCurrent()) {
+                    return;
+                }
                 const QString line = readAllStandardError.returnValue();
 
                 if (!line.contains("[TCP]") && !line.contains("[UDP]") && !line.contains("socks5://"))
@@ -315,6 +399,9 @@ ErrorCode XrayProtocol::startTun2Socks()
                 }
 
 #ifdef Q_OS_WIN
+                if (!isCurrent()) {
+                    return;
+                }
                 resourceBusy = resourceBusy && !m_routingStarted;
 #endif
                 if (resourceBusy && m_tun2socksRetryCount < maxTun2SocksRetries) {
@@ -327,7 +414,15 @@ ErrorCode XrayProtocol::startTun2Socks()
                         if (!isCurrent()) {
                             return;
                         }
+#ifdef Q_OS_WIN
+                        const auto owner = m_xrayToken;
+#endif
                         if (ErrorCode err = startTun2Socks(); err != ErrorCode::NoError) {
+#ifdef Q_OS_WIN
+                            if (m_stopped || m_xrayToken != owner) {
+                                return;
+                            }
+#endif
                             stop();
                             setLastError(err);
                         }

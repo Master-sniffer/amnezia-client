@@ -30,7 +30,7 @@ public:
     qint64 currentToken() const;
 
 #ifdef Q_OS_WIN
-    qint64 startTunnel(const QString &config, const QHostAddress &peer);
+    qint64 startTunnel(const QString &config, const QHostAddress &peer, qint64 previousToken);
     int tunnelUplink(qint64 token, const QHostAddress &peer) const;
     int prepareTunnel(qint64 token, bool fullTunnel);
     bool finishTunnel(qint64 token, const QList<QHostAddress> &resolvers);

@@ -21,6 +21,7 @@ public:
     ErrorCode start() override;
     void stop() override;
 #ifdef Q_OS_WIN
+    ErrorCode reconnect() override;
     bool managesTunnelRoutes() const override
     {
         return m_routeMode == amnezia::RouteMode::VpnAllSites;
@@ -28,10 +29,12 @@ public:
 #endif
 
 private:
+    ErrorCode startSession(qint64 previousOwner);
     ErrorCode setupRouting();
     ErrorCode startTun2Socks();
 #ifdef Q_OS_WIN
     bool stopWindowsOwner();
+    void stopWindowsTun2Socks();
 #endif
 
     QJsonObject m_xrayConfig;
@@ -47,6 +50,7 @@ private:
     int m_tun2socksRetryCount = 0;
 #ifdef Q_OS_WIN
     quint64 m_tun2socksGeneration = 0;
+    quint64 m_handoffGeneration = 0;
     bool m_routingStarted = false;
 #endif
     static constexpr int maxTun2SocksRetries = 5;

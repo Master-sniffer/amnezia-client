@@ -135,7 +135,14 @@ void VpnConnection::onConnectionStateChanged(Vpn::ConnectionState state)
     IpcClient::withInterface([&](QSharedPointer<IpcInterfaceReplica> iface) {
         switch (state) {
             case Vpn::ConnectionState::Connected: {
-                iface->resetIpStack();
+    #ifdef Q_OS_WIN
+                const bool managed = m_vpnProtocol && m_vpnProtocol->managesTunnelRoutes();
+    #else
+                constexpr bool managed = false;
+    #endif
+                if (!managed) {
+                    iface->resetIpStack();
+                }
 
                 auto flushDns = iface->flushDns();
                 if (flushDns.waitForFinished() && flushDns.returnValue())
@@ -143,22 +150,20 @@ void VpnConnection::onConnectionStateChanged(Vpn::ConnectionState state)
                 else
                     qWarning() << "VpnConnection::onConnectionStateChanged: Failed to flush DNS";
 
-#ifdef Q_OS_WIN
-                if (m_vpnProtocol && m_vpnProtocol->managesTunnelRoutes()) {
+                if (managed) {
                     break;
                 }
-#endif
                 if (!ContainerUtils::isAwgContainer(container) && container != DockerContainer::WireGuard) {
                     QString dns1 = m_vpnConfiguration.value(configKey::dns1).toString();
                     QString dns2 = m_vpnConfiguration.value(configKey::dns2).toString();
 
-#ifdef Q_OS_MACOS
+    #ifdef Q_OS_MACOS
                     if (!m_appSettingsRepository->isSitesSplitTunnelingEnabled() || m_appSettingsRepository->routeMode() != amnezia::RouteMode::VpnAllExceptSites) {
                         iface->routeAddList(m_vpnProtocol->vpnGateway(), QStringList() << dns1 << dns2);
                     }
-#else
+    #else
                     iface->routeAddList(m_vpnProtocol->vpnGateway(), QStringList() << dns1 << dns2);
-#endif
+    #endif
 
                     if (m_appSettingsRepository->isSitesSplitTunnelingEnabled()) {
                         iface->routeDeleteList(m_vpnProtocol->vpnGateway(), QStringList() << "0.0.0.0");
@@ -171,9 +176,9 @@ void VpnConnection::onConnectionStateChanged(Vpn::ConnectionState state)
                             iface->routeAddList(m_vpnProtocol->vpnGateway(), QStringList() << "128.0.0.0/1");
 
                             iface->routeAddList(m_vpnProtocol->routeGateway(), QStringList() << remoteAddress());
-#ifdef Q_OS_MACOS
+    #ifdef Q_OS_MACOS
                             iface->routeAddList(m_vpnProtocol->routeGateway(), QStringList() << dns1 << dns2);
-#endif
+    #endif
                             addSitesRoutes(m_vpnProtocol->routeGateway(), routeMode);
                         }
                     }
@@ -187,11 +192,11 @@ void VpnConnection::onConnectionStateChanged(Vpn::ConnectionState state)
                 else
                     qWarning() << "VpnConnection::onConnectionStateChanged: Failed to flush DNS";
 
-#ifdef Q_OS_WIN
+    #ifdef Q_OS_WIN
                 if (m_vpnProtocol && m_vpnProtocol->managesTunnelRoutes()) {
                     break;
                 }
-#endif
+    #endif
                 auto clearSavedRoutes = iface->clearSavedRoutes();
                 if (clearSavedRoutes.waitForFinished() && clearSavedRoutes.returnValue())
                     qDebug() << "VpnConnection::onConnectionStateChanged: Successfully cleared saved routes";
@@ -754,11 +759,25 @@ void VpnConnection::reconnectToVpn() {
 
     qDebug() << "Reconnect triggered. Reconnecting to the server";
 
+    const auto protocol = m_vpnProtocol;
     setConnectionState(Vpn::ConnectionState::Reconnecting);
 
-    m_vpnProtocol->stop();
-    if (ErrorCode err = m_vpnProtocol->start(); err != ErrorCode::NoError) {
-        setConnectionState(Vpn::ConnectionState::Error);
+    if (protocol != m_vpnProtocol) {
+        return;
+    }
+    if (ErrorCode err = protocol->reconnect(); err != ErrorCode::NoError && protocol == m_vpnProtocol) {
+#ifdef Q_OS_WIN
+        if (protocol->managesTunnelRoutes()) {
+            if (protocol->isConnected()) {
+                setConnectionState(Vpn::Connected);
+            } else {
+                protocol->setLastError(err);
+            }
+            emit vpnProtocolError(err);
+            return;
+        }
+#endif
+        setConnectionState(Vpn::Error);
         emit vpnProtocolError(err);
     }
 }

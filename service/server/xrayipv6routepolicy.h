@@ -40,6 +40,11 @@ namespace XrayIpv6RoutePolicy
         return token > 0 && token == ownerToken;
     }
 
+    inline bool canStartTunnel(qint64 previousToken, qint64 ownerToken, bool ready)
+    {
+        return previousToken == 0 || (ready && owns(previousToken, ownerToken));
+    }
+
     inline bool canTransferGuard(qint64 active, qint64 next, qsizetype guardCount)
     {
         return active > 0 && next > active && guardCount == blockedPrefixes.size();

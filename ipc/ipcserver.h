@@ -49,7 +49,7 @@ public:
     virtual bool xrayStart(const QString& cfg) override;
     virtual bool xrayStop() override;
     virtual qint64 xrayStartOwned(const QString& cfg) override;
-    qint64 xrayStartTunnel(const QString &cfg, const QString &peer) override;
+    qint64 xrayStartTunnel(const QString &cfg, const QString &peer, qint64 previousToken) override;
     virtual bool xrayStopOwned(qint64 token) override;
     virtual qint64 xrayCurrentToken() override;
     virtual bool isTcpPortAvailable(int port) override;

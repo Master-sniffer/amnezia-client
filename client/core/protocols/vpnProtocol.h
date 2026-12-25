@@ -66,6 +66,11 @@ public:
 #endif
     virtual ErrorCode start() = 0;
     virtual void stop() = 0;
+    virtual ErrorCode reconnect()
+    {
+        stop();
+        return start();
+    }
 
     Vpn::ConnectionState connectionState() const;
     ErrorCode lastError() const;

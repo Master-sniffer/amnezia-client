@@ -345,12 +345,13 @@ qint64 IpcServer::xrayStartOwned(const QString& cfg)
     return Xray::getInstance().start(cfg);
 }
 
-qint64 IpcServer::xrayStartTunnel(const QString &cfg, const QString &peer)
+qint64 IpcServer::xrayStartTunnel(const QString &cfg, const QString &peer, qint64 previousToken)
 {
 #ifdef Q_OS_WIN
-    return Xray::getInstance().startTunnel(cfg, QHostAddress(peer));
+    return Xray::getInstance().startTunnel(cfg, QHostAddress(peer), previousToken);
 #else
     Q_UNUSED(peer)
+    Q_UNUSED(previousToken)
     return xrayStartOwned(cfg);
 #endif
 }

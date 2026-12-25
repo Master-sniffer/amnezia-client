@@ -283,6 +283,17 @@ private slots:
         QVERIFY(!canConfigure(8, 9, false));
     }
 
+    void reconnectRequiresThePreviousReadyOwner()
+    {
+        using namespace XrayIpv6RoutePolicy;
+        QVERIFY(canStartTunnel(0, 0, false));
+        QVERIFY(canStartTunnel(9, 9, true));
+        QVERIFY(!canStartTunnel(9, 9, false));
+        QVERIFY(!canStartTunnel(9, 10, true));
+        QVERIFY(!canStartTunnel(9, 0, false));
+        QVERIFY(!canStartTunnel(-1, 9, true));
+    }
+
     void handsOffOnlyACompleteGuardToANewerTunnel()
     {
         using namespace XrayIpv6RoutePolicy;
