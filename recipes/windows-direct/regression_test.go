@@ -92,6 +92,12 @@ func TestDirectIdleAndLostUplink(t *testing.T) {
 		if direct, drop := s.route(tcp, false); direct || !drop {
 			t.Error("expired Directly TCP data was forwarded to the ordinary VPN")
 		}
+		retired := s.retired[tcp]
+		retired.expires = now.Add(time.Second)
+		s.retired[tcp] = retired
+		if direct, drop := s.route(tcp, false); direct || !drop || !s.retired[tcp].expires.After(retired.expires) {
+			t.Error("continued TCP retransmissions lost protection against VPN fallback")
+		}
 		if direct, drop := s.route(tcp, true); !direct || drop {
 			t.Fatal("new TCP connection did not recover")
 		}
