@@ -1,7 +1,7 @@
 from conan import ConanFile
 from conan.tools.layout import basic_layout
 from conan.errors import ConanInvalidConfiguration
-from conan.tools.files import get, copy, chdir
+from conan.tools.files import get, copy, chdir, patch
 from conan.tools.gnu import AutotoolsToolchain
 
 import os
@@ -61,10 +61,18 @@ class AwgWindows(ConanFile):
     def requirements(self):
         self.requires("wintun/[*]")
 
+    def export_sources(self):
+        direct_sources = os.path.join(self.recipe_folder, "..", "windows-direct")
+        direct_destination = os.path.join(self.export_sources_folder, "windows-direct")
+        copy(self, "*.go", direct_sources, direct_destination, excludes="*_test.go")
+        copy(self, "go.*", direct_sources, direct_destination)
+        copy(self, "windows-direct.patch", os.path.join(self.recipe_folder, "patches"),
+             os.path.join(self.export_sources_folder, "patches"))
+
     def source(self):
         get(self, f"https://github.com/amnezia-vpn/amneziawg-windows/archive/refs/tags/v{self.version}.zip",
             sha256="d941861e3c0fada70b6b66b08aad4c77098d612aa11dd41b8ad70dd8afa6c61b", strip_root=True)
-        
+
     def generate(self):
         tc = AutotoolsToolchain(self)
         tc.extra_cflags = [
@@ -91,7 +99,13 @@ class AwgWindows(ConanFile):
 
     def build(self):
         with chdir(self, self.source_folder):
-            self.run(f'go build -buildmode c-shared -ldflags="-w -s" -trimpath -v -o "{os.path.join(self.build_folder, "tunnel.dll")}"')
+            module_mode = ""
+            if self._goarch == "amd64":
+                patch(self, patch_file="patches/windows-direct.patch", strip=1)
+                self.run("go mod edit -require=amnezia.local/windows-direct@v0.0.0 "
+                         "-replace=amnezia.local/windows-direct=./windows-direct")
+                module_mode = "-mod=mod "
+            self.run(f'go build {module_mode}-buildmode c-shared -ldflags="-w -s" -trimpath -v -o "{os.path.join(self.build_folder, "tunnel.dll")}"')
 
     def package(self):
         copy(self, "tunnel.dll", src=self.build_folder, dst=os.path.join(self.package_folder, "bin"))

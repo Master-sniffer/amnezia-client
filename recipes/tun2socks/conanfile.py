@@ -1,6 +1,6 @@
 from conan import ConanFile
 from conan.tools.layout import basic_layout
-from conan.tools.files import get, copy, chdir
+from conan.tools.files import get, copy, chdir, patch
 from conan.errors import ConanInvalidConfiguration
 from conan.tools.apple import XCRun
 from conan.tools.gnu import Autotools, AutotoolsToolchain
@@ -77,6 +77,14 @@ class Tun2Socks(ConanFile):
         if self._is_windows:
             self.requires("wintun/[*]")
 
+    def export_sources(self):
+        direct_sources = os.path.join(self.recipe_folder, "..", "windows-direct")
+        direct_destination = os.path.join(self.export_sources_folder, "windows-direct")
+        copy(self, "*.go", direct_sources, direct_destination, excludes="*_test.go")
+        copy(self, "go.*", direct_sources, direct_destination)
+        copy(self, "windows-direct.patch", os.path.join(self.recipe_folder, "patches"),
+             os.path.join(self.export_sources_folder, "patches"))
+
     def source(self):
         get(self, f"https://github.com/xjasonlyu/tun2socks/archive/refs/tags/v{self.version}.zip",
             sha256="a7ef9cec1c30dfe9971af89a8aac767fd3d2a4df833e92b635642c2f0204c701", strip_root=True
@@ -98,6 +106,11 @@ class Tun2Socks(ConanFile):
 
     def build(self):
         with chdir(self, self.source_folder):
+            direct = self._is_windows and str(self.settings.arch) == "x86_64"
+            if direct:
+                patch(self, patch_file="patches/windows-direct.patch", strip=1)
+                self.run("go mod edit -require=amnezia.local/windows-direct@v0.0.0 "
+                         "-replace=amnezia.local/windows-direct=./windows-direct")
             for arch in self._archs:
                 build_dir = os.path.join(self.build_folder, arch) if self._is_multiarch else self.build_folder
                 goarch = self._arch_map.get(arch)
@@ -116,7 +129,8 @@ class Tun2Socks(ConanFile):
                     at = Autotools(self)
                     make_build_dir = build_dir.replace("\\", "/") if self._is_windows else build_dir
                     at.make("tun2socks", args=[
-                        f"BUILD_DIR={make_build_dir}"
+                        f"BUILD_DIR={make_build_dir}",
+                        *(['BUILD_FLAGS="-v -mod=mod"'] if direct else [])
                     ])
                     if self._is_windows:
                         os.rename(

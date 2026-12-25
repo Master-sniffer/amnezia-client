@@ -1,0 +1,30 @@
+--- a/service.go
++++ b/service.go
+@@ -16,1 +16,2 @@
+-
++
++	"amnezia.local/windows-direct"
+@@ -30,1 +31,18 @@
+-)
++)
++
++type directTun struct {
++	tun.Device
++	mux *direct.Mux
++}
++
++func (d *directTun) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
++	return d.mux.Read(bufs, sizes, offset)
++}
++
++func (d *directTun) Write(bufs [][]byte, offset int) (int, error) {
++	return d.mux.Write(bufs, offset)
++}
++
++func (d *directTun) Close() error {
++	return d.mux.Close()
++}
+@@ -196 +214,2 @@
+-	dev = device.NewDevice(wintun, bind, &device.Logger{log.Printf, log.Printf})
++	directDevice := &directTun{Device: wintun, mux: direct.New(wintun, nativeTun.LUID())}
++	dev = device.NewDevice(directDevice, bind, &device.Logger{log.Printf, log.Printf})

@@ -1,0 +1,27 @@
+--- a/core/device/tun/tun_wireguard.go
++++ b/core/device/tun/tun_wireguard.go
+@@ -8,1 +8,2 @@
+-
++
++	"amnezia.local/windows-direct"
+@@ -18,1 +19,2 @@
+-	nt     *tun.NativeTun
++	nt     *tun.NativeTun
++	packets *direct.Mux
+@@ -62,1 +64,2 @@
+-
++
++	t.packets = direct.New(nt, t.nt.LUID())
+@@ -64,1 +67,2 @@
+-	if err != nil {
++	if err != nil {
++		_ = t.packets.Close()
+@@ -76 +80 @@
+-	_, err := t.nt.Read(t.rBuffs, t.rSizes, t.offset)
++	_, err := t.packets.Read(t.rBuffs, t.rSizes, t.offset)
+@@ -84 +88 @@
+-	return t.nt.Write(t.wBuffs, t.offset)
++	return t.packets.Write(t.wBuffs, t.offset)
+@@ -94 +98 @@
+-	_ = t.nt.Close()
++	_ = t.packets.Close()
