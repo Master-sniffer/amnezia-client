@@ -1,7 +1,6 @@
 import argparse
 import hashlib
 import io
-import json
 import os
 from pathlib import Path
 import re
@@ -50,9 +49,11 @@ def stage_wintun(directory):
 def stage_xray(directory):
     dockerfile = (root / "client/server_scripts/xray/Dockerfile").read_text(encoding="utf-8")
     release = re.search(r'^ARG XRAY_RELEASE="(v[\d.]+)"', dockerfile, re.MULTILINE)[1]
-    metadata = json.loads(fetch(f"https://api.github.com/repos/XTLS/Xray-core/releases/tags/{release}"))
-    asset = next(a for a in metadata["assets"] if a["name"] == "Xray-windows-64.zip")
-    with archive(asset["browser_download_url"], asset["digest"].removeprefix("sha256:")) as package:
+    url = f"https://github.com/XTLS/Xray-core/releases/download/{release}/Xray-windows-64.zip"
+    digest = re.search(rb"^SHA2?-256=\s*([0-9a-fA-F]{64})\s*$", fetch(url + ".dgst"), re.MULTILINE)
+    if not digest:
+        raise RuntimeError(f"Missing SHA-256 for Xray {release}")
+    with archive(url, digest[1].decode("ascii").lower()) as package:
         package.extract("xray.exe", directory)
 
 
