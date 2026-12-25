@@ -47,6 +47,20 @@ namespace
         const auto interfaceStatus = ConvertInterfaceLuidToIndex(&interfaceLuid, &index);
         return interfaceStatus == ERROR_NOT_FOUND || interfaceStatus == ERROR_FILE_NOT_FOUND;
     }
+
+    bool ensureXrayRoutes(const QList<MIB_IPFORWARD_ROW2> &routes, qsizetype expected)
+    {
+        return XrayIpv6RoutePolicy::ensureRoutes(
+                routes, expected, [](MIB_IPFORWARD_ROW2 row) { return GetIpForwardEntry2(&row) == NO_ERROR; },
+                [](const MIB_IPFORWARD_ROW2 &row) { return CreateIpForwardEntry2(&row) == NO_ERROR; });
+    }
+
+    bool removeXrayRoutes(QList<MIB_IPFORWARD_ROW2> &routes)
+    {
+        return XrayIpv6RoutePolicy::removeRoutes(routes, [](const MIB_IPFORWARD_ROW2 &row) {
+            return alreadyRemoved(DeleteIpForwardEntry2(&row), row.InterfaceLuid);
+        });
+    }
 }
 
 RouterWin &RouterWin::Instance()
@@ -658,7 +672,7 @@ bool RouterWin::blockXrayIpv6(qint64 token)
     }
     if (m_xrayIpv6Token != 0) {
         return XrayIpv6RoutePolicy::owns(token, m_xrayIpv6Token)
-                && m_xrayIpv6Blockers.size() == XrayIpv6RoutePolicy::blockedPrefixes.size();
+                && ensureXrayRoutes(m_xrayIpv6Blockers, XrayIpv6RoutePolicy::blockedPrefixes.size());
     }
 
     const auto loopback = findLoopbackIface();
@@ -697,12 +711,11 @@ bool RouterWin::prepareXrayIpv6(qint64 token, int tunIndex)
                      [&xrayAddress](const auto &entry) { return entry.ip() == xrayAddress; })) {
         return false;
     }
-    if (m_xrayIpv6Token != 0) {
-        return XrayIpv6RoutePolicy::owns(token, m_xrayIpv6Token) && m_xrayIpv6Address.has_value();
-    }
-
     if (!blockXrayIpv6(token)) {
         return false;
+    }
+    if (m_xrayIpv6Address) {
+        return m_xrayIpv6Address->InterfaceLuid.Value == tunLuid.Value;
     }
     auto rollback = qScopeGuard([this, token] {
         disableXrayIpv6(token);
@@ -749,11 +762,11 @@ bool RouterWin::prepareXrayIpv6(qint64 token, int tunIndex)
 
 bool RouterWin::enableXrayIpv6(qint64 token)
 {
-    if (!XrayIpv6RoutePolicy::owns(token, m_xrayIpv6Token) || !m_xrayIpv6Address) {
+    if (!m_xrayIpv6Address || !blockXrayIpv6(token)) {
         return false;
     }
     if (m_xrayIpv6Enabled) {
-        return true;
+        return ensureXrayRoutes(m_xrayIpv6Routes, XrayIpv6RoutePolicy::tunnelPrefixes.size());
     }
 
     auto rollback = qScopeGuard([this, token] { disableXrayIpv6(token); });
@@ -777,13 +790,8 @@ bool RouterWin::disableXrayIpv6(qint64 token)
         return true;
     }
     m_xrayIpv6Enabled = false;
-    while (!m_xrayIpv6Routes.isEmpty()) {
-        const auto &route = m_xrayIpv6Routes.constLast();
-        const auto status = DeleteIpForwardEntry2(&route);
-        if (!alreadyRemoved(status, route.InterfaceLuid)) {
-            return false;
-        }
-        m_xrayIpv6Routes.removeLast();
+    if (!removeXrayRoutes(m_xrayIpv6Routes)) {
+        return false;
     }
     if (m_xrayIpv6Address) {
         const auto status = DeleteUnicastIpAddressEntry(&*m_xrayIpv6Address);
@@ -795,7 +803,7 @@ bool RouterWin::disableXrayIpv6(qint64 token)
     return true;
 }
 
-bool RouterWin::releaseXrayIpv6(qint64 token)
+bool RouterWin::releaseXrayIpv6(qint64 token, qint64 nextTunnelToken)
 {
     if (!XrayIpv6RoutePolicy::owns(token, m_xrayIpv6Token)) {
         return true;
@@ -803,13 +811,15 @@ bool RouterWin::releaseXrayIpv6(qint64 token)
     if (!disableXrayIpv6(token) || !restoreXrayTunMtus()) {
         return false;
     }
-    while (!m_xrayIpv6Blockers.isEmpty()) {
-        const auto &blocker = m_xrayIpv6Blockers.constLast();
-        const auto status = DeleteIpForwardEntry2(&blocker);
-        if (!alreadyRemoved(status, blocker.InterfaceLuid)) {
+    if (XrayIpv6RoutePolicy::canTransferGuard(token, nextTunnelToken, m_xrayIpv6Blockers.size())) {
+        if (!blockXrayIpv6(token)) {
             return false;
         }
-        m_xrayIpv6Blockers.removeLast();
+        m_xrayIpv6Token = nextTunnelToken;
+        return true;
+    }
+    if (!removeXrayRoutes(m_xrayIpv6Blockers)) {
+        return false;
     }
     m_xrayIpv6Token = 0;
     return true;

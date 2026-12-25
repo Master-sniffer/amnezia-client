@@ -49,6 +49,53 @@ private slots:
         QVERIFY(!canConfigure(8, 9, false));
     }
 
+    void handsOffOnlyACompleteGuardToANewerTunnel()
+    {
+        using namespace XrayIpv6RoutePolicy;
+        const auto count = blockedPrefixes.size();
+        QVERIFY(canTransferGuard(9, 10, count));
+        QVERIFY(!canTransferGuard(9, 0, count));
+        QVERIFY(!canTransferGuard(9, 8, count));
+        QVERIFY(!canTransferGuard(9, 9, count));
+        QVERIFY(!canTransferGuard(0, 1, count));
+        QVERIFY(!canTransferGuard(9, 10, count - 1));
+    }
+
+    void repairsOnlyMissingGuardRows()
+    {
+        using namespace XrayIpv6RoutePolicy;
+        using Route = QPair<quint64, QString>;
+        QList<Route> owned;
+        for (const auto &prefix : blockedPrefixes) {
+            owned.append(Route { 1, prefix });
+        }
+        auto table = owned;
+        const auto missing = table.takeAt(1);
+        const Route other { 2, missing.second };
+        table.append(other);
+        const auto present = [&](const Route &row) { return table.contains(row); };
+        const auto deny = [](const Route &) { return false; };
+        QVERIFY(!ensureRoutes(owned, blockedPrefixes.size(), present, deny));
+        QList<Route> created;
+        const auto install = [&](const Route &row) {
+            created.append(row);
+            table.append(row);
+            return true;
+        };
+        QVERIFY(ensureRoutes(owned, blockedPrefixes.size(), present, install));
+        QVERIFY(ensureRoutes(owned, blockedPrefixes.size(), present, install));
+        QCOMPARE(created, QList<Route> { missing });
+        QVERIFY(!ensureRoutes(owned.mid(1), blockedPrefixes.size(), present, install));
+
+        const auto remove = [&](const Route &row) { return table.removeOne(row); };
+        QVERIFY(!removeRoutes(owned, [&](const Route &row) { return row != missing && remove(row); }));
+        QCOMPARE(owned.size(), 2);
+        QCOMPARE(owned.constLast(), missing);
+        QVERIFY(removeRoutes(owned, remove));
+        QVERIFY(owned.isEmpty());
+        QCOMPARE(table, QList<Route> { other });
+    }
+
     void cannotMixLegacyAndFullModesUnderOneOwner()
     {
         using namespace XrayIpv6RoutePolicy;

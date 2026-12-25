@@ -100,7 +100,7 @@ ErrorCode XrayProtocol::start()
 
     return IpcClient::withInterface(
             [&](QSharedPointer<IpcInterfaceReplica> iface) {
-                auto xrayStart = iface->xrayStartOwned(xrayConfigStr);
+                auto xrayStart = iface->xrayStartTunnel(xrayConfigStr, m_remoteAddress);
                 if (!xrayStart.waitForFinished() || xrayStart.returnValue() == 0) {
                     qCritical() << "Failed to start xray";
                     return ErrorCode::XrayExecutableCrashed;
@@ -338,9 +338,6 @@ ErrorCode XrayProtocol::setupRouting()
 {
     return IpcClient::withInterface(
             [this](QSharedPointer<IpcInterfaceReplica> iface) -> ErrorCode {
-#ifdef Q_OS_WIN
-                const int inetAdapterIndex = NetworkUtilities::AdapterIndexTo(QHostAddress(m_remoteAddress));
-#endif
                 auto createTun = iface->createTun(tunName, amnezia::protocols::xray::defaultLocalAddr);
                 if (!createTun.waitForFinished() || !createTun.returnValue()) {
                     qCritical() << "Failed to assign IP address for TUN";
@@ -370,11 +367,9 @@ ErrorCode XrayProtocol::setupRouting()
                 QJsonObject config = m_rawConfig;
                 config.insert("vpnServer", m_remoteAddress);
 #ifdef Q_OS_WIN
-                const bool fullTunnel = m_routeMode == amnezia::RouteMode::VpnAllSites;
                 config.insert(amnezia::configKey::xrayOwnerToken, m_xrayToken);
-                config.insert("xrayFullTunnelIpv6", fullTunnel);
-                if (fullTunnel && (inetAdapterIndex <= 0 || vpnAdapterIndex <= 0)) {
-                    qCritical() << "Failed to identify Windows adapters for the full Xray tunnel";
+                if (vpnAdapterIndex <= 0) {
+                    qCritical() << "Failed to identify the Windows Xray adapter";
                     return ErrorCode::InternalError;
                 }
 #endif
@@ -402,7 +397,6 @@ ErrorCode XrayProtocol::setupRouting()
                 }
 
 #ifdef Q_OS_WIN
-                config.insert("inetAdapterIndex", inetAdapterIndex);
                 config.insert("vpnAdapterIndex", vpnAdapterIndex);
                 config.insert("vpnGateway", m_vpnGateway);
 

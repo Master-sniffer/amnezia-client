@@ -50,7 +50,7 @@ public:
     bool prepareXrayIpv6(qint64 token, int tunIndex);
     bool enableXrayIpv6(qint64 token);
     bool disableXrayIpv6(qint64 token);
-    bool releaseXrayIpv6(qint64 token);
+    bool releaseXrayIpv6(qint64 token, qint64 nextTunnelToken = 0);
 
     bool createTun(const QString &dev, const QString &subnet);
     void suspendWcmSvc(bool suspend);

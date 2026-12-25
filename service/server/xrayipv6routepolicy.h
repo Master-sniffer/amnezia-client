@@ -40,6 +40,36 @@ namespace XrayIpv6RoutePolicy
         return token > 0 && token == ownerToken;
     }
 
+    inline bool canTransferGuard(qint64 active, qint64 next, qsizetype guardCount)
+    {
+        return active > 0 && next > active && guardCount == blockedPrefixes.size();
+    }
+
+    template<typename Row, typename Present, typename Install>
+    bool ensureRoutes(const QList<Row> &routes, qsizetype expected, Present present, Install install)
+    {
+        if (routes.size() != expected) {
+            return false;
+        }
+        for (const auto &route : routes) {
+            if (!present(route) && !install(route)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    template<typename Row, typename Remove> bool removeRoutes(QList<Row> &routes, Remove remove)
+    {
+        while (!routes.isEmpty()) {
+            if (!remove(routes.constLast())) {
+                return false;
+            }
+            routes.removeLast();
+        }
+        return true;
+    }
+
     inline bool canConfigure(qint64 token, qint64 ownerToken, bool appIncludeReserved)
     {
         return !appIncludeReserved && owns(token, ownerToken);

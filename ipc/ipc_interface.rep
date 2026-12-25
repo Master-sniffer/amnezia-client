@@ -41,6 +41,7 @@ class IpcInterface
     SLOT(bool xrayStart(const QString &config));
     SLOT(bool xrayStop());
     SLOT(qint64 xrayStartOwned(const QString &config));
+    SLOT(qint64 xrayStartTunnel(const QString &config, const QString &peer));
     SLOT(bool xrayStopOwned(qint64 token));
     SLOT(qint64 xrayCurrentToken());
     SLOT(bool isTcpPortAvailable(int port));

@@ -345,6 +345,16 @@ qint64 IpcServer::xrayStartOwned(const QString& cfg)
     return Xray::getInstance().start(cfg);
 }
 
+qint64 IpcServer::xrayStartTunnel(const QString &cfg, const QString &peer)
+{
+#ifdef Q_OS_WIN
+    return Xray::getInstance().startTunnel(cfg, QHostAddress(peer));
+#else
+    Q_UNUSED(peer)
+    return xrayStartOwned(cfg);
+#endif
+}
+
 bool IpcServer::xrayStopOwned(qint64 token)
 {
 #ifdef MZ_DEBUG

@@ -193,9 +193,6 @@ qint64 Xray::start(const QString &cfg)
         return 0;
     }
 
-#ifdef Q_OS_WIN
-    m_fullTunnelPeerHosts = m_appIncludeReservation.isEmpty() ? configuredPeerHosts(cfg) : QStringList {};
-#endif
     m_currentToken = ++m_lastToken;
     qDebug() << "Xray::start() engine started, owner token" << m_currentToken;
     return m_currentToken;
@@ -218,15 +215,31 @@ bool Xray::stop(qint64 token)
 bool Xray::stopAny()
 {
 #ifdef Q_OS_WIN
+    return stopWindowsEngine(0);
+#else
+    if (m_currentToken == 0) {
+        return true;
+    }
+    m_currentToken = 0;
+    return stopXray();
+#endif
+}
+
+qint64 Xray::currentToken() const
+{
+    return m_currentToken;
+}
+
+#ifdef Q_OS_WIN
+bool Xray::stopWindowsEngine(qint64 nextTunnelToken)
+{
     if (!m_appIncludeReservation.isEmpty()) {
         return false;
     }
-#endif
     if (m_currentToken == 0) {
         return true;
     }
 
-#ifdef Q_OS_WIN
     const auto ownerToken = m_currentToken;
     if (!WindowsDaemon::instance()->releaseXraySplitTunnel(ownerToken)
         || !RouterWin::Instance().disableXrayIpv6(ownerToken)) {
@@ -243,39 +256,43 @@ bool Xray::stopAny()
         return false;
     }
     m_tunnelKillSwitch = false;
-    if (!RouterWin::Instance().releaseXrayIpv6(ownerToken)) {
+    if (!RouterWin::Instance().releaseXrayIpv6(ownerToken, nextTunnelToken)) {
         return false;
     }
-    m_fullTunnelPeerHosts.clear();
+    m_tunnelPeer.clear();
+    m_tunnelUplinkLuid = 0;
     m_windowsTunnelMode = XrayIpv6RoutePolicy::TunnelMode::Unset;
     m_currentToken = 0;
     return true;
-#else
-    m_currentToken = 0;
-    return stopXray();
-#endif
 }
 
-qint64 Xray::currentToken() const
+qint64 Xray::startTunnel(const QString &config, const QHostAddress &peer)
 {
-    return m_currentToken;
-}
-
-#ifdef Q_OS_WIN
-bool Xray::prepareFullTunnelIpv6(qint64 token, int tunIndex, int uplinkIndex, const QHostAddress &peer)
-{
-    if (!XrayIpv6RoutePolicy::canConfigure(token, m_currentToken, !m_appIncludeReservation.isEmpty())
-        || !XrayIpv6RoutePolicy::canPrepareMode(m_windowsTunnelMode, XrayIpv6RoutePolicy::TunnelMode::Full)
-        || uplinkIndex <= 0 || tunIndex == uplinkIndex || peer.isNull()) {
-        return false;
+    if (peer.isNull() || !m_appIncludeReservation.isEmpty()) {
+        return 0;
     }
+
+    int uplinkIndex = NetworkUtilities::AdapterIndexTo(peer);
+    auto adapter = QNetworkInterface::interfaceFromIndex(uplinkIndex);
+    if (!m_tunnelPeer.isNull()
+        && (adapter.flags().testFlag(QNetworkInterface::IsLoopBack)
+            || adapter.humanReadableName() == QStringLiteral("tun2"))) {
+        uplinkIndex = tunnelUplink(m_currentToken, m_tunnelPeer);
+        adapter = QNetworkInterface::interfaceFromIndex(uplinkIndex);
+    }
+    NET_LUID uplink {};
+    if (uplinkIndex <= 0 || !adapter.flags().testFlag(QNetworkInterface::IsUp)
+        || adapter.flags().testFlag(QNetworkInterface::IsLoopBack)
+        || adapter.humanReadableName() == QStringLiteral("tun2")
+        || ConvertInterfaceIndexToLuid(uplinkIndex, &uplink) != NO_ERROR) {
+        return 0;
+    }
+
     if (peer.protocol() == QAbstractSocket::IPv6Protocol) {
         const auto resolve = [](const QString &host) { return QHostInfo::fromName(host).addresses(); };
-        if (uplinkIndex != m_defaultIfaceIdx
-            || !XrayIpv6RoutePolicy::isConfiguredPeer(peer, m_fullTunnelPeerHosts, resolve)) {
-            return false;
+        if (!XrayIpv6RoutePolicy::isConfiguredPeer(peer, configuredPeerHosts(config), resolve)) {
+            return 0;
         }
-
         SOCKADDR_INET destination {};
         destination.si_family = AF_INET6;
         const auto address = peer.toIPv6Address();
@@ -283,20 +300,56 @@ bool Xray::prepareFullTunnelIpv6(qint64 token, int tunIndex, int uplinkIndex, co
         MIB_IPFORWARD_ROW2 uplinkRoute {};
         SOCKADDR_INET source {};
         if (const auto status = GetBestRoute2(nullptr, uplinkIndex, nullptr, &destination, 0, &uplinkRoute, &source);
-            status != NO_ERROR) {
+            status != NO_ERROR || uplinkRoute.InterfaceLuid.Value != uplink.Value || uplinkRoute.Loopback
+            || source.si_family != AF_INET6) {
             qWarning() << "Failed to resolve IPv6 uplink for Xray peer" << status;
-            return false;
+            return 0;
         }
 
         const SOCKET probe = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
         if (probe == INVALID_SOCKET) {
-            return false;
+            return 0;
         }
         const bool bound = bindUplink(probe, AF_INET6, uplinkIndex);
         closesocket(probe);
         if (!bound) {
-            return false;
+            return 0;
         }
+    }
+
+    const auto token = ++m_lastToken;
+    if (!stopWindowsEngine(token)) {
+        return 0;
+    }
+    m_currentToken = token;
+    m_tunnelPeer = peer;
+    m_defaultIfaceIdx = uplinkIndex;
+    m_tunnelUplinkLuid = uplink.Value;
+    if (!RouterWin::Instance().blockXrayIpv6(token) || !startXray(config)) {
+        if (!stopWindowsEngine(0)) {
+            qWarning() << "Failed to roll back Xray tunnel startup";
+        }
+        return 0;
+    }
+    return token;
+}
+
+int Xray::tunnelUplink(qint64 token, const QHostAddress &peer) const
+{
+    NET_LUID current {};
+    if (!XrayIpv6RoutePolicy::canConfigure(token, m_currentToken, !m_appIncludeReservation.isEmpty()) || peer.isNull()
+        || peer != m_tunnelPeer || m_defaultIfaceIdx <= 0
+        || ConvertInterfaceIndexToLuid(m_defaultIfaceIdx, &current) != NO_ERROR || current.Value != m_tunnelUplinkLuid) {
+        return -1;
+    }
+    return m_defaultIfaceIdx;
+}
+
+bool Xray::prepareFullTunnelIpv6(qint64 token, int tunIndex)
+{
+    if (tunnelUplink(token, m_tunnelPeer) <= 0 || tunIndex == m_defaultIfaceIdx
+        || !XrayIpv6RoutePolicy::canPrepareMode(m_windowsTunnelMode, XrayIpv6RoutePolicy::TunnelMode::Full)) {
+        return false;
     }
     m_windowsTunnelMode = XrayIpv6RoutePolicy::TunnelMode::Full;
     return RouterWin::Instance().prepareXrayIpv6(token, tunIndex);
@@ -331,7 +384,7 @@ bool Xray::configureTunnelDns(qint64 token, const QList<QHostAddress> &resolvers
 
 bool Xray::ownTunnelKillSwitch(qint64 token)
 {
-    if (!XrayIpv6RoutePolicy::canConfigure(token, m_currentToken, !m_appIncludeReservation.isEmpty())) {
+    if (tunnelUplink(token, m_tunnelPeer) <= 0) {
         return false;
     }
     m_tunnelKillSwitch = true;
@@ -405,10 +458,10 @@ bool Xray::startXray(const QString &cfg)
 {
     qDebug() << "Xray::startXray()";
 #ifdef Q_OS_WIN
-    const auto defaultIface = m_appIncludeReservation.isEmpty()
-            ? NetworkUtilities::getGatewayAndIface().second
-            : QNetworkInterface::interfaceFromIndex(m_defaultIfaceIdx);
-    if (!m_appIncludeReservation.isEmpty() && !defaultIface.isValid()) {
+    const bool pinned = !m_appIncludeReservation.isEmpty() || !m_tunnelPeer.isNull();
+    const auto defaultIface = pinned ? QNetworkInterface::interfaceFromIndex(m_defaultIfaceIdx)
+                                     : NetworkUtilities::getGatewayAndIface().second;
+    if (pinned && !defaultIface.isValid()) {
         return false;
     }
 #else
@@ -435,10 +488,13 @@ bool Xray::startXray(const QString &cfg)
     }
 #endif
 
-    if (auto err = amnezia_xray_setsockcallback(ctxSockCallback, this); err != nullptr) {
-        qDebug() << "[xray] sockopt failed: " << err;
-        amnezia_xray_free(err);
-        return false;
+    if (!m_sockCallbackRegistered) {
+        if (auto err = amnezia_xray_setsockcallback(ctxSockCallback, this); err != nullptr) {
+            qDebug() << "[xray] sockopt failed: " << err;
+            amnezia_xray_free(err);
+            return false;
+        }
+        m_sockCallbackRegistered = true;
     }
 
     amnezia_xray_setloghandler(ctxLogHandler, this);
@@ -496,9 +552,9 @@ void Xray::sockCallback(uintptr_t fd)
     }
 #endif
 #ifdef Q_OS_WIN
-    if (m_defaultIfaceIdx > 0) {
-        const bool ipv6 = bindUplink(fd, AF_INET6, m_defaultIfaceIdx);
-        const bool ipv4 = bindUplink(fd, AF_INET, m_defaultIfaceIdx);
+    if (const int index = m_defaultIfaceIdx.load(); index > 0) {
+        const bool ipv6 = bindUplink(fd, AF_INET6, index);
+        const bool ipv4 = bindUplink(fd, AF_INET, index);
         const auto family = m_appIncludeFamily.load();
         if ((family == AF_INET && !ipv4) || (family == AF_INET6 && !ipv6)) {
             m_appIncludeSocketFailed = true;

@@ -29,7 +29,9 @@ public:
     qint64 currentToken() const;
 
 #ifdef Q_OS_WIN
-    bool prepareFullTunnelIpv6(qint64 token, int tunIndex, int uplinkIndex, const QHostAddress &peer);
+    qint64 startTunnel(const QString &config, const QHostAddress &peer);
+    int tunnelUplink(qint64 token, const QHostAddress &peer) const;
+    bool prepareFullTunnelIpv6(qint64 token, int tunIndex);
     bool enableFullTunnelIpv6(qint64 token);
     bool prepareLegacyTunnelIpv6(qint64 token);
     bool configureTunnelDns(qint64 token, const QList<QHostAddress> &resolvers);
@@ -48,10 +50,13 @@ private:
 
     qint64 m_currentToken = 0;
     qint64 m_lastToken = 0;
+    bool m_sockCallbackRegistered = false;
 #ifdef Q_OS_WIN
     bool prepareAppIncludeSockets(bool ipv6);
+    bool stopWindowsEngine(qint64 nextTunnelToken);
     QByteArray m_appIncludeReservation;
-    QStringList m_fullTunnelPeerHosts;
+    QHostAddress m_tunnelPeer;
+    quint64 m_tunnelUplinkLuid = 0;
     bool m_tunnelKillSwitch = false;
     bool m_tunnelDns = false;
     XrayIpv6RoutePolicy::TunnelMode m_windowsTunnelMode = XrayIpv6RoutePolicy::TunnelMode::Unset;
@@ -74,6 +79,8 @@ private:
 
 #ifdef Q_OS_LINUX
     QByteArray m_defaultIfaceName;
+#elif defined(Q_OS_WIN)
+    std::atomic<int> m_defaultIfaceIdx { 0 };
 #else
     int m_defaultIfaceIdx = 0;
 #endif

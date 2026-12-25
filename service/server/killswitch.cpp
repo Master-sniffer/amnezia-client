@@ -300,16 +300,16 @@ bool KillSwitch::enablePeerTraffic(const QJsonObject &configStr) {
         config.m_allowedDnsServers.append(dns.toString());
     }
 
-    config.m_xrayFullTunnel = configStr.value("xrayFullTunnelIpv6").toBool();
-    if (config.m_xrayFullTunnel && splitTunnelType != amnezia::RouteMode::VpnAllSites) {
-        return false;
-    }
-
     if (config.m_xrayOwnerToken > 0) {
         auto &xray = Xray::getInstance();
+        inetAdapterIndex = xray.tunnelUplink(config.m_xrayOwnerToken, QHostAddress(config.m_serverIpv4AddrIn));
+        if (inetAdapterIndex <= 0 || vpnAdapterIndex <= 0 || splitTunnelType < amnezia::RouteMode::VpnAllSites
+            || splitTunnelType > amnezia::RouteMode::VpnAllExceptSites) {
+            return false;
+        }
+        config.m_xrayFullTunnel = splitTunnelType == amnezia::RouteMode::VpnAllSites;
         const bool prepared = config.m_xrayFullTunnel
-                ? xray.prepareFullTunnelIpv6(config.m_xrayOwnerToken, vpnAdapterIndex, inetAdapterIndex,
-                                             QHostAddress(config.m_serverIpv4AddrIn))
+                ? xray.prepareFullTunnelIpv6(config.m_xrayOwnerToken, vpnAdapterIndex)
                 : xray.prepareLegacyTunnelIpv6(config.m_xrayOwnerToken);
         if (!prepared) {
             qCritical() << "Failed to configure Windows Xray IPv6 routing";
@@ -323,26 +323,23 @@ bool KillSwitch::enablePeerTraffic(const QJsonObject &configStr) {
             qCritical() << "Failed to configure Windows Xray resolvers";
             return false;
         }
-        if (vpnAdapterIndex <= 0 || inetAdapterIndex <= 0) {
-            return !config.m_xrayFullTunnel;
-        }
-    } else if (config.m_xrayFullTunnel) {
-        return false;
     }
 
     // killSwitch toggle
     config.m_killSwitchEnabled = QVariant(configStr.value(amnezia::configKey::killSwitchOption).toString()).toBool();
     if (config.m_killSwitchEnabled) {
         const bool enabled = WindowsFirewall::create(this)->enablePeerTraffic(config);
-        if (config.m_xrayFullTunnel && !enabled) {
+        if (config.m_xrayOwnerToken > 0 && !enabled) {
             return false;
         }
     }
 
     WindowsDaemon::instance()->prepareActivation(config, inetAdapterIndex);
     const bool splitTunnelActive = WindowsDaemon::instance()->activateSplitTunnel(config, vpnAdapterIndex);
-    if (config.m_xrayFullTunnel
-        && (!splitTunnelActive || !Xray::getInstance().enableFullTunnelIpv6(config.m_xrayOwnerToken))) {
+    if (config.m_xrayOwnerToken > 0 && !splitTunnelActive) {
+        return false;
+    }
+    if (config.m_xrayFullTunnel && !Xray::getInstance().enableFullTunnelIpv6(config.m_xrayOwnerToken)) {
         qCritical() << "Failed to activate full Xray tunnel with IPv6";
         return false;
     }
