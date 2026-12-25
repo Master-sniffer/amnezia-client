@@ -100,10 +100,20 @@ guard covers `2000::/4`, `3000::/4` and `fc00::/7`. After Wintun
 preparation the service installs more-specific tunnel routes within
 those ranges. It caps the tunnel adapter MTU at 1420 and preserves
 smaller values. During an in-service tunnel replacement, the service
-can transfer a complete guard to the newer token. Normal disconnect
-removes the tunnel routes before releasing the guard. Check the
-effective route at each transition, including any competing
-more-specific route on the physical adapter.
+can transfer a complete guard to the newer token. For a connection
+protected by Kill Switch, the service also installs temporary Windows
+Filtering Platform (WFP) blocks before handing over the tunnel.
+Normal disconnect removes the tunnel routes before releasing the guard.
+Check the effective route at each transition, including any competing
+more-specific route on the physical adapter. Interrupt startup after
+the engine starts and check for cleanup after the 30-second timeout.
+
+For a [supported single outbound](../client/core/protocols/windowsXrayPeer.h),
+the client picks a peer address with a route and pins the same address in
+the runtime Xray configuration for a domain name. Check both A and AAAA
+answers, including a source family specified by `sendThrough`. Verify the
+TLS name and the physical adapter used by the service. Profiles with
+custom DNS, routing or multiple outbounds retain their own configuration.
 
 Run the full-tunnel IPv6 calibration with app split tunneling off on
 both ON and OFF packages. For a supported profile and destination
@@ -813,18 +823,31 @@ socket owner tables and control pipe.
 
 On disposable GitHub-hosted Windows x64, the
 [native probe runner](../client/tests/windows/runNativeWindowsTests.py)
-uses a temporary Wintun adapter for two additional checks.
-`TestNativeWintunDirectly` exercises the relay with local receivers.
+uses temporary Wintun adapters for two additional checks.
+`TestNativeWintunDirectly` sends dual-stack packets from a child process
+through the first adapter. The relay binds sockets to a second adapter
+with less specific routes. Local receivers check the actual source
+addresses and ports, UDP checksums and HTTP/3 replies. After route
+withdrawal, selected packets must stay off the ordinary VPN path.
 `TestWindowsNativeXrayIPv6` checks for zero TLS/TCP and HTTP/3 receipts
 with a loopback `/127` route. With a more specific Wintun `/128`, both
 protocols must reach IPv6 loopback through tun2socks and a local Xray
 peer. Removing the tunnel route must stop both transports. The probe
 uses VLESS without Vision and separate local TCP and UDP receiver ports.
 
-The [MSI check](../client/tests/windows/testWindowsMsi.ps1) uses a fresh
-Windows x64 runner and the MSI digest from the same build. It checks
-both driver catalogs, the installed service, the Directly driver and
-GUI startup without a profile, then uninstalls the package.
+The [MSI checks](../client/tests/windows/testWindowsMsi.ps1) use a fresh
+Windows x64 runner per package and verify the artifact ID and SHA-256
+from its build. Routing changes on a branch also trigger an OFF build.
+The tests check the expected helper, callout files and IPC endpoint for
+each mode, driver signatures, the running service and GUI startup without
+a profile. They repeat the local IPv6 probe with the installed
+`amnezia_xray.dll` in a test process and the installed `tun2socks.exe`
+before removing the package. The server uses the Xray CLI version from
+the repository's Dockerfile.
+
+`XrayIpv6RoutePolicyTest` exercises route creation, repair and removal
+on the hosted Windows runner. It checks installation of the two WFP
+transition filters in a transaction that is always aborted.
 
 These probes establish behavior for their isolated test cases. Use the
 installed-package receiver tests to verify the service, WFP and kill
