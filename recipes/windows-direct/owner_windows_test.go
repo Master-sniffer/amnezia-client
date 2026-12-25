@@ -48,6 +48,9 @@ func TestWindowsOwnerUDPTables(t *testing.T) {
 				if got, ok := resolveOwner(flow, []string{executable}, nil); !ok || got.PID != pid || got.SocketCreated == 0 {
 					t.Fatal("socket owner or generation missing")
 				}
+				if got, ok := resolveOwner(flow, []string{executable + ".other"}, []uint32{uint32(os.Getppid())}); ok || got.PID != pid || got.SocketCreated == 0 {
+					t.Fatal("unselected UDP socket was not identified")
+				}
 				if _, ok := resolver([]string{executable})(flow); ok {
 					t.Fatal("production resolver matched its own process")
 				}

@@ -56,6 +56,11 @@ type binding struct {
 	retired bool
 }
 
+type retiredSocket struct {
+	owner   socketOwner
+	expires time.Time
+}
+
 type session struct {
 	mux       *Mux
 	policy    *policy
@@ -69,6 +74,7 @@ type session struct {
 
 	mu        sync.Mutex
 	flows     map[Flow]binding
+	retired   map[Flow]retiredSocket
 	nextSweep time.Time
 }
 
@@ -208,22 +214,53 @@ func (s *session) handle(packet []byte) bool {
 	return direct || drop
 }
 
+func bindingExpiry(now time.Time, flow Flow, direct bool) time.Time {
+	if direct && flow.Protocol == tcpProtocol {
+		return now.Add(tcpIdleLimit + relayCheckEvery + relayWriteLimit)
+	}
+	return now.Add(flowIdle)
+}
+
+func (s *session) retireLocked(flow Flow, entry binding, now time.Time) {
+	if s.retired == nil {
+		s.retired = make(map[Flow]retiredSocket)
+	}
+	delete(s.flows, flow)
+	s.retired[flow] = retiredSocket{
+		owner:   socketOwner{pid: entry.owner.PID, created: entry.owner.SocketCreated},
+		expires: now.Add(flowIdle),
+	}
+}
+
+func (s *session) expireLocked(flow Flow, entry binding, now time.Time) {
+	if entry.direct && !entry.retired {
+		s.retireLocked(flow, entry, now)
+	} else {
+		delete(s.flows, flow)
+	}
+}
+
 func (s *session) route(flow Flow, syn bool) (direct, drop bool) {
 	now := time.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !now.Before(s.nextSweep) {
+		for candidate, socket := range s.retired {
+			if !now.Before(socket.expires) {
+				delete(s.retired, candidate)
+			}
+		}
 		for candidate, entry := range s.flows {
 			if !now.Before(entry.expires) {
-				delete(s.flows, candidate)
+				s.expireLocked(candidate, entry, now)
 			}
 		}
 		s.nextSweep = now.Add(5 * time.Second)
 	}
 	entry, exists := s.flows[flow]
 	if exists && !now.Before(entry.expires) {
-		delete(s.flows, flow)
-		exists = false
+		s.expireLocked(flow, entry, now)
+		entry, exists = s.flows[flow]
 	}
 	if exists && entry.retired {
 		if !syn {
@@ -233,7 +270,7 @@ func (s *session) route(flow Flow, syn bool) (direct, drop bool) {
 		exists = false
 	}
 	if exists {
-		entry.expires = now.Add(flowIdle)
+		entry.expires = bindingExpiry(now, flow, entry.direct)
 		if entry.direct && (flow.Protocol == udpProtocol || syn) {
 			identity, ok := s.policy.resolve(flow)
 			entry.retired = !ok || identity != entry.owner
@@ -241,15 +278,24 @@ func (s *session) route(flow Flow, syn bool) (direct, drop bool) {
 		s.flows[flow] = entry
 		return entry.direct && !entry.retired, entry.retired
 	}
+	previous, retired := s.retired[flow]
+	retired = retired && now.Before(previous.expires)
 	if flow.Protocol == tcpProtocol && !syn {
-		return false, false
+		return false, retired
 	}
 	identity, selected := s.policy.resolve(flow)
-	if len(s.flows) >= maxFlows {
+	if retired && !selected && flow.Protocol == udpProtocol {
+		socket := socketOwner{pid: identity.PID, created: identity.SocketCreated}
+		if socket.pid == 0 || socket.created == 0 || socket == previous.owner {
+			return false, true
+		}
+	}
+	if len(s.flows) >= maxFlows || (!retired && len(s.flows)+len(s.retired) >= 2*maxFlows) {
 		return false, selected
 	}
+	delete(s.retired, flow)
 	if selected || (flow.Protocol == tcpProtocol && len(s.flows) < maxFlows-maxDirectRelays) {
-		s.flows[flow] = binding{owner: identity, direct: selected, expires: now.Add(flowIdle)}
+		s.flows[flow] = binding{owner: identity, direct: selected, expires: bindingExpiry(now, flow, selected)}
 	}
 	return selected, false
 }
@@ -272,14 +318,8 @@ func (s *session) claimLocked(flow Flow) (Identity, bool) {
 func (s *session) retire(flow Flow, owner Identity) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	entry, exists := s.flows[flow]
-	if exists && entry.direct && entry.owner == owner {
-		if flow.Protocol == udpProtocol {
-			delete(s.flows, flow)
-			return
-		}
-		entry.retired = true
-		s.flows[flow] = entry
+	if entry, ok := s.flows[flow]; ok && entry.direct && entry.owner == owner {
+		s.retireLocked(flow, entry, time.Now())
 	}
 }
 

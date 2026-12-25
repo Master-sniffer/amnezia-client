@@ -255,16 +255,20 @@ func resolveOwner(flow Flow, excluded []string, ignored []uint32) (Identity, boo
 			windows.CloseHandle(p.handle)
 		}
 	}()
-	if !pathExcluded(owner.NativePath, excluded) {
+	selected := pathExcluded(owner.NativePath, excluded)
+	if !selected {
 		parents, err := snapshotParents()
 		if err != nil {
 			return Identity{}, false
 		}
 		child := owner
 		for {
-			parentPID := parents[child.PID]
-			if len(ancestors) == 32 || !livePID(parentPID, ignored) {
+			parentPID, known := parents[child.PID]
+			if !known || len(ancestors) == 32 {
 				return Identity{}, false
+			}
+			if !livePID(parentPID, ignored) {
+				break
 			}
 			parent, err := openProcess(parentPID)
 			if err != nil {
@@ -275,6 +279,7 @@ func resolveOwner(flow Flow, excluded []string, ignored []uint32) (Identity, boo
 				return Identity{}, false
 			}
 			if pathExcluded(parent.NativePath, excluded) {
+				selected = true
 				break
 			}
 			child = parent
@@ -290,5 +295,5 @@ func resolveOwner(flow Flow, excluded []string, ignored []uint32) (Identity, boo
 		}
 	}
 	owner.SocketCreated = binding.created
-	return owner.Identity, true
+	return owner.Identity, selected
 }

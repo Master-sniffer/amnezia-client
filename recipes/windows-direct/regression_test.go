@@ -2,6 +2,7 @@ package direct
 
 import (
 	"context"
+	"net/netip"
 	"testing"
 	"time"
 )
@@ -66,5 +67,88 @@ func TestDirectReplyRejectsGrantRevokedDuringResolution(t *testing.T) {
 			default:
 			}
 		})
+	}
+}
+
+func TestDirectIdleAndLostUplink(t *testing.T) {
+	for _, v6 := range []bool{false, true} {
+		identity, selected := firstTestOwner, true
+		s := &session{mux: &Mux{}, ctx: context.Background(), flows: make(map[Flow]binding),
+			policy: &policy{resolve: func(Flow) (Identity, bool) { return identity, selected }},
+		}
+		s.mux.active.Store(s)
+		tcp := testFlow(v6, tcpProtocol)
+		if direct, drop := s.route(tcp, true); !direct || drop {
+			t.Fatal("SYN was not selected")
+		}
+		now := time.Now()
+		if !s.flows[tcp].expires.After(now.Add(tcpIdleLimit)) {
+			t.Error("a Directly TCP grant can expire before the transport's idle timeout")
+		}
+		entry := s.flows[tcp]
+		entry.expires = now.Add(-time.Second)
+		s.flows[tcp] = entry
+		s.nextSweep = time.Time{}
+		if direct, drop := s.route(tcp, false); direct || !drop {
+			t.Error("expired Directly TCP data was forwarded to the ordinary VPN")
+		}
+		if direct, drop := s.route(tcp, true); !direct || drop {
+			t.Fatal("new TCP connection did not recover")
+		}
+
+		udp := testFlow(v6, udpProtocol)
+		if direct, drop := s.route(udp, false); !direct || drop {
+			t.Fatal("UDP was not selected")
+		}
+		s.retire(udp, firstTestOwner)
+		if _, ok := s.claim(udp); ok {
+			t.Fatal("closed relay retained its UDP grant")
+		}
+		selected = false
+		if direct, drop := s.route(udp, false); direct || !drop {
+			t.Error("lookup miss after UDP dial failure reached the ordinary VPN")
+		}
+		identity = Identity{}
+		if direct, drop := s.route(udp, false); direct || !drop {
+			t.Error("an unknown replacement socket escaped to the ordinary VPN")
+		}
+		identity, selected = firstTestOwner, true
+		if direct, drop := s.route(udp, false); !direct || drop {
+			t.Fatal("verified UDP socket could not retry after its uplink returned")
+		}
+		s.retire(udp, firstTestOwner)
+		identity.SocketCreated++
+		selected = false
+		if direct, drop := s.route(udp, false); direct || drop {
+			t.Fatal("a different unselected UDP socket lost the ordinary VPN path")
+		}
+		if _, ok := s.retired[udp]; ok {
+			t.Fatal("the old UDP sender survived confirmed port reuse")
+		}
+	}
+}
+
+func TestDirectRetriesWithManyRetiredSockets(t *testing.T) {
+	flow := testFlow(false, udpProtocol)
+	s := &session{
+		flows: make(map[Flow]binding), retired: make(map[Flow]retiredSocket),
+		policy: &policy{resolve: func(Flow) (Identity, bool) { return firstTestOwner, true }},
+	}
+	expires := time.Now().Add(flowIdle)
+	for port := 1; port <= 2*maxFlows; port++ {
+		other := flow
+		other.Source = netip.AddrPortFrom(flow.Source.Addr(), uint16(port))
+		s.retired[other] = retiredSocket{expires: expires}
+	}
+	flow.Source = netip.AddrPortFrom(flow.Source.Addr(), 53001)
+	if direct, drop := s.route(flow, false); direct || !drop {
+		t.Fatal("a new flow bypassed the limit on active and retired sockets")
+	}
+	flow.Source = netip.AddrPortFrom(flow.Source.Addr(), 1)
+	for i := 0; i < 2; i++ {
+		if direct, drop := s.route(flow, false); !direct || drop {
+			t.Fatal("a verified UDP sender could not recover at capacity")
+		}
+		s.retire(flow, firstTestOwner)
 	}
 }
