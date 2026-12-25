@@ -1,0 +1,81 @@
+#include "xrayipv6routepolicy.h"
+
+#include <QtTest>
+
+#include <algorithm>
+
+class XrayIpv6RoutePolicyTest : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    void tunnelCoversBlockedRangesWithoutWidening()
+    {
+        using namespace XrayIpv6RoutePolicy;
+        for (int byte = 0; byte <= 255; ++byte) {
+            Q_IPV6ADDR bytes {};
+            bytes[0] = static_cast<quint8>(byte);
+            const QHostAddress address(bytes);
+            const auto matches = [&address](const auto &prefixes) {
+                return std::count_if(prefixes.cbegin(), prefixes.cend(), [&address](const QString &cidr) {
+                    return address.isInSubnet(QHostAddress::parseSubnet(cidr));
+                });
+            };
+            const bool shouldRoute = (byte >= 0x20 && byte <= 0x3f) || byte == 0xfc || byte == 0xfd;
+            QCOMPARE(matches(blockedPrefixes), shouldRoute ? 1 : 0);
+            QCOMPARE(matches(tunnelPrefixes), shouldRoute ? 1 : 0);
+        }
+
+        for (const auto &route : tunnelPrefixes) {
+            const auto [address, length] = QHostAddress::parseSubnet(route);
+            QVERIFY(std::any_of(blockedPrefixes.cbegin(), blockedPrefixes.cend(), [&](const QString &cidr) {
+                const auto parent = QHostAddress::parseSubnet(cidr);
+                return length == parent.second + 1 && address.isInSubnet(parent);
+            }));
+        }
+    }
+
+    void rejectsInvalidOrStaleOwners()
+    {
+        using namespace XrayIpv6RoutePolicy;
+        QVERIFY(owns(9, 9));
+        QVERIFY(!owns(0, 0));
+        QVERIFY(!owns(-1, -1));
+        QVERIFY(!owns(8, 9));
+        QVERIFY(!owns(9, 0));
+
+        QVERIFY(canConfigure(9, 9, false));
+        QVERIFY(!canConfigure(9, 9, true));
+        QVERIFY(!canConfigure(8, 9, false));
+    }
+
+    void acceptsOnlyConfiguredUnicastPeers()
+    {
+        using namespace XrayIpv6RoutePolicy;
+        const QStringList hosts { QStringLiteral("2001:db8::1"),
+                                  QStringLiteral("vpn.example"),
+                                  QStringLiteral("::"),
+                                  QStringLiteral("::1"),
+                                  QStringLiteral("fe80::1"),
+                                  QStringLiteral("ff02::1"),
+                                  QStringLiteral("::ffff:192.0.2.1") };
+        const auto resolve = [](const QString &host) {
+            if (host == QStringLiteral("vpn.example")) {
+                return QList<QHostAddress> { QHostAddress(QStringLiteral("2001:db8::2")) };
+            }
+            return QList<QHostAddress> {};
+        };
+        QVERIFY(isConfiguredPeer(QHostAddress(QStringLiteral("2001:db8::1")), hosts, resolve));
+        QVERIFY(isConfiguredPeer(QHostAddress(QStringLiteral("2001:db8::2")), hosts, resolve));
+        QVERIFY(!isConfiguredPeer(QHostAddress(QStringLiteral("2001:db8::3")), hosts, resolve));
+        QVERIFY(!isConfiguredPeer(QHostAddress(QStringLiteral("::")), hosts, resolve));
+        QVERIFY(!isConfiguredPeer(QHostAddress(QStringLiteral("::1")), hosts, resolve));
+        QVERIFY(!isConfiguredPeer(QHostAddress(QStringLiteral("fe80::1")), hosts, resolve));
+        QVERIFY(!isConfiguredPeer(QHostAddress(QStringLiteral("ff02::1")), hosts, resolve));
+        QVERIFY(!isConfiguredPeer(QHostAddress(QStringLiteral("192.0.2.1")), hosts, resolve));
+        QVERIFY(!isConfiguredPeer(QHostAddress(QStringLiteral("::ffff:192.0.2.1")), hosts, resolve));
+    }
+};
+
+QTEST_APPLESS_MAIN(XrayIpv6RoutePolicyTest)
+#include "testXrayIpv6RoutePolicy.moc"

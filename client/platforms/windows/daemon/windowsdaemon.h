@@ -25,7 +25,7 @@ class WindowsDaemon final : public Daemon {
 
   static WindowsDaemon *instance();
   void prepareActivation(const InterfaceConfig& config, int inetAdapterIndex = 0) override;
-  void activateSplitTunnel(const InterfaceConfig& config, int vpnAdapterIndex = 0) override;
+  bool activateSplitTunnel(const InterfaceConfig &config, int vpnAdapterIndex = 0) override;
   void releaseXraySplitTunnel(qint64 ownerToken);
 
  protected:

@@ -1,6 +1,7 @@
 #include "networkUtilities.h"
 #include <QtNetwork/qnetworkinterface.h>
 #include <cstddef>
+#include <cstring>
 
 #ifdef Q_OS_WIN
     #include <windows.h>
@@ -177,8 +178,16 @@ bool NetworkUtilities::checkIpSubnetFormat(const QString &ip)
 // static
 int NetworkUtilities::AdapterIndexTo(const QHostAddress& dst) {
 #ifdef Q_OS_WIN
-    qDebug() << "Getting Current Internet Adapter that routes to"
-             << dst.toString();
+    if (dst.protocol() == QAbstractSocket::IPv6Protocol) {
+        sockaddr_in6 destination {};
+        destination.sin6_family = AF_INET6;
+        const auto address = dst.toIPv6Address();
+        std::memcpy(&destination.sin6_addr, address.c, sizeof(address.c));
+        DWORD index = 0;
+        return GetBestInterfaceEx(reinterpret_cast<sockaddr *>(&destination), &index) == NO_ERROR
+                ? static_cast<int>(index)
+                : -1;
+    }
     quint32 ipBigEndian;
     quint32 ip = dst.toIPv4Address();
     qToBigEndian(ip, &ipBigEndian);

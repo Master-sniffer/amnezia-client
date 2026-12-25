@@ -1,13 +1,14 @@
 #ifndef ROUTERWIN_H
 #define ROUTERWIN_H
 
-#include <QTimer>
-#include <QString>
-#include <QSettings>
-#include <QHash>
 #include <QDebug>
-#include <QObject>
+#include <QHash>
 #include <QNetworkInterface>
+#include <QObject>
+#include <QSettings>
+#include <QString>
+#include <QTimer>
+#include <optional>
 
 #include "../client/platforms/windows/daemon/dnsutilswindows.h"
 
@@ -44,6 +45,10 @@ public:
 
     bool StartRoutingIpv6();
     bool StopRoutingIpv6();
+    bool prepareXrayIpv6(qint64 token, int tunIndex);
+    bool enableXrayIpv6(qint64 token);
+    bool disableXrayIpv6(qint64 token);
+    bool releaseXrayIpv6(qint64 token);
 
     bool createTun(const QString &dev, const QString &subnet);
     void suspendWcmSvc(bool suspend);
@@ -51,8 +56,6 @@ public:
     bool restoreResolvers();
 
 private:
-    static QList<QString> kIpv6Subnets;
-
     RouterWin(RouterWin const &) = delete;
     RouterWin& operator= (RouterWin const&) = delete;
 
@@ -67,6 +70,11 @@ private:
 private:
     RouterWin() {m_dnsUtil = new DnsUtilsWindows(this);}
     QMultiMap<QString, MIB_IPFORWARDROW> m_ipForwardRows;
+    qint64 m_xrayIpv6Token = 0;
+    bool m_xrayIpv6Enabled = false;
+    QList<MIB_IPFORWARD_ROW2> m_xrayIpv6Routes;
+    QList<MIB_IPFORWARD_ROW2> m_xrayIpv6Blockers;
+    std::optional<MIB_UNICASTIPADDRESS_ROW> m_xrayIpv6Address;
     bool m_suspended = false;
     DnsUtilsWindows *m_dnsUtil; 
 };

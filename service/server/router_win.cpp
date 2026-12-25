@@ -1,11 +1,17 @@
 #include "router_win.h"
+#include "xrayipv6routepolicy.h"
 
+#include <algorithm>
+#include <cstring>
 #include <string>
-#include <tlhelp32.h>
 #include <tchar.h>
+#include <tlhelp32.h>
 
 #include <QProcess>
+#include <QScopeGuard>
+#include <QThread>
 #include <QtConcurrent>
+#include <core/utils/constants/protocolConstants.h>
 
 #include <core/utils/networkUtilities.h>
 
@@ -14,7 +20,34 @@ LONG (NTAPI * NtResumeProcess)(HANDLE ProcessHandle)  = NULL;
 
 #define STATUS_SUCCESS ((NTSTATUS)0x00000000L)
 
-QList<QString> RouterWin::kIpv6Subnets = { "fc00::/7", "2000::/4", "3000::/4" };
+namespace
+{
+    MIB_IPFORWARD_ROW2 ipv6Route(const NET_LUID &luid, const QString &subnet)
+    {
+        const auto [address, length] = QHostAddress::parseSubnet(subnet);
+        MIB_IPFORWARD_ROW2 route {};
+        InitializeIpForwardEntry(&route);
+        route.InterfaceLuid = luid;
+        route.DestinationPrefix.Prefix.si_family = AF_INET6;
+        route.DestinationPrefix.PrefixLength = static_cast<UINT8>(length);
+        const auto bytes = address.toIPv6Address();
+        std::memcpy(&route.DestinationPrefix.Prefix.Ipv6.sin6_addr, bytes.c, sizeof(bytes.c));
+        route.NextHop.si_family = AF_INET6;
+        route.Metric = 0;
+        route.Protocol = static_cast<NL_ROUTE_PROTOCOL>(MIB_IPPROTO_NETMGMT);
+        return route;
+    }
+
+    bool alreadyRemoved(DWORD status, const NET_LUID &interfaceLuid)
+    {
+        if (status == NO_ERROR || status == ERROR_NOT_FOUND || status == ERROR_FILE_NOT_FOUND) {
+            return true;
+        }
+        NET_IFINDEX index = 0;
+        const auto interfaceStatus = ConvertInterfaceLuidToIndex(&interfaceLuid, &index);
+        return interfaceStatus == ERROR_NOT_FOUND || interfaceStatus == ERROR_FILE_NOT_FOUND;
+    }
+}
 
 RouterWin &RouterWin::Instance()
 {
@@ -536,14 +569,21 @@ bool RouterWin::StopRoutingIpv6()
 {
     qDebug() << "RouterWin::StopRoutingIpv6";
 
+    if (m_xrayIpv6Token != 0) {
+        return false;
+    }
+
     if (auto loopback = findLoopbackIface(); loopback.isValid()) {
-        QFuture<bool> res = QtConcurrent::mappedReduced(kIpv6Subnets, [loopback](const QString &subnet) -> bool {
-            int res = QProcess::execute("netsh", { "interface", "ipv6", "add", "route", subnet, QString("interface=%1").arg(loopback.index()), "metric=0", "store=active" });
-            return res == 0;
-        },
-        [](bool &result, bool success) {
-            result = result && success;
-        }, true);
+        QFuture<bool> res = QtConcurrent::mappedReduced(
+                XrayIpv6RoutePolicy::blockedPrefixes,
+                [loopback](const QString &subnet) -> bool {
+                    int res = QProcess::execute("netsh",
+                                                { "interface", "ipv6", "add", "route", subnet,
+                                                  QString("interface=%1").arg(loopback.index()), "metric=0",
+                                                  "store=active" });
+                    return res == 0;
+                },
+                [](bool &result, bool success) { result = result && success; }, true);
 
         res.waitForFinished();
         return res.result();
@@ -552,18 +592,165 @@ bool RouterWin::StopRoutingIpv6()
     return false;
 }
 
+bool RouterWin::prepareXrayIpv6(qint64 token, int tunIndex)
+{
+    if (token <= 0 || tunIndex <= 0) {
+        return false;
+    }
+
+    NET_LUID tunLuid {};
+    NET_LUID namedTun {};
+    if (ConvertInterfaceIndexToLuid(tunIndex, &tunLuid) != NO_ERROR
+        || ConvertInterfaceAliasToLuid(L"tun2", &namedTun) != NO_ERROR || namedTun.Value != tunLuid.Value) {
+        return false;
+    }
+    const auto tunAddresses = QNetworkInterface::interfaceFromIndex(tunIndex).addressEntries();
+    const QHostAddress xrayAddress(QString::fromLatin1(amnezia::protocols::xray::defaultLocalAddr));
+    if (std::none_of(tunAddresses.cbegin(), tunAddresses.cend(),
+                     [&xrayAddress](const auto &entry) { return entry.ip() == xrayAddress; })) {
+        return false;
+    }
+    if (m_xrayIpv6Token != 0) {
+        return XrayIpv6RoutePolicy::owns(token, m_xrayIpv6Token) && m_xrayIpv6Address.has_value();
+    }
+
+    const auto loopback = findLoopbackIface();
+    NET_LUID loopbackLuid {};
+    if (!loopback.isValid() || ConvertInterfaceIndexToLuid(loopback.index(), &loopbackLuid) != NO_ERROR) {
+        return false;
+    }
+
+    m_xrayIpv6Token = token;
+    for (const auto &subnet : XrayIpv6RoutePolicy::blockedPrefixes) {
+        const auto blocker = ipv6Route(loopbackLuid, subnet);
+        if (const auto status = CreateIpForwardEntry2(&blocker); status != NO_ERROR) {
+            qWarning() << "Failed to install Xray IPv6 loopback route" << subnet << status;
+            return false;
+        }
+        m_xrayIpv6Blockers.append(blocker);
+    }
+    auto rollback = qScopeGuard([this, token] { disableXrayIpv6(token); });
+    MIB_UNICASTIPADDRESS_ROW local {};
+    InitializeUnicastIpAddressEntry(&local);
+    local.InterfaceLuid = tunLuid;
+    local.Address.si_family = AF_INET6;
+    if (inet_pton(AF_INET6, "fd33:0:0:2::1", &local.Address.Ipv6.sin6_addr) != 1) {
+        return false;
+    }
+    local.OnLinkPrefixLength = 128;
+    local.ValidLifetime = 0xffffffff;
+    local.PreferredLifetime = 0xffffffff;
+    local.DadState = IpDadStatePreferred;
+    if (const auto status = CreateUnicastIpAddressEntry(&local); status != NO_ERROR) {
+        qWarning() << "Failed to assign IPv6 address to Wintun" << status;
+        return false;
+    }
+    m_xrayIpv6Address = local;
+
+    bool addressReady = false;
+    for (int attempt = 0; attempt < 40; ++attempt) {
+        auto assigned = local;
+        if (GetUnicastIpAddressEntry(&assigned) == NO_ERROR && assigned.DadState == IpDadStatePreferred) {
+            addressReady = true;
+            break;
+        }
+        QThread::msleep(50);
+    }
+    if (!addressReady) {
+        qWarning() << "Wintun IPv6 address did not reach preferred state";
+        return false;
+    }
+
+    rollback.dismiss();
+    return true;
+}
+
+bool RouterWin::enableXrayIpv6(qint64 token)
+{
+    if (!XrayIpv6RoutePolicy::owns(token, m_xrayIpv6Token) || !m_xrayIpv6Address) {
+        return false;
+    }
+    if (m_xrayIpv6Enabled) {
+        return true;
+    }
+
+    auto rollback = qScopeGuard([this, token] { disableXrayIpv6(token); });
+    for (const auto &subnet : XrayIpv6RoutePolicy::tunnelPrefixes) {
+        const auto route = ipv6Route(m_xrayIpv6Address->InterfaceLuid, subnet);
+        if (const auto status = CreateIpForwardEntry2(&route); status != NO_ERROR) {
+            qWarning() << "Failed to install Wintun IPv6 route" << subnet << status;
+            return false;
+        }
+        m_xrayIpv6Routes.append(route);
+    }
+
+    m_xrayIpv6Enabled = true;
+    rollback.dismiss();
+    return true;
+}
+
+bool RouterWin::disableXrayIpv6(qint64 token)
+{
+    if (!XrayIpv6RoutePolicy::owns(token, m_xrayIpv6Token)) {
+        return true;
+    }
+    m_xrayIpv6Enabled = false;
+    while (!m_xrayIpv6Routes.isEmpty()) {
+        const auto &route = m_xrayIpv6Routes.constLast();
+        const auto status = DeleteIpForwardEntry2(&route);
+        if (!alreadyRemoved(status, route.InterfaceLuid)) {
+            return false;
+        }
+        m_xrayIpv6Routes.removeLast();
+    }
+    if (m_xrayIpv6Address) {
+        const auto status = DeleteUnicastIpAddressEntry(&*m_xrayIpv6Address);
+        if (!alreadyRemoved(status, m_xrayIpv6Address->InterfaceLuid)) {
+            return false;
+        }
+        m_xrayIpv6Address.reset();
+    }
+    return true;
+}
+
+bool RouterWin::releaseXrayIpv6(qint64 token)
+{
+    if (!XrayIpv6RoutePolicy::owns(token, m_xrayIpv6Token)) {
+        return true;
+    }
+    if (!disableXrayIpv6(token)) {
+        return false;
+    }
+    while (!m_xrayIpv6Blockers.isEmpty()) {
+        const auto &blocker = m_xrayIpv6Blockers.constLast();
+        const auto status = DeleteIpForwardEntry2(&blocker);
+        if (!alreadyRemoved(status, blocker.InterfaceLuid)) {
+            return false;
+        }
+        m_xrayIpv6Blockers.removeLast();
+    }
+    m_xrayIpv6Token = 0;
+    return true;
+}
+
 bool RouterWin::StartRoutingIpv6()
 {
     qDebug() << "RouterWin::StartRoutingIpv6";
 
+    if (m_xrayIpv6Token != 0) {
+        return false;
+    }
+
     if (auto loopback = findLoopbackIface(); loopback.isValid()) {
-        QFuture<bool> res = QtConcurrent::mappedReduced(kIpv6Subnets, [loopback](const QString &subnet) -> bool {
-            int res = QProcess::execute("netsh", { "interface", "ipv6", "delete", "route", subnet, QString("interface=%1").arg(loopback.index()) });
-            return res == 0;
-        },
-        [](bool &result, bool success) {
-            result = result && success;
-        }, true);
+        QFuture<bool> res = QtConcurrent::mappedReduced(
+                XrayIpv6RoutePolicy::blockedPrefixes,
+                [loopback](const QString &subnet) -> bool {
+                    int res = QProcess::execute("netsh",
+                                                { "interface", "ipv6", "delete", "route", subnet,
+                                                  QString("interface=%1").arg(loopback.index()) });
+                    return res == 0;
+                },
+                [](bool &result, bool success) { result = result && success; }, true);
 
         return res.result();
     }

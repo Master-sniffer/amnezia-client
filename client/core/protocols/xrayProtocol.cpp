@@ -114,13 +114,21 @@ void XrayProtocol::stop()
     qDebug() << "XrayProtocol::stop()";
 
     IpcClient::withInterface([this](QSharedPointer<IpcInterfaceReplica> iface) {
-        auto disableKillSwitch = iface->disableKillSwitch();
-        if (!disableKillSwitch.waitForFinished() || !disableKillSwitch.returnValue())
-            qWarning() << "Failed to disable killswitch";
-
-        auto StartRoutingIpv6 = iface->StartRoutingIpv6();
-        if (!StartRoutingIpv6.waitForFinished() || !StartRoutingIpv6.returnValue())
-            qWarning() << "Failed to start routing ipv6";
+#ifdef Q_OS_WIN
+        const bool ownedIpv6Cleanup = m_routeMode == amnezia::RouteMode::VpnAllSites;
+#else
+        constexpr bool ownedIpv6Cleanup = false;
+#endif
+        if (!ownedIpv6Cleanup) {
+            auto disableKillSwitch = iface->disableKillSwitch();
+            if (!disableKillSwitch.waitForFinished() || !disableKillSwitch.returnValue()) {
+                qWarning() << "Failed to disable killswitch";
+            }
+            auto startRoutingIpv6 = iface->StartRoutingIpv6();
+            if (!startRoutingIpv6.waitForFinished() || !startRoutingIpv6.returnValue()) {
+                qWarning() << "Failed to start routing ipv6";
+            }
+        }
 
         auto restoreResolvers = iface->restoreResolvers();
         if (!restoreResolvers.waitForFinished() || !restoreResolvers.returnValue())
@@ -131,8 +139,10 @@ void XrayProtocol::stop()
             qWarning() << "Failed to delete tun";
 
         auto xrayStop = iface->xrayStopOwned(m_xrayToken);
-        if (!xrayStop.waitForFinished() || !xrayStop.returnValue())
+        if (!xrayStop.waitForFinished() || !xrayStop.returnValue()) {
             qWarning() << "Failed to stop xray";
+            return;
+        }
         m_xrayToken = 0;
     });
 
@@ -277,13 +287,21 @@ ErrorCode XrayProtocol::setupRouting()
 #else
                 static const int vpnAdapterIndex = 0;
 #endif
+                QJsonObject config = m_rawConfig;
+                config.insert("vpnServer", m_remoteAddress);
+#ifdef Q_OS_WIN
+                const bool fullTunnel = m_routeMode == amnezia::RouteMode::VpnAllSites;
+                config.insert(amnezia::configKey::xrayOwnerToken, m_xrayToken);
+                config.insert("xrayFullTunnelIpv6", fullTunnel);
+                if (fullTunnel && (inetAdapterIndex <= 0 || vpnAdapterIndex <= 0)) {
+                    qCritical() << "Failed to identify Windows adapters for the full Xray tunnel";
+                    return ErrorCode::InternalError;
+                }
+#endif
                 const bool killSwitchEnabled = QVariant(m_rawConfig.value(configKey::killSwitchOption).toString()).toBool();
                 if (killSwitchEnabled) {
                     if (vpnAdapterIndex != -1) {
-                        QJsonObject config = m_rawConfig;
-                        config.insert("vpnServer", m_remoteAddress);
-
-                        auto enableKillSwitch = IpcClient::Interface()->enableKillSwitch(config, vpnAdapterIndex);
+                        auto enableKillSwitch = iface->enableKillSwitch(config, vpnAdapterIndex);
                         if (!enableKillSwitch.waitForFinished() || !enableKillSwitch.returnValue()) {
                             qCritical() << "Failed to enable killswitch";
                             return ErrorCode::InternalError;
@@ -303,28 +321,31 @@ ErrorCode XrayProtocol::setupRouting()
                     }
                 }
 
-                auto StopRoutingIpv6 = iface->StopRoutingIpv6();
-                if (!StopRoutingIpv6.waitForFinished() || !StopRoutingIpv6.returnValue()) {
-                    qCritical() << "Failed to disable IPv6 routing";
-                    return ErrorCode::InternalError;
+#ifdef Q_OS_WIN
+                if (!fullTunnel)
+#endif
+                {
+                    auto stopRoutingIpv6 = iface->StopRoutingIpv6();
+                    if (!stopRoutingIpv6.waitForFinished() || !stopRoutingIpv6.returnValue()) {
+                        qCritical() << "Failed to disable IPv6 routing";
+                        return ErrorCode::InternalError;
+                    }
                 }
 
 #ifdef Q_OS_WIN
-                if (inetAdapterIndex != -1 && vpnAdapterIndex != -1) {
-                    QJsonObject config = m_rawConfig;
+                if (inetAdapterIndex > 0 && vpnAdapterIndex > 0) {
                     config.insert("inetAdapterIndex", inetAdapterIndex);
                     config.insert("vpnAdapterIndex", vpnAdapterIndex);
                     config.insert("vpnGateway", m_vpnGateway);
-                    config.insert("vpnServer", m_remoteAddress);
-                    config.insert(amnezia::configKey::xrayOwnerToken, m_xrayToken);
 
                     auto enablePeerTraffic = iface->enablePeerTraffic(config);
                     if (!enablePeerTraffic.waitForFinished() || !enablePeerTraffic.returnValue()) {
                         qCritical() << "Failed to enable peer traffic";
                         return ErrorCode::InternalError;
                     }
-                } else
+                } else {
                     qWarning() << "Failed to get adapter indexes. Split-tunneling disabled";
+                }
 #endif
                 return ErrorCode::NoError;
             },

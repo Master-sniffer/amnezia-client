@@ -2,6 +2,7 @@
 #define XRAY_H
 
 #include <QString>
+#include <QStringList>
 #ifdef Q_OS_WIN
     #include <QByteArray>
     #include <QHostAddress>
@@ -27,6 +28,9 @@ public:
     qint64 currentToken() const;
 
 #ifdef Q_OS_WIN
+    bool prepareFullTunnelIpv6(qint64 token, int tunIndex, int uplinkIndex, const QHostAddress &peer);
+    bool enableFullTunnelIpv6(qint64 token);
+    bool ownFullTunnelKillSwitch(qint64 token);
     bool reserveForAppInclude(quint16 port, const QString &username, const QString &password, bool renew = false);
     bool ownsAppInclude(qint64 token, quint16 port, const QString &username, const QString &password,
                         const QHostAddress &peer, const QString &uplink) const;
@@ -44,6 +48,8 @@ private:
 #ifdef Q_OS_WIN
     bool prepareAppIncludeSockets(bool ipv6);
     QByteArray m_appIncludeReservation;
+    QStringList m_fullTunnelPeerHosts;
+    bool m_fullTunnelKillSwitch = false;
     QPair<QString, QHostAddress> m_appIncludePin;
     bool m_appIncludeStartAttempted = false;
     std::atomic<int> m_appIncludeFamily { 0 };

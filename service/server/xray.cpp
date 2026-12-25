@@ -24,15 +24,20 @@
 #endif
 #ifdef Q_OS_WIN
     #include <QCryptographicHash>
+    #include <QHostInfo>
     #include <QJsonArray>
     #include <QJsonDocument>
     #include <QJsonObject>
     #include <QUrl>
+    #include <cstring>
     #include <limits>
     #include <winsock2.h>
     #include <ws2tcpip.h>
 
+    #include "killswitch.h"
     #include "platforms/windows/daemon/windowsdaemon.h"
+    #include "router_win.h"
+    #include "xrayipv6routepolicy.h"
 #endif
 #ifdef Q_OS_LINUX
     #include "xray_defs.h"
@@ -42,6 +47,25 @@
 #ifdef Q_OS_WIN
 namespace
 {
+    QStringList configuredPeerHosts(const QString &configuration)
+    {
+        QStringList hosts;
+        const auto config = QJsonDocument::fromJson(configuration.toUtf8()).object();
+        for (const auto &outbound : config.value(QStringLiteral("outbounds")).toArray()) {
+            const auto settings = outbound.toObject().value(QStringLiteral("settings")).toObject();
+            for (const auto &key : { QStringLiteral("vnext"), QStringLiteral("servers") }) {
+                for (const auto &server : settings.value(key).toArray()) {
+                    const auto address = server.toObject().value(QStringLiteral("address")).toString();
+                    if (!address.isEmpty()) {
+                        hosts.append(address);
+                    }
+                }
+            }
+        }
+        hosts.removeDuplicates();
+        return hosts;
+    }
+
     bool bindUplink(SOCKET fd, int family, DWORD index)
     {
         const bool ipv6 = family == AF_INET6;
@@ -151,13 +175,22 @@ qint64 Xray::start(const QString &cfg)
 #endif
     if (m_currentToken != 0) {
         qDebug() << "Xray::start() engine is busy (token" << m_currentToken << "), stopping it for the new owner";
+#ifdef Q_OS_WIN
+        if (!stopAny()) {
+            return 0;
+        }
+#else
         stopAny();
+#endif
     }
 
     if (!startXray(cfg)) {
         return 0;
     }
 
+#ifdef Q_OS_WIN
+    m_fullTunnelPeerHosts = m_appIncludeReservation.isEmpty() ? configuredPeerHosts(cfg) : QStringList {};
+#endif
     m_currentToken = ++m_lastToken;
     qDebug() << "Xray::start() engine started, owner token" << m_currentToken;
     return m_currentToken;
@@ -190,15 +223,27 @@ bool Xray::stopAny()
 
 #ifdef Q_OS_WIN
     const auto ownerToken = m_currentToken;
-#endif
-    m_currentToken = 0;
-    const bool stopped = stopXray();
-#ifdef Q_OS_WIN
-    if (stopped) {
-        WindowsDaemon::instance()->releaseXraySplitTunnel(ownerToken);
+    if (!RouterWin::Instance().disableXrayIpv6(ownerToken)) {
+        return false;
     }
+    if (!stopXray()) {
+        return false;
+    }
+    WindowsDaemon::instance()->releaseXraySplitTunnel(ownerToken);
+    if (m_fullTunnelKillSwitch && !KillSwitch::instance()->disableKillSwitch()) {
+        return false;
+    }
+    m_fullTunnelKillSwitch = false;
+    if (!RouterWin::Instance().releaseXrayIpv6(ownerToken)) {
+        return false;
+    }
+    m_fullTunnelPeerHosts.clear();
+    m_currentToken = 0;
+    return true;
+#else
+    m_currentToken = 0;
+    return stopXray();
 #endif
-    return stopped;
 }
 
 qint64 Xray::currentToken() const
@@ -207,6 +252,59 @@ qint64 Xray::currentToken() const
 }
 
 #ifdef Q_OS_WIN
+bool Xray::prepareFullTunnelIpv6(qint64 token, int tunIndex, int uplinkIndex, const QHostAddress &peer)
+{
+    if (!XrayIpv6RoutePolicy::canConfigure(token, m_currentToken, !m_appIncludeReservation.isEmpty())
+        || uplinkIndex <= 0 || tunIndex == uplinkIndex || peer.isNull()) {
+        return false;
+    }
+    if (peer.protocol() == QAbstractSocket::IPv6Protocol) {
+        const auto resolve = [](const QString &host) { return QHostInfo::fromName(host).addresses(); };
+        if (uplinkIndex != m_defaultIfaceIdx
+            || !XrayIpv6RoutePolicy::isConfiguredPeer(peer, m_fullTunnelPeerHosts, resolve)) {
+            return false;
+        }
+
+        SOCKADDR_INET destination {};
+        destination.si_family = AF_INET6;
+        const auto address = peer.toIPv6Address();
+        std::memcpy(&destination.Ipv6.sin6_addr, address.c, sizeof(address.c));
+        MIB_IPFORWARD_ROW2 uplinkRoute {};
+        SOCKADDR_INET source {};
+        if (const auto status = GetBestRoute2(nullptr, uplinkIndex, nullptr, &destination, 0, &uplinkRoute, &source);
+            status != NO_ERROR) {
+            qWarning() << "Failed to resolve IPv6 uplink for Xray peer" << status;
+            return false;
+        }
+
+        const SOCKET probe = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
+        if (probe == INVALID_SOCKET) {
+            return false;
+        }
+        const bool bound = bindUplink(probe, AF_INET6, uplinkIndex);
+        closesocket(probe);
+        if (!bound) {
+            return false;
+        }
+    }
+    return RouterWin::Instance().prepareXrayIpv6(token, tunIndex);
+}
+
+bool Xray::enableFullTunnelIpv6(qint64 token)
+{
+    return XrayIpv6RoutePolicy::canConfigure(token, m_currentToken, !m_appIncludeReservation.isEmpty())
+            && RouterWin::Instance().enableXrayIpv6(token);
+}
+
+bool Xray::ownFullTunnelKillSwitch(qint64 token)
+{
+    if (!XrayIpv6RoutePolicy::canConfigure(token, m_currentToken, !m_appIncludeReservation.isEmpty())) {
+        return false;
+    }
+    m_fullTunnelKillSwitch = true;
+    return true;
+}
+
 bool Xray::reserveForAppInclude(quint16 port, const QString &username, const QString &password, bool renew)
 {
     const auto credentials = appIncludeCredentials(port, username, password);

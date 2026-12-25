@@ -6,10 +6,11 @@
 #include <QRegularExpression>
 #include <algorithm>
 
-#include "../client/core/utils/protocolEnum.h"
 #include "../client/core/protocols/protocolUtils.h"
 #include "../client/core/utils/constants/configKeys.h"
 #include "../client/core/utils/constants/protocolConstants.h"
+#include "../client/core/utils/protocolEnum.h"
+#include "../client/core/utils/routeModes.h"
 #include "qjsonarray.h"
 #include "version.h"
 
@@ -293,20 +294,47 @@ bool KillSwitch::enablePeerTraffic(const QJsonObject &configStr) {
         config.m_allowedDnsServers.append(dns.toString());
     }
 
+    const bool enableFullTunnelIpv6 = configStr.value("xrayFullTunnelIpv6").toBool();
+    if (enableFullTunnelIpv6 && splitTunnelType != amnezia::RouteMode::VpnAllSites) {
+        return false;
+    }
+
+    if (enableFullTunnelIpv6
+        && !Xray::getInstance().prepareFullTunnelIpv6(config.m_xrayOwnerToken, vpnAdapterIndex, inetAdapterIndex,
+                                                      QHostAddress(config.m_serverIpv4AddrIn))) {
+        qCritical() << "Failed to configure IPv6 for the full Xray tunnel";
+        return false;
+    }
+
     // killSwitch toggle
     if (QVariant(configStr.value(amnezia::configKey::killSwitchOption).toString()).toBool()) {
-        WindowsFirewall::create(this)->enablePeerTraffic(config);
+        const bool enabled = WindowsFirewall::create(this)->enablePeerTraffic(config);
+        if (enableFullTunnelIpv6 && !enabled) {
+            return false;
+        }
     }
 
     WindowsDaemon::instance()->prepareActivation(config, inetAdapterIndex);
-    WindowsDaemon::instance()->activateSplitTunnel(config, vpnAdapterIndex);
+    const bool splitTunnelActive = WindowsDaemon::instance()->activateSplitTunnel(config, vpnAdapterIndex);
+    if (enableFullTunnelIpv6
+        && (!splitTunnelActive || !Xray::getInstance().enableFullTunnelIpv6(config.m_xrayOwnerToken))) {
+        qCritical() << "Failed to activate full Xray tunnel with IPv6";
+        return false;
+    }
 #endif
     return true;
 }
 
 bool KillSwitch::enableKillSwitch(const QJsonObject &configStr, int vpnAdapterIndex) {
 #ifdef Q_OS_WIN
-    if (configStr.value("splitTunnelType").toInt() != 0) {
+    const int splitTunnelType = configStr.value("splitTunnelType").toInt();
+    if (configStr.value("xrayFullTunnelIpv6").toBool()
+        && (splitTunnelType != amnezia::RouteMode::VpnAllSites
+            || !Xray::getInstance().ownFullTunnelKillSwitch(
+                    configStr.value(amnezia::configKey::xrayOwnerToken).toInteger()))) {
+        return false;
+    }
+    if (splitTunnelType != amnezia::RouteMode::VpnAllSites) {
         WindowsFirewall::create(this)->allowAllTraffic();
     }
     return WindowsFirewall::create(this)->enableInterface(vpnAdapterIndex);

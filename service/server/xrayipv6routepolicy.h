@@ -1,0 +1,44 @@
+#ifndef XRAYIPV6ROUTEPOLICY_H
+#define XRAYIPV6ROUTEPOLICY_H
+
+#include <QHostAddress>
+#include <QStringList>
+
+namespace XrayIpv6RoutePolicy
+{
+    inline const QStringList blockedPrefixes { QStringLiteral("2000::/4"), QStringLiteral("3000::/4"),
+                                               QStringLiteral("fc00::/7") };
+    inline const QStringList tunnelPrefixes { QStringLiteral("2000::/5"), QStringLiteral("2800::/5"),
+                                              QStringLiteral("3000::/5"), QStringLiteral("3800::/5"),
+                                              QStringLiteral("fc00::/8"), QStringLiteral("fd00::/8") };
+
+    inline bool owns(qint64 token, qint64 ownerToken)
+    {
+        return token > 0 && token == ownerToken;
+    }
+
+    inline bool canConfigure(qint64 token, qint64 ownerToken, bool appIncludeReserved)
+    {
+        return !appIncludeReserved && owns(token, ownerToken);
+    }
+
+    template<typename Resolve> bool isConfiguredPeer(const QHostAddress &peer, const QStringList &hosts, Resolve resolve)
+    {
+        bool ipv4 = false;
+        peer.toIPv4Address(&ipv4);
+        if (peer.protocol() != QAbstractSocket::IPv6Protocol || peer == QHostAddress::AnyIPv6 || ipv4
+            || peer.isLinkLocal() || peer.isMulticast() || peer.isLoopback()) {
+            return false;
+        }
+
+        for (const auto &host : hosts) {
+            const QHostAddress literal(host);
+            if (literal == peer || (literal.isNull() && resolve(host).contains(peer))) {
+                return true;
+            }
+        }
+        return false;
+    }
+}
+
+#endif
