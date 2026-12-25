@@ -1,6 +1,8 @@
 #ifndef WINDOWSROUTINGFILTERS_H
 #define WINDOWSROUTINGFILTERS_H
 
+#include <winsock2.h>
+
 #include <windows.h>
 
 #include <cstdint>

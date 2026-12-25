@@ -5,7 +5,6 @@
 #include "windowsfirewall.h"
 #include "windowsroutingfilters.h"
 
-#include "winsock.h"
 #include <Ws2tcpip.h>
 #include <algorithm>
 #include <comdef.h>
