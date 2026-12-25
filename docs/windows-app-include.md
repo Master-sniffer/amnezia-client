@@ -861,12 +861,13 @@ receiver sends a 1280-byte payload so that the IP packet exceeds the
 tunnel MTU. With only the IPv6 uplink route withdrawn, IPv4 UDP and
 HTTP/3 must still work. Selected traffic
 with no matching uplink must stay off the ordinary VPN path.
-`TestWindowsNativeXrayIPv6` checks for zero TLS/TCP and HTTP/3 receipts
-with a loopback `/127` route. With a more specific Wintun `/128`, both
-protocols must reach IPv6 loopback through tun2socks and a local Xray
-peer. Removing the tunnel route must stop both transports. The probe
-repeats the sequence for IPv4 and IPv6 loopback peers. It uses VLESS
-without Vision and separate local TCP and UDP receiver ports.
+`TestWindowsNativeXrayIPv6` checks for zero TLS/TCP, HTTP/3 and DNS
+receipts with a loopback route. It uses a documentation `/127` with
+an IPv4 peer and a random unique local `/64` with an IPv6 peer.
+With a more specific Wintun `/128`, all three probes must reach IPv6
+loopback through tun2socks and local VLESS without Vision. Removing
+the tunnel route must stop all three. The DNS probe sends an AAAA
+query to UDP/53 and verifies the reply without changing system DNS.
 
 The [MSI checks](../client/tests/windows/testWindowsMsi.ps1) use a fresh
 Windows x64 runner per package and verify the artifact ID and SHA-256

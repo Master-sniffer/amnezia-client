@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
@@ -22,6 +23,7 @@ import (
 
 	"amnezia.local/windows-probes/testsupport/http3probe"
 	"github.com/quic-go/quic-go/http3"
+	"golang.org/x/net/dns/dnsmessage"
 )
 
 type child struct {
@@ -186,7 +188,7 @@ func freePorts(t *testing.T, peer string) (int, int) {
 }
 
 type endpoints struct {
-	tcp, udp netip.AddrPort
+	tcp, udp, dns netip.AddrPort
 }
 
 func receiver(t *testing.T, cert tls.Certificate) (endpoints, *atomic.Uint32, *atomic.Uint32) {
@@ -228,7 +230,81 @@ func receiver(t *testing.T, cert tls.Certificate) (endpoints, *atomic.Uint32, *a
 	go https.Serve(tcp)
 	go h3.Serve(udp)
 	t.Cleanup(func() { https.Close(); h3.Close() })
-	return endpoints{tcp.Addr().(*net.TCPAddr).AddrPort(), udp.LocalAddr().(*net.UDPAddr).AddrPort()}, &tcpHits, &udpHits
+	return endpoints{tcp: tcp.Addr().(*net.TCPAddr).AddrPort(), udp: udp.LocalAddr().(*net.UDPAddr).AddrPort()}, &tcpHits, &udpHits
+}
+
+func dnsReceiver(t *testing.T, destination netip.Addr) (netip.AddrPort, func(bool)) {
+	t.Helper()
+	server, err := net.ListenUDP("udp6", &net.UDPAddr{IP: net.IPv6loopback})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { server.Close() })
+	name := dnsmessage.MustNewName(uniqueHex(t, 16) + ".invalid.")
+	msg := dnsmessage.Message{
+		Header:    dnsmessage.Header{ID: 1},
+		Questions: []dnsmessage.Question{{Name: name, Type: dnsmessage.TypeAAAA, Class: dnsmessage.ClassINET}},
+	}
+	query, err := msg.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg.Response = true
+	msg.Answers = []dnsmessage.Resource{{
+		Header: dnsmessage.ResourceHeader{Name: name, Class: dnsmessage.ClassINET},
+		Body:   &dnsmessage.AAAAResource{AAAA: destination.As16()},
+	}}
+	answer, err := msg.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hits atomic.Uint32
+	go func() {
+		buf := make([]byte, 512)
+		for {
+			n, peer, err := server.ReadFromUDPAddrPort(buf)
+			if err != nil {
+				return
+			}
+			if peer.Addr() == netip.IPv6Loopback() && bytes.Equal(query, buf[:n]) {
+				hits.Add(1)
+				server.WriteToUDPAddrPort(answer, peer)
+			}
+		}
+	}()
+	var expected uint32
+	return server.LocalAddr().(*net.UDPAddr).AddrPort(), func(want bool) {
+		t.Helper()
+		timeout := time.Second
+		if want {
+			expected++
+			timeout = 8 * time.Second
+		}
+		reply, err := queryDNS(destination, query, timeout)
+		if err == nil && (!want || !bytes.Equal(reply, answer)) {
+			t.Fatal("unexpected DNS reply")
+		}
+		if (want && err != nil) || hits.Load() != expected {
+			t.Fatalf("DNS AAAA via IPv6 UDP/53: %v, receipts %d, expected %d", err, hits.Load(), expected)
+		}
+	}
+}
+
+func queryDNS(destination netip.Addr, query []byte, timeout time.Duration) ([]byte, error) {
+	conn, err := net.DialUDP("udp6", nil, net.UDPAddrFromAddrPort(netip.AddrPortFrom(destination, 53)))
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
+		return nil, err
+	}
+	if _, err := conn.Write(query); err != nil {
+		return nil, err
+	}
+	buf := make([]byte, 512)
+	n, err := conn.Read(buf)
+	return buf[:n], err
 }
 
 func requestEcho(t *testing.T, roots *x509.CertPool, destination netip.Addr, protocol int, timeout time.Duration, want bool) {
@@ -285,11 +361,12 @@ func xrayConfigs(t *testing.T, directory, peer string, destination netip.Addr, b
 		}},
 		"outbounds": []map[string]any{
 			{"tag": "deny", "protocol": "blackhole"},
-			local("tcp", backend.tcp), local("udp", backend.udp),
+			local("tcp", backend.tcp), local("udp", backend.udp), local("dns", backend.dns),
 		},
 		"routing": map[string]any{"rules": []map[string]any{
 			{"type": "field", "ip": []string{address}, "network": "tcp", "outboundTag": "tcp"},
-			{"type": "field", "ip": []string{address}, "network": "udp", "outboundTag": "udp"},
+			{"type": "field", "ip": []string{address}, "network": "udp", "port": 53, "outboundTag": "dns"},
+			{"type": "field", "ip": []string{address}, "network": "udp", "port": 443, "outboundTag": "udp"},
 		}},
 	}
 	client := map[string]any{
@@ -347,8 +424,15 @@ func testXrayTunnel(t *testing.T, peer string) {
 	suffix := uniqueHex(t, 2) + ":" + uniqueHex(t, 2)
 	destination := netip.MustParseAddr("2001:db8:42::" + suffix)
 	source := netip.MustParseAddr("2001:db8:43::" + suffix)
+	guardBits := 127
+	if peer == "::1" {
+		ula := "fd" + uniqueHex(t, 1) + ":" + uniqueHex(t, 2) + ":" + uniqueHex(t, 2)
+		destination = netip.MustParseAddr(ula + ":1::" + suffix)
+		source = netip.MustParseAddr(ula + ":2::" + suffix)
+		guardBits = 64
+	}
 	prefix := destination.String() + "/128"
-	guard := netip.PrefixFrom(destination, 127).Masked().String()
+	guard := netip.PrefixFrom(destination, guardBits).Masked().String()
 	checkClean := fmt.Sprintf(`
         if (Get-NetAdapter -IncludeHidden | Where-Object Name -eq '%s') { throw 'adapter found' }
         if (Get-NetRoute -AddressFamily IPv6 -PolicyStore ActiveStore | Where-Object { $_.DestinationPrefix -in '%s','%s' }) {
@@ -360,6 +444,8 @@ func testXrayTunnel(t *testing.T, peer string) {
 
 	cert, roots := http3probe.TLS(t, destination)
 	backend, tcpHits, udpHits := receiver(t, cert)
+	dns, checkDNS := dnsReceiver(t, destination)
+	backend.dns = dns
 	serverPort, socksPort := freePorts(t, peer)
 	username, password := uniqueHex(t, 8), uniqueHex(t, 16)
 	serverConfig, clientConfig := xrayConfigs(t, directory, peer, destination, backend, serverPort, socksPort, username, password)
@@ -447,10 +533,11 @@ func testXrayTunnel(t *testing.T, peer string) {
 	ps(t, fmt.Sprintf("New-NetRoute -DestinationPrefix '%s' -InterfaceIndex %s -PolicyStore ActiveStore -NextHop '::' -RouteMetric 1 | Out-Null", guard, loopback))
 	requestEcho(t, roots, destination, 1, 2*time.Second, false)
 	requestEcho(t, roots, destination, 3, 2*time.Second, false)
+	checkDNS(false)
 	if tcpHits.Load() != 0 || udpHits.Load() != 0 {
 		t.Fatal("receiver got traffic during isolated loopback-route calibration")
 	}
-	t.Log("loopback /127 calibration: zero IPv6 TLS or HTTP/3 receipts")
+	t.Logf("loopback /%d calibration: zero IPv6 TLS, HTTP/3 or DNS receipts", guardBits)
 	ps(t, fmt.Sprintf(`
         $adapter = Get-NetAdapter -Name '%s'
         New-NetRoute -DestinationPrefix '%s' -InterfaceIndex $adapter.ifIndex -PolicyStore ActiveStore -NextHop '::' -RouteMetric 1 | Out-Null
@@ -459,6 +546,7 @@ func testXrayTunnel(t *testing.T, peer string) {
 
 	requestEcho(t, roots, destination, 1, 8*time.Second, true)
 	requestEcho(t, roots, destination, 3, 8*time.Second, true)
+	checkDNS(true)
 	if tcpHits.Load() != 1 || udpHits.Load() != 1 {
 		t.Fatalf("unexpected receiver totals: TLS/TCP=%d HTTP/3=%d", tcpHits.Load(), udpHits.Load())
 	}
@@ -470,8 +558,9 @@ func testXrayTunnel(t *testing.T, peer string) {
         if (!(Get-NetRoute -DestinationPrefix '%s' -InterfaceIndex %s -PolicyStore ActiveStore)) { throw 'guard disappeared' }`, alias, interfaceGUID, prefix, guard, loopback))
 	requestEcho(t, roots, destination, 1, 2*time.Second, false)
 	requestEcho(t, roots, destination, 3, 2*time.Second, false)
+	checkDNS(false)
 	if tcpHits.Load() != 1 || udpHits.Load() != 1 {
 		t.Fatal("traffic reached the receiver after removing the Wintun route")
 	}
-	t.Log("loopback guard blocked both transports again after tunnel route removal")
+	t.Log("IPv6 UDP/53 AAAA passed through the /128 route. The guard blocked TLS, HTTP/3 and DNS after removal")
 }
