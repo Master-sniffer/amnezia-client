@@ -181,6 +181,45 @@ func TestDirectUDPRejectsReplyAfterSocketReuse(t *testing.T) {
 	}
 }
 
+func TestDirectUDPRejectedEndpoint(t *testing.T) {
+	flow := testFlow(true, udpProtocol)
+	owner := firstTestOwner
+	p := &policy{resolve: func(Flow) (Identity, bool) { return owner, true }}
+	s := &session{mux: &Mux{}, ctx: context.Background(), policy: p, flows: make(map[Flow]binding)}
+	s.mux.active.Store(s)
+	tr := newTransport(s.ctx, p, s.claim, s.retire)
+	defer tr.close()
+	reject := func() {
+		t.Helper()
+		app, endpoint := net.Pipe()
+		defer app.Close()
+		tr.HandleUDP(testUDPEndpoint{endpoint, makeEndpointID(flow)})
+		app.SetReadDeadline(time.Now().Add(time.Second))
+		if _, err := app.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+			t.Fatalf("rejected UDP endpoint remained open: %v", err)
+		}
+	}
+	for i := range maxDirectRelays {
+		other := flow
+		other.Source = netip.AddrPortFrom(flow.Source.Addr(), uint16(30000+i))
+		tr.active[other] = struct{}{}
+	}
+	if direct, drop := s.route(flow, false); !direct || drop {
+		t.Fatal("initial UDP flow was not selected")
+	}
+	reject()
+	clear(tr.active)
+	owner.SocketCreated++
+	if direct, drop := s.route(flow, false); !direct || drop {
+		t.Fatal("a rejected relay blocked a new UDP socket after capacity recovered")
+	}
+	tr.active[flow] = struct{}{}
+	reject()
+	if grant, ok := s.claim(flow); !ok || grant != owner {
+		t.Fatal("duplicate endpoint revoked the new socket's active relay")
+	}
+}
+
 func TestDirectRelayDoesNotDialUnknownOrReusedGrant(t *testing.T) {
 	flow := testFlow(false, 6)
 	for _, tc := range []struct {
