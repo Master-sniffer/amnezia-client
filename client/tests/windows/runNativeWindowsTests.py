@@ -92,7 +92,7 @@ def build_direct_test(directory):
 
 def xray_test(env):
     return subprocess.run(["go", "test", "-mod=readonly", "-count=1", "-run=^TestWindowsNativeXrayIPv6$",
-                           "-timeout=4m", "-v", "."], cwd=probes, env=env, timeout=480)
+                           "-timeout=7m", "-v", "."], cwd=probes, env=env, timeout=600)
 
 
 def wintun_installed():

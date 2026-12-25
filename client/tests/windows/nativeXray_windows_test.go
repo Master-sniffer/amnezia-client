@@ -162,9 +162,9 @@ func writeConfig(t *testing.T, directory, filename string, config map[string]any
 	return path
 }
 
-func freePorts(t *testing.T) (int, int) {
+func freePorts(t *testing.T, peer string) (int, int) {
 	t.Helper()
-	first, err := net.Listen("tcp4", "127.0.0.1:0")
+	first, err := net.Listen("tcp", net.JoinHostPort(peer, "0"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,7 +263,7 @@ func requestEcho(t *testing.T, roots *x509.CertPool, destination netip.Addr, pro
 	}
 }
 
-func xrayConfigs(t *testing.T, directory string, destination netip.Addr, backend endpoints,
+func xrayConfigs(t *testing.T, directory, peer string, destination netip.Addr, backend endpoints,
 	serverPort, socksPort int, username, password string) (string, string) {
 	t.Helper()
 	id := uniqueHex(t, 16)
@@ -280,7 +280,7 @@ func xrayConfigs(t *testing.T, directory string, destination netip.Addr, backend
 	server := map[string]any{
 		"log": map[string]string{"loglevel": "error"},
 		"inbounds": []map[string]any{{
-			"listen": "127.0.0.1", "port": serverPort, "protocol": "vless",
+			"listen": peer, "port": serverPort, "protocol": "vless",
 			"settings": map[string]any{"clients": []map[string]string{{"id": id}}, "decryption": "none"},
 		}},
 		"outbounds": []map[string]any{
@@ -294,7 +294,7 @@ func xrayConfigs(t *testing.T, directory string, destination netip.Addr, backend
 	}
 	client := map[string]any{
 		"log": map[string]string{"loglevel": "error"},
-		"dns": map[string]any{"hosts": map[string]string{"full:peer.invalid": "127.0.0.1"}},
+		"dns": map[string]any{"hosts": map[string]string{"full:peer.invalid": peer}},
 		"inbounds": []map[string]any{{
 			"listen": "127.0.0.1", "port": socksPort, "protocol": "socks",
 			"settings": map[string]any{
@@ -312,8 +312,8 @@ func xrayConfigs(t *testing.T, directory string, destination netip.Addr, backend
 	return writeConfig(t, directory, "server.json", server), writeConfig(t, directory, "client.json", client)
 }
 
-func localListener(position int) bool {
-	conn, err := net.DialTimeout("tcp4", fmt.Sprintf("127.0.0.1:%d", position), 200*time.Millisecond)
+func localListener(host string, position int) bool {
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, fmt.Sprint(position)), 200*time.Millisecond)
 	if err != nil {
 		return false
 	}
@@ -325,7 +325,8 @@ func TestWindowsNativeXrayIPv6(t *testing.T) {
 	if os.Getenv("AMNEZIA_NATIVE_WINTUN") != "1" {
 		t.Skip("requires the isolated Windows driver job")
 	}
-	if os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("AMNEZIA_TEST_RUNNER") != "github-hosted" {
+	if os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("AMNEZIA_TEST_RUNNER") != "github-hosted" ||
+		os.Getenv("RUNNER_OS") != "Windows" || os.Getenv("RUNNER_ARCH") != "X64" {
 		t.Fatal("requires a disposable GitHub-hosted runner")
 	}
 	admin := ps(t, "([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)")
@@ -333,6 +334,11 @@ func TestWindowsNativeXrayIPv6(t *testing.T) {
 		t.Fatal("temporary Wintun adapter setup requires an elevated Windows session")
 	}
 
+	t.Run("IPv4Peer", func(t *testing.T) { testXrayTunnel(t, "127.0.0.1") })
+	t.Run("IPv6Peer", func(t *testing.T) { testXrayTunnel(t, "::1") })
+}
+
+func testXrayTunnel(t *testing.T, peer string) {
 	directory := t.TempDir()
 	xray := input(t, "XRAY_BIN")
 	tunBinary := input(t, "TUN2SOCKS_BIN")
@@ -354,13 +360,13 @@ func TestWindowsNativeXrayIPv6(t *testing.T) {
 
 	cert, roots := http3probe.TLS(t, destination)
 	backend, tcpHits, udpHits := receiver(t, cert)
-	serverPort, socksPort := freePorts(t)
+	serverPort, socksPort := freePorts(t, peer)
 	username, password := uniqueHex(t, 8), uniqueHex(t, 16)
-	serverConfig, clientConfig := xrayConfigs(t, directory, destination, backend, serverPort, socksPort, username, password)
+	serverConfig, clientConfig := xrayConfigs(t, directory, peer, destination, backend, serverPort, socksPort, username, password)
 	server := launch(t, xray, directory, "run", "-config", serverConfig)
-	eventually(t, server, "Xray VLESS listener", func() bool { return localListener(serverPort) })
+	eventually(t, server, "Xray VLESS listener", func() bool { return localListener(peer, serverPort) })
 	client := launchXrayClient(t, xray, directory, clientConfig)
-	eventually(t, client, "Xray authenticated SOCKS listener", func() bool { return localListener(socksPort) })
+	eventually(t, client, "Xray authenticated SOCKS listener", func() bool { return localListener("127.0.0.1", socksPort) })
 
 	tunnel := launch(t, tunBinary, directory, "-device", "tun://"+alias, "-mtu", "1420", "-proxy",
 		fmt.Sprintf("socks5://%s:%s@127.0.0.1:%d", username, password, socksPort))
@@ -429,16 +435,16 @@ func TestWindowsNativeXrayIPv6(t *testing.T) {
 	if strings.IndexFunc(loopback, func(r rune) bool { return r < '0' || r > '9' }) >= 0 || loopback == "" {
 		t.Fatalf("invalid IPv6 loopback interface index %q", loopback)
 	}
-	ps(t, fmt.Sprintf("New-NetRoute -DestinationPrefix '%s' -InterfaceIndex %s -PolicyStore ActiveStore -NextHop '::' -RouteMetric 1 | Out-Null", guard, loopback))
 	t.Cleanup(func() {
 		remove := fmt.Sprintf(`
             Get-NetRoute -AddressFamily IPv6 -PolicyStore ActiveStore |
-                Where-Object { $_.DestinationPrefix -eq '%s' -and $_.InterfaceIndex -eq %s } |
+                Where-Object { $_.DestinationPrefix -eq '%s' -and $_.InterfaceIndex -eq %s -and $_.NextHop -eq '::' -and $_.RouteMetric -eq 1 } |
                 Remove-NetRoute -Confirm:$false`, guard, loopback)
 		if out, err := powershell(remove); err != nil {
 			t.Errorf("temporary loopback route cleanup failed: %v (%s)", err, strings.TrimSpace(string(out)))
 		}
 	})
+	ps(t, fmt.Sprintf("New-NetRoute -DestinationPrefix '%s' -InterfaceIndex %s -PolicyStore ActiveStore -NextHop '::' -RouteMetric 1 | Out-Null", guard, loopback))
 	requestEcho(t, roots, destination, 1, 2*time.Second, false)
 	requestEcho(t, roots, destination, 3, 2*time.Second, false)
 	if tcpHits.Load() != 0 || udpHits.Load() != 0 {

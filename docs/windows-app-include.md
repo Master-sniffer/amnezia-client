@@ -99,10 +99,16 @@ before starting the Xray engine. The
 guard covers `2000::/4`, `3000::/4` and `fc00::/7`. After Wintun
 preparation the service installs more-specific tunnel routes within
 those ranges. It caps the tunnel adapter MTU at 1420 and preserves
-smaller values. During an in-service tunnel replacement, the service
-can transfer a complete guard to the newer token. For a connection
+smaller values. On a wakeup or network change, the client submits the
+previous owner token with the replacement request. The service checks
+the owner before teardown and transfers a complete guard to the newer
+token. The old tun2socks process stays alive until the service accepts
+the replacement. For a connection
 protected by Kill Switch, the service also installs temporary Windows
 Filtering Platform (WFP) blocks before handing over the tunnel.
+The primary and secondary resolver permits use the tunnel interface.
+Check user-defined DNS exceptions separately. Refreshing the API address
+allowlist under Strict Kill Switch must preserve the active tunnel rules.
 Normal disconnect removes the tunnel routes before releasing the guard.
 Check the effective route at each transition, including any competing
 more-specific route on the physical adapter. Interrupt startup after
@@ -833,7 +839,8 @@ withdrawal, selected packets must stay off the ordinary VPN path.
 with a loopback `/127` route. With a more specific Wintun `/128`, both
 protocols must reach IPv6 loopback through tun2socks and a local Xray
 peer. Removing the tunnel route must stop both transports. The probe
-uses VLESS without Vision and separate local TCP and UDP receiver ports.
+repeats the sequence for IPv4 and IPv6 loopback peers. It uses VLESS
+without Vision and separate local TCP and UDP receiver ports.
 
 The [MSI checks](../client/tests/windows/testWindowsMsi.ps1) use a fresh
 Windows x64 runner per package and verify the artifact ID and SHA-256
@@ -846,8 +853,9 @@ before removing the package. The server uses the Xray CLI version from
 the repository's Dockerfile.
 
 `XrayIpv6RoutePolicyTest` exercises route creation, repair and removal
-on the hosted Windows runner. It checks installation of the two WFP
-transition filters in a transaction that is always aborted.
+on the hosted Windows runner. It checks installation of the WFP transition
+blocks and the Directly TCP and UDP permits for both address families in
+a transaction that is always aborted.
 
 These probes establish behavior for their isolated test cases. Use the
 installed-package receiver tests to verify the service, WFP and kill
