@@ -68,6 +68,12 @@ if ($mode -in @('add','add-uplink')) {
     New-NetIPAddress -InterfaceIndex $index -IPAddress $addresses[1] -PrefixLength 128 -PolicyStore ActiveStore | Out-Null
     New-NetRoute -InterfaceIndex $index -DestinationPrefix $prefixes[0] -NextHop '0.0.0.0' -PolicyStore ActiveStore | Out-Null
     New-NetRoute -InterfaceIndex $index -DestinationPrefix $prefixes[1] -NextHop '::' -PolicyStore ActiveStore | Out-Null
+} elseif ($mode -eq 'minimum-mtu') {
+    foreach ($family in @('IPv4','IPv6')) {
+        Set-NetIPInterface -InterfaceIndex $index -AddressFamily $family -NlMtuBytes 1280 -PolicyStore ActiveStore
+        $ip = Get-NetIPInterface -InterfaceIndex $index -AddressFamily $family -PolicyStore ActiveStore
+        if ($ip.NlMtuBytes -ne 1280) { throw "Failed to set the test adapter's $family MTU" }
+    }
 } elseif ($mode -ne 'verify-primary') {
     throw 'Unknown operation'
 }

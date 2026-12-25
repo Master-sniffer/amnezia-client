@@ -179,6 +179,56 @@ func (m *memoryTun) Write(bufs [][]byte, offset int) (int, error) {
 	return 1, nil
 }
 
+type minimumMTUTun struct{ *memoryTun }
+
+func (minimumMTUTun) MTU() (int, error) { return 1280, nil }
+
+func TestDirectQUICReplyOnSmallTunnel(t *testing.T) {
+	for _, family := range []string{"IPv4", "IPv6"} {
+		t.Run(family, func(t *testing.T) {
+			device := minimumMTUTun{&memoryTun{output: make(chan []byte, 2), done: make(chan struct{})}}
+			mux := &Mux{device: device}
+			defer mux.Close()
+			app, peer := net.Pipe()
+			defer peer.Close()
+			disable, err := mux.activate(&policy{
+				resolve: func(Flow) (Identity, bool) { return firstTestOwner, true },
+				dial:    func(context.Context, Flow) (net.Conn, error) { return app, nil },
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer disable()
+			s := mux.active.Load()
+			if mtu, err := mux.MTU(); err != nil || mtu != 1280 || s.mtu != 1280 {
+				t.Fatalf("changed tunnel MTU: device=%d ingress=%d error=%v", mtu, s.mtu, err)
+			}
+			request := udpPacket(family == "IPv6", 443)
+			if !s.handle(request) {
+				t.Fatal("selected UDP/443 request went to the VPN")
+			}
+			peer.SetDeadline(time.Now().Add(3 * time.Second))
+			if _, err := io.ReadFull(peer, make([]byte, 1)); err != nil {
+				t.Fatal(err)
+			}
+			want := bytes.Repeat([]byte{0x12, 0x34}, 640)
+			if _, err := peer.Write(want); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case packet := <-device.output:
+				flow, _, _ := packetFlow(request)
+				reply, _, ok := packetFlow(packet)
+				if !ok || reply.Source != flow.Destination || reply.Destination != flow.Source || !bytes.HasSuffix(packet, want) {
+					t.Fatal("incomplete or misdirected UDP/443 reply")
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("missing 1280-byte UDP/443 reply")
+			}
+		})
+	}
+}
+
 func udpPacket(ipv6 bool, port uint16) []byte {
 	offset := 20
 	if ipv6 {

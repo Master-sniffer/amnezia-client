@@ -19,10 +19,11 @@ import (
 )
 
 const (
-	tcpProtocol = 6
-	udpProtocol = 17
-	maxFlows    = 16384
-	flowIdle    = 2 * time.Minute
+	tcpProtocol     = 6
+	udpProtocol     = 17
+	maxFlows        = 16384
+	minimumRelayMTU = 1500
+	flowIdle        = 2 * time.Minute
 )
 
 type Flow struct {
@@ -100,7 +101,7 @@ func (m *Mux) activate(p *policy) (func(), error) {
 	s := &session{mux: m, policy: p, ctx: ctx, cancel: cancel,
 		mtu: mtu, flows: make(map[Flow]binding)}
 	s.transport = newTransport(ctx, p, s.claim, s.retire)
-	s.endpoint = &directLink{Endpoint: channel.New(0, uint32(mtu), ""), session: s}
+	s.endpoint = &directLink{Endpoint: channel.New(0, uint32(max(mtu, minimumRelayMTU)), ""), session: s}
 	s.stack, err = core.CreateStack(&core.Config{LinkEndpoint: s.endpoint, TransportHandler: s.transport})
 	if err != nil {
 		s.stop()

@@ -31,6 +31,7 @@ import (
 
 const nativePort = 49276
 const nativeHTTP3Port = 443
+const nativeReplySize = 1280
 
 var nativeTargets = [2]netip.Addr{netip.MustParseAddr("198.51.100.10"), netip.MustParseAddr("2001:db8:2::10")}
 var nativeUplinkAddrs = [2]netip.Addr{nativeTargets[0].Next(), nativeTargets[1].Next()}
@@ -238,14 +239,15 @@ func (w *nativeWire) write() {
 }
 
 func (w *nativeWire) echoUDP(listener net.PacketConn) {
-	var data [256]byte
+	var data [nativeReplySize]byte
 	for {
 		n, remote, err := listener.ReadFrom(data[:])
 		if err != nil {
 			w.fail(err)
 			return
 		}
-		if _, err := listener.WriteTo(data[:n], remote); err != nil {
+		clear(data[n:])
+		if _, err := listener.WriteTo(data[:], remote); err != nil {
 			w.fail(err)
 			return
 		}

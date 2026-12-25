@@ -298,6 +298,15 @@ func TestNativeWintunDirectly(t *testing.T) {
 		return nil, err
 	}
 	nativeChild(t, primaryIndex, nativeBoth, certificate.Certificate[0], prepare(available), failures)
+	if _, err := nativePS("minimum-mtu", primaryName, primaryIndex); err != nil {
+		t.Fatal(err)
+	}
+	primary.ForceMTU(1280)
+	if mtu, err := mux.MTU(); err != nil || mtu != 1280 {
+		t.Fatalf("unexpected primary MTU: %d, %v", mtu, err)
+	}
+	nativeChild(t, primaryIndex, nativeBoth, certificate.Certificate[0], prepare(available), failures)
+	t.Log("primary MTU 1280: both destination orders delivered 1280-byte UDP replies and HTTP/3")
 	if _, err := nativePS("withdraw-uplink-v6", secondName, secondIndex); err != nil {
 		t.Fatal(err)
 	}
@@ -329,7 +338,7 @@ func TestNativeWintunDirectly(t *testing.T) {
 		t.Fatal(err)
 	default:
 	}
-	for family, want := range [...]int32{4, 2} {
+	for family, want := range [...]int32{6, 4} {
 		if wire.echo[family].Load() != want || wire.http3[family].Load() != want {
 			t.Fatalf("uplink family %d: expected %d UDP and HTTP/3 flows each, got %d and %d",
 				family, want, wire.echo[family].Load(), wire.http3[family].Load())
@@ -340,10 +349,10 @@ func TestNativeWintunDirectly(t *testing.T) {
 		replied++
 		return true
 	})
-	if replied != 12 || ordinary.Load() != 4 {
-		t.Fatalf("expected twelve distinct reply tuples on uplink and four ordinary packets, got %d and %d", replied, ordinary.Load())
+	if replied != 20 || ordinary.Load() != 4 {
+		t.Fatalf("expected twenty distinct reply tuples on uplink and four ordinary packets, got %d and %d", replied, ordinary.Load())
 	}
-	t.Logf("two real Wintun adapters: ordinary=%d missing-uplink=%d Directly UDP=6 HTTP/3=6 (dual-stack and IPv4-only uplink) uplink replies=%d",
+	t.Logf("two real Wintun adapters: ordinary=%d missing-uplink=%d Directly UDP=10 HTTP/3=10 (dual-stack and IPv4-only uplink) uplink replies=%d",
 		ordinary.Load(), refused.Load(), replied)
 }
 
@@ -470,7 +479,7 @@ func nativeSequence(t *testing.T, index uint32, sequence int, roots *x509.CertPo
 		if _, err := conn.WriteToUDPAddrPort(payload, target); err != nil {
 			t.Fatalf("send to %s: %v", target, err)
 		}
-		var reply [128]byte
+		var reply [nativeReplySize + 1]byte
 		n, remote, err := conn.ReadFromUDPAddrPort(reply[:])
 		if blocked {
 			if networkErr, ok := err.(net.Error); !ok || !networkErr.Timeout() {
@@ -478,8 +487,14 @@ func nativeSequence(t *testing.T, index uint32, sequence int, roots *x509.CertPo
 			}
 			continue
 		}
-		if err != nil || remote.Addr().Unmap() != target.Addr().Unmap() || remote.Port() != target.Port() || string(reply[:n]) != string(payload) {
-			t.Fatalf("unexpected UDP reply for %s from %s: %q %v", target, remote, reply[:n], err)
+		want := payload
+		if roots != nil {
+			want = make([]byte, nativeReplySize)
+			copy(want, payload)
+		}
+		if err != nil || remote.Addr().Unmap() != target.Addr().Unmap() || remote.Port() != target.Port() ||
+			!bytes.Equal(reply[:n], want) {
+			t.Fatalf("unexpected UDP reply for %s from %s: got %d bytes, want %d, err=%v", target, remote, n, len(want), err)
 		}
 	}
 	if roots != nil {
