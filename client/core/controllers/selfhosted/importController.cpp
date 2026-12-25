@@ -168,7 +168,9 @@ ImportController::ImportResult ImportController::extractConfigFromData(const QSt
         configType = ConfigTypes::ShadowSocks;
         // Took only first config from list
         if (!servers.isEmpty()) {
-            result.config = extractXrayConfig(servers.first().first, configType);
+            const auto &server = servers.first();
+            result.config = extractXrayConfig(Utils::JsonToString(server.second, QJsonDocument::JsonFormat::Compact),
+                                              configType, server.first);
         }
         if (!result.config.empty()) {
             result.configType = configType;
