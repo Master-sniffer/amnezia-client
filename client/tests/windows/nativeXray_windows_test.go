@@ -306,8 +306,15 @@ func TestWindowsNativeXrayIPv6(t *testing.T) {
 	destination := netip.MustParseAddr("2001:db8:42::" + suffix)
 	source := netip.MustParseAddr("2001:db8:43::" + suffix)
 	prefix := destination.String() + "/128"
-	ps(t, fmt.Sprintf("if (Get-NetAdapter -Name '%s' -IncludeHidden -ErrorAction SilentlyContinue) { throw 'adapter already exists' }; "+
-		"if (Get-NetRoute -DestinationPrefix '%s' -ErrorAction SilentlyContinue) { throw 'test route already exists' }", alias, prefix))
+	guard := netip.PrefixFrom(destination, 127).Masked().String()
+	checkClean := fmt.Sprintf(`
+        if (Get-NetAdapter -IncludeHidden | Where-Object Name -eq '%s') { throw 'adapter found' }
+        if (Get-NetRoute -AddressFamily IPv6 -PolicyStore ActiveStore | Where-Object { $_.DestinationPrefix -in '%s','%s' }) {
+            throw 'test route found'
+        }
+        if (Get-NetIPAddress -AddressFamily IPv6 | Where-Object IPAddress -eq '%s') { throw 'test address found' }
+        Write-Output 'clean'`, alias, prefix, guard, source.String())
+	ps(t, checkClean)
 
 	cert, roots := http3probe.TLS(t, destination)
 	backend, tcpHits, udpHits := receiver(t, cert)
@@ -324,12 +331,14 @@ func TestWindowsNativeXrayIPv6(t *testing.T) {
 	var interfaceGUID string
 	t.Cleanup(func() {
 		script := fmt.Sprintf(`
-            $adapter = Get-NetAdapter -Name '%s' -IncludeHidden -ErrorAction SilentlyContinue
+            $adapter = Get-NetAdapter -IncludeHidden | Where-Object Name -eq '%s'
             if ($adapter -and '%s') {
                 if ([Guid]$adapter.InterfaceGuid -ne [Guid]'%s') { throw 'Wintun alias identity changed' }
-                Get-NetRoute -InterfaceIndex $adapter.ifIndex -DestinationPrefix '%s' -PolicyStore ActiveStore -ErrorAction SilentlyContinue |
+                Get-NetRoute -AddressFamily IPv6 -PolicyStore ActiveStore |
+                    Where-Object { $_.InterfaceIndex -eq $adapter.ifIndex -and $_.DestinationPrefix -eq '%s' } |
                     Remove-NetRoute -Confirm:$false
-                Get-NetIPAddress -InterfaceIndex $adapter.ifIndex -IPAddress '%s' -PolicyStore ActiveStore -ErrorAction SilentlyContinue |
+                Get-NetIPAddress -AddressFamily IPv6 -PolicyStore ActiveStore |
+                    Where-Object { $_.InterfaceIndex -eq $adapter.ifIndex -and $_.IPAddress -eq '%s' } |
                     Remove-NetIPAddress -Confirm:$false
             }`, alias, interfaceGUID, interfaceGUID, prefix, source.String())
 		if out, err := powershell(script); err != nil {
@@ -337,8 +346,8 @@ func TestWindowsNativeXrayIPv6(t *testing.T) {
 		}
 		tunnel.stop()
 		script = fmt.Sprintf(`
-            $adapter = Get-NetAdapter -Name '%s' -IncludeHidden -ErrorAction SilentlyContinue
-            if (!$adapter) { return }
+            $adapter = Get-NetAdapter -IncludeHidden | Where-Object Name -eq '%s'
+            if (!$adapter) { Write-Output 'adapter already removed'; return }
             if (!'%s' -or ([Guid]$adapter.InterfaceGuid -ne [Guid]'%s')) { throw 'Wintun alias identity changed' }
             $device = Get-CimInstance Win32_NetworkAdapter | Where-Object {
                 $_.GUID -and ([Guid]$_.GUID -eq [Guid]$adapter.InterfaceGuid)
@@ -349,13 +358,15 @@ func TestWindowsNativeXrayIPv6(t *testing.T) {
             pnputil.exe /remove-device "$($device.PNPDeviceID)" | Out-Null
             if ($LASTEXITCODE -ne 0) { throw 'PnP removal failed' }
             for ($attempt = 0; $attempt -lt 15; $attempt++) {
-                if (!(Get-NetAdapter -Name '%s' -IncludeHidden -ErrorAction SilentlyContinue)) { return }
+                if (!(Get-NetAdapter -IncludeHidden | Where-Object Name -eq '%s')) { Write-Output 'adapter removed'; return }
                 Start-Sleep -Milliseconds 200
             }
             throw 'temporary adapter remains'`, alias, interfaceGUID, interfaceGUID, alias)
 		if out, err := powershell(script); err != nil {
 			t.Errorf("temporary adapter cleanup failed: %v (%s)", err, strings.TrimSpace(string(out)))
 		}
+		ps(t, checkClean)
+		t.Log("verified removal of temporary IPv6 routes, address and adapter")
 	})
 	eventually(t, tunnel, "temporary Wintun adapter", func() bool {
 		output, err := powershell(fmt.Sprintf("$adapter = Get-NetAdapter -Name '%s' -ErrorAction SilentlyContinue; if ($adapter) { ([Guid]$adapter.InterfaceGuid).ToString('D') }", alias))
@@ -382,20 +393,22 @@ func TestWindowsNativeXrayIPv6(t *testing.T) {
 	if strings.IndexFunc(loopback, func(r rune) bool { return r < '0' || r > '9' }) >= 0 || loopback == "" {
 		t.Fatalf("invalid IPv6 loopback interface index %q", loopback)
 	}
-	block := fmt.Sprintf("Get-NetRoute -DestinationPrefix '%s' -InterfaceIndex %s -PolicyStore ActiveStore -ErrorAction SilentlyContinue | Remove-NetRoute -Confirm:$false", prefix, loopback)
+	ps(t, fmt.Sprintf("New-NetRoute -DestinationPrefix '%s' -InterfaceIndex %s -PolicyStore ActiveStore -NextHop '::' -RouteMetric 1 | Out-Null", guard, loopback))
 	t.Cleanup(func() {
-		if out, err := powershell(block); err != nil {
+		remove := fmt.Sprintf(`
+            Get-NetRoute -AddressFamily IPv6 -PolicyStore ActiveStore |
+                Where-Object { $_.DestinationPrefix -eq '%s' -and $_.InterfaceIndex -eq %s } |
+                Remove-NetRoute -Confirm:$false`, guard, loopback)
+		if out, err := powershell(remove); err != nil {
 			t.Errorf("temporary loopback route cleanup failed: %v (%s)", err, strings.TrimSpace(string(out)))
 		}
 	})
-	ps(t, fmt.Sprintf("New-NetRoute -DestinationPrefix '%s' -InterfaceIndex %s -PolicyStore ActiveStore -NextHop '::' -RouteMetric 1 | Out-Null", prefix, loopback))
 	requestEcho(t, roots, destination, 1, 2*time.Second, false)
 	requestEcho(t, roots, destination, 3, 2*time.Second, false)
 	if tcpHits.Load() != 0 || udpHits.Load() != 0 {
 		t.Fatal("receiver got traffic during isolated loopback-route calibration")
 	}
-	t.Log("loopback /128 calibration: zero IPv6 TLS or HTTP/3 receipts")
-	ps(t, block)
+	t.Log("loopback /127 calibration: zero IPv6 TLS or HTTP/3 receipts")
 	ps(t, fmt.Sprintf(`
         $adapter = Get-NetAdapter -Name '%s'
         New-NetRoute -DestinationPrefix '%s' -InterfaceIndex $adapter.ifIndex -PolicyStore ActiveStore -NextHop '::' -RouteMetric 1 | Out-Null
@@ -408,4 +421,15 @@ func TestWindowsNativeXrayIPv6(t *testing.T) {
 		t.Fatalf("unexpected receiver totals: TLS/TCP=%d HTTP/3=%d", tcpHits.Load(), udpHits.Load())
 	}
 	t.Log("IPv6 TLS/TCP and HTTP/3 passed through Wintun, tun2socks, authenticated SOCKS5 and local VLESS Xray")
+	ps(t, fmt.Sprintf(`
+        $adapter = Get-NetAdapter -Name '%s'
+        if ([Guid]$adapter.InterfaceGuid -ne [Guid]'%s') { throw 'Wintun alias identity changed' }
+        Remove-NetRoute -DestinationPrefix '%s' -InterfaceIndex $adapter.ifIndex -PolicyStore ActiveStore -Confirm:$false
+        if (!(Get-NetRoute -DestinationPrefix '%s' -InterfaceIndex %s -PolicyStore ActiveStore)) { throw 'guard disappeared' }`, alias, interfaceGUID, prefix, guard, loopback))
+	requestEcho(t, roots, destination, 1, 2*time.Second, false)
+	requestEcho(t, roots, destination, 3, 2*time.Second, false)
+	if tcpHits.Load() != 1 || udpHits.Load() != 1 {
+		t.Fatal("traffic reached the receiver after removing the Wintun route")
+	}
+	t.Log("loopback guard blocked both transports again after tunnel route removal")
 }
