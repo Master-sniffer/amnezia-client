@@ -1079,7 +1079,7 @@ jobs:
   test-windows-direct:
     name: Directly UDP and HTTP/3 (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     permissions:
       contents: read
     strategy:
@@ -1102,6 +1102,11 @@ jobs:
       - name: Check dual-stack UDP and HTTP/3 on a shared socket
         working-directory: client/tests/windows
         run: go test -count=1 -mod=readonly -timeout=8m -v ./...
+      - name: Check Directly and Xray IPv6 with a temporary Wintun adapter
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        env:
+          AMNEZIA_TEST_RUNNER: ${{ runner.environment }}
+        run: python client/tests/windows/runNativeWindowsTests.py
 
   test-linux:
     name: Test Linux (${{ matrix.filter }})

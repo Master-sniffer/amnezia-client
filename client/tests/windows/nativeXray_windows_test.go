@@ -1,0 +1,397 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"amnezia.local/windows-probes/testsupport/http3probe"
+	"github.com/quic-go/quic-go/http3"
+)
+
+type child struct {
+	cmd  *exec.Cmd
+	done chan struct{}
+	err  error
+}
+
+func launch(t *testing.T, binary, directory string, args ...string) *child {
+	t.Helper()
+	cmd := exec.Command(binary, args...)
+	cmd.Dir = directory
+	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start %s: %v", filepath.Base(binary), err)
+	}
+	p := &child{cmd: cmd, done: make(chan struct{})}
+	go func() {
+		p.err = cmd.Wait()
+		close(p.done)
+	}()
+	t.Cleanup(p.stop)
+	return p
+}
+
+func (p *child) stop() {
+	select {
+	case <-p.done:
+		return
+	default:
+		p.cmd.Process.Kill()
+		<-p.done
+	}
+}
+
+func eventually(t *testing.T, p *child, purpose string, check func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case <-p.done:
+			t.Fatalf("%s: %s exited: %v", purpose, filepath.Base(p.cmd.Path), p.err)
+		default:
+		}
+		if check() {
+			return
+		}
+		time.Sleep(125 * time.Millisecond)
+	}
+	t.Fatalf("%s did not become ready", purpose)
+}
+
+func powershell(script string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+		"$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; "+script).CombinedOutput()
+}
+
+func ps(t *testing.T, script string) string {
+	t.Helper()
+	out, err := powershell(script)
+	if err != nil {
+		t.Fatalf("Windows interface operation failed: %v (%s)", err, strings.TrimSpace(string(out)))
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func uniqueHex(t *testing.T, n int) string {
+	t.Helper()
+	raw := make([]byte, n)
+	if _, err := rand.Read(raw); err != nil {
+		t.Fatal(err)
+	}
+	return hex.EncodeToString(raw)
+}
+
+func input(t *testing.T, name string) string {
+	t.Helper()
+	path := os.Getenv(name)
+	if path == "" {
+		t.Fatalf("set %s to the verified workflow artifact", name)
+	}
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stat, err := os.Stat(absolute); err != nil || !stat.Mode().IsRegular() {
+		t.Fatalf("%s is not a regular file", name)
+	}
+	return absolute
+}
+
+func writeConfig(t *testing.T, directory, filename string, config map[string]any) string {
+	t.Helper()
+	data, err := json.Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(directory, filename)
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func freePorts(t *testing.T) (int, int) {
+	t.Helper()
+	first, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	second, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	return first.Addr().(*net.TCPAddr).Port, second.Addr().(*net.TCPAddr).Port
+}
+
+func receiver(t *testing.T, cert tls.Certificate) (netip.AddrPort, *atomic.Uint32, *atomic.Uint32) {
+	t.Helper()
+	tcp, err := tls.Listen("tcp6", "[::1]:0",
+		&tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13, NextProtos: []string{"http/1.1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tcp.Close() })
+	port := uint16(tcp.Addr().(*net.TCPAddr).Port)
+	address := netip.AddrPortFrom(netip.IPv6Loopback(), port)
+	udp, err := net.ListenUDP("udp6", net.UDPAddrFromAddrPort(address))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { udp.Close() })
+	var tcpHits, udpHits atomic.Uint32
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		peer, err := netip.ParseAddrPort(r.RemoteAddr)
+		if err != nil || !peer.Addr().IsLoopback() || !peer.Addr().Is6() {
+			http.Error(w, "not IPv6 loopback", http.StatusForbidden)
+			return
+		}
+		switch r.ProtoMajor {
+		case 1:
+			tcpHits.Add(1)
+		case 3:
+			udpHits.Add(1)
+		default:
+			http.Error(w, "unexpected HTTP protocol", http.StatusBadRequest)
+			return
+		}
+		io.WriteString(w, r.URL.Query().Get("nonce"))
+	})
+	https := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second}
+	h3 := &http3.Server{
+		TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13},
+		Handler:   handler,
+	}
+	go https.Serve(tcp)
+	go h3.Serve(udp)
+	t.Cleanup(func() { https.Close(); h3.Close() })
+	return address, &tcpHits, &udpHits
+}
+
+func requestEcho(t *testing.T, roots *x509.CertPool, destination netip.Addr, protocol int, timeout time.Duration, want bool) {
+	t.Helper()
+	authority := netip.AddrPortFrom(destination, 443)
+	nonce := uniqueHex(t, 16)
+	tlsConfig := &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13}
+	client := &http.Client{Timeout: timeout}
+	if protocol == 3 {
+		transport := &http3.Transport{TLSClientConfig: tlsConfig}
+		defer transport.Close()
+		client.Transport = transport
+	} else {
+		transport := &http.Transport{TLSClientConfig: tlsConfig, DisableKeepAlives: true}
+		defer transport.CloseIdleConnections()
+		client.Transport = transport
+	}
+	reply, err := client.Get("https://" + authority.String() + "/?nonce=" + nonce)
+	if err != nil {
+		if want {
+			t.Fatalf("HTTP/%d through Xray: %v", protocol, err)
+		}
+		return
+	}
+	defer reply.Body.Close()
+	if !want {
+		t.Fatalf("HTTP/%d unexpectedly reached receiver during loopback block", protocol)
+	}
+	body, err := io.ReadAll(io.LimitReader(reply.Body, int64(len(nonce)+1)))
+	if err != nil || reply.StatusCode != http.StatusOK || reply.ProtoMajor != protocol || string(body) != nonce {
+		t.Fatalf("invalid HTTP/%d reply: status %d HTTP/%d error %v", protocol, reply.StatusCode, reply.ProtoMajor, err)
+	}
+}
+
+func xrayConfigs(t *testing.T, directory string, destination netip.Addr, backend netip.AddrPort,
+	serverPort, socksPort int, username, password string) (string, string) {
+	t.Helper()
+	id := uniqueHex(t, 16)
+	id = id[:8] + "-" + id[8:12] + "-" + id[12:16] + "-" + id[16:20] + "-" + id[20:]
+	address := destination.String() + "/128"
+	server := map[string]any{
+		"log": map[string]string{"loglevel": "error"},
+		"inbounds": []map[string]any{{
+			"listen": "127.0.0.1", "port": serverPort, "protocol": "vless",
+			"settings": map[string]any{"clients": []map[string]string{{"id": id}}, "decryption": "none"},
+		}},
+		"outbounds": []map[string]any{
+			{"tag": "deny", "protocol": "blackhole"},
+			{"tag": "loopback", "protocol": "freedom", "settings": map[string]any{
+				"redirect": backend.String(),
+				"finalRules": []map[string]any{{
+					"action": "allow", "ip": []string{"::1/128"}, "port": backend.Port(),
+				}},
+			}},
+		},
+		"routing": map[string]any{"rules": []map[string]any{{
+			"type": "field", "ip": []string{address}, "outboundTag": "loopback",
+		}}},
+	}
+	client := map[string]any{
+		"log": map[string]string{"loglevel": "error"},
+		"inbounds": []map[string]any{{
+			"listen": "127.0.0.1", "port": socksPort, "protocol": "socks",
+			"settings": map[string]any{
+				"auth": "password", "accounts": []map[string]string{{"user": username, "pass": password}}, "udp": true,
+			},
+		}},
+		"outbounds": []map[string]any{{
+			"protocol": "vless", "settings": map[string]any{"vnext": []map[string]any{{
+				"address": "127.0.0.1", "port": serverPort,
+				"users": []map[string]string{{"id": id, "encryption": "none"}},
+			}}},
+		}},
+	}
+	return writeConfig(t, directory, "server.json", server), writeConfig(t, directory, "client.json", client)
+}
+
+func localListener(position int) bool {
+	conn, err := net.DialTimeout("tcp4", fmt.Sprintf("127.0.0.1:%d", position), 200*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	conn.Close()
+	return true
+}
+
+func TestWindowsNativeXrayIPv6(t *testing.T) {
+	if os.Getenv("AMNEZIA_NATIVE_WINTUN") != "1" {
+		t.Skip("requires the isolated Windows driver job")
+	}
+	if os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("AMNEZIA_TEST_RUNNER") != "github-hosted" {
+		t.Fatal("requires a disposable GitHub-hosted runner")
+	}
+	admin := ps(t, "([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)")
+	if !strings.EqualFold(admin, "True") {
+		t.Fatal("temporary Wintun adapter setup requires an elevated Windows session")
+	}
+
+	directory := t.TempDir()
+	xray := input(t, "XRAY_BIN")
+	tunBinary := input(t, "TUN2SOCKS_BIN")
+
+	alias := "XrProbe-" + uniqueHex(t, 3)
+	suffix := uniqueHex(t, 2) + ":" + uniqueHex(t, 2)
+	destination := netip.MustParseAddr("2001:db8:42::" + suffix)
+	source := netip.MustParseAddr("2001:db8:43::" + suffix)
+	prefix := destination.String() + "/128"
+	ps(t, fmt.Sprintf("if (Get-NetAdapter -Name '%s' -IncludeHidden -ErrorAction SilentlyContinue) { throw 'adapter already exists' }; "+
+		"if (Get-NetRoute -DestinationPrefix '%s' -ErrorAction SilentlyContinue) { throw 'test route already exists' }", alias, prefix))
+
+	cert, roots := http3probe.TLS(t, destination)
+	backend, tcpHits, udpHits := receiver(t, cert)
+	serverPort, socksPort := freePorts(t)
+	username, password := uniqueHex(t, 8), uniqueHex(t, 16)
+	serverConfig, clientConfig := xrayConfigs(t, directory, destination, backend, serverPort, socksPort, username, password)
+	server := launch(t, xray, directory, "run", "-config", serverConfig)
+	eventually(t, server, "Xray VLESS listener", func() bool { return localListener(serverPort) })
+	client := launch(t, xray, directory, "run", "-config", clientConfig)
+	eventually(t, client, "Xray authenticated SOCKS listener", func() bool { return localListener(socksPort) })
+
+	tunnel := launch(t, tunBinary, directory, "-device", "tun://"+alias, "-mtu", "1420", "-proxy",
+		fmt.Sprintf("socks5://%s:%s@127.0.0.1:%d", username, password, socksPort))
+	var interfaceGUID string
+	t.Cleanup(func() {
+		script := fmt.Sprintf(`
+            $adapter = Get-NetAdapter -Name '%s' -IncludeHidden -ErrorAction SilentlyContinue
+            if ($adapter -and '%s') {
+                if ([Guid]$adapter.InterfaceGuid -ne [Guid]'%s') { throw 'Wintun alias identity changed' }
+                Get-NetRoute -InterfaceIndex $adapter.ifIndex -DestinationPrefix '%s' -PolicyStore ActiveStore -ErrorAction SilentlyContinue |
+                    Remove-NetRoute -Confirm:$false
+                Get-NetIPAddress -InterfaceIndex $adapter.ifIndex -IPAddress '%s' -PolicyStore ActiveStore -ErrorAction SilentlyContinue |
+                    Remove-NetIPAddress -Confirm:$false
+            }`, alias, interfaceGUID, interfaceGUID, prefix, source.String())
+		if out, err := powershell(script); err != nil {
+			t.Errorf("temporary route/address cleanup failed: %v (%s)", err, strings.TrimSpace(string(out)))
+		}
+		tunnel.stop()
+		script = fmt.Sprintf(`
+            $adapter = Get-NetAdapter -Name '%s' -IncludeHidden -ErrorAction SilentlyContinue
+            if (!$adapter) { return }
+            if (!'%s' -or ([Guid]$adapter.InterfaceGuid -ne [Guid]'%s')) { throw 'Wintun alias identity changed' }
+            $device = Get-CimInstance Win32_NetworkAdapter | Where-Object {
+                $_.GUID -and ([Guid]$_.GUID -eq [Guid]$adapter.InterfaceGuid)
+            }
+            if (!$device -or !$device.PNPDeviceID -or $adapter.InterfaceDescription -notmatch 'WireGuard|Wintun|tun2socks') {
+                throw 'temporary adapter identity could not be verified'
+            }
+            pnputil.exe /remove-device "$($device.PNPDeviceID)" | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'PnP removal failed' }
+            for ($attempt = 0; $attempt -lt 15; $attempt++) {
+                if (!(Get-NetAdapter -Name '%s' -IncludeHidden -ErrorAction SilentlyContinue)) { return }
+                Start-Sleep -Milliseconds 200
+            }
+            throw 'temporary adapter remains'`, alias, interfaceGUID, interfaceGUID, alias)
+		if out, err := powershell(script); err != nil {
+			t.Errorf("temporary adapter cleanup failed: %v (%s)", err, strings.TrimSpace(string(out)))
+		}
+	})
+	eventually(t, tunnel, "temporary Wintun adapter", func() bool {
+		output, err := powershell(fmt.Sprintf("$adapter = Get-NetAdapter -Name '%s' -ErrorAction SilentlyContinue; if ($adapter) { ([Guid]$adapter.InterfaceGuid).ToString('D') }", alias))
+		guid := strings.TrimSpace(string(output))
+		if err != nil || len(guid) != 36 || strings.IndexFunc(guid, func(r rune) bool {
+			return !strings.ContainsRune("0123456789abcdefABCDEF-", r)
+		}) >= 0 {
+			return false
+		}
+		interfaceGUID = guid
+		return true
+	})
+	ps(t, fmt.Sprintf(`
+        $adapter = Get-NetAdapter -Name '%s'
+        Set-NetIPInterface -InterfaceIndex $adapter.ifIndex -AddressFamily IPv6 -NlMtuBytes 1420 -PolicyStore ActiveStore
+        New-NetIPAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv6 -IPAddress '%s' -PrefixLength 128 -PolicyStore ActiveStore | Out-Null
+        for ($attempt = 0; $attempt -lt 30; $attempt++) {
+            if ((Get-NetIPAddress -InterfaceIndex $adapter.ifIndex -IPAddress '%s').AddressState -eq 'Preferred') { return }
+            Start-Sleep -Milliseconds 100
+        }
+        throw 'test IPv6 address did not reach Preferred'`, alias, source.String(), source.String()))
+
+	loopback := ps(t, "(Get-NetIPAddress -AddressFamily IPv6 -IPAddress ::1 | Select-Object -First 1).InterfaceIndex")
+	if strings.IndexFunc(loopback, func(r rune) bool { return r < '0' || r > '9' }) >= 0 || loopback == "" {
+		t.Fatalf("invalid IPv6 loopback interface index %q", loopback)
+	}
+	block := fmt.Sprintf("Get-NetRoute -DestinationPrefix '%s' -InterfaceIndex %s -PolicyStore ActiveStore -ErrorAction SilentlyContinue | Remove-NetRoute -Confirm:$false", prefix, loopback)
+	t.Cleanup(func() {
+		if out, err := powershell(block); err != nil {
+			t.Errorf("temporary loopback route cleanup failed: %v (%s)", err, strings.TrimSpace(string(out)))
+		}
+	})
+	ps(t, fmt.Sprintf("New-NetRoute -DestinationPrefix '%s' -InterfaceIndex %s -PolicyStore ActiveStore -NextHop '::' -RouteMetric 1 | Out-Null", prefix, loopback))
+	requestEcho(t, roots, destination, 1, 2*time.Second, false)
+	requestEcho(t, roots, destination, 3, 2*time.Second, false)
+	if tcpHits.Load() != 0 || udpHits.Load() != 0 {
+		t.Fatal("receiver got traffic during isolated loopback-route calibration")
+	}
+	t.Log("loopback /128 calibration: zero IPv6 TLS or HTTP/3 receipts")
+	ps(t, block)
+	ps(t, fmt.Sprintf(`
+        $adapter = Get-NetAdapter -Name '%s'
+        New-NetRoute -DestinationPrefix '%s' -InterfaceIndex $adapter.ifIndex -PolicyStore ActiveStore -NextHop '::' -RouteMetric 1 | Out-Null
+        $selected = Find-NetRoute -RemoteIPAddress '%s' | Where-Object { $_.DestinationPrefix -eq '%s' }
+        if (!$selected -or $selected.InterfaceIndex -ne $adapter.ifIndex) { throw 'Wintun is not selected for the test receiver' }`, alias, prefix, destination.String(), prefix))
+
+	requestEcho(t, roots, destination, 1, 8*time.Second, true)
+	requestEcho(t, roots, destination, 3, 8*time.Second, true)
+	if tcpHits.Load() != 1 || udpHits.Load() != 1 {
+		t.Fatalf("unexpected receiver totals: TLS/TCP=%d HTTP/3=%d", tcpHits.Load(), udpHits.Load())
+	}
+	t.Log("IPv6 TLS/TCP and HTTP/3 passed through Wintun, tun2socks, authenticated SOCKS5 and local VLESS Xray")
+}

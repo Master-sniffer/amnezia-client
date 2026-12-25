@@ -1,0 +1,111 @@
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import urllib.request
+import zipfile
+
+
+probes = Path(__file__).resolve().parent
+root = probes.parents[2]
+recipes = root / "recipes"
+direct = recipes / "windows-direct"
+
+
+def fetch(url):
+    with urllib.request.urlopen(url, timeout=90) as response:
+        return response.read()
+
+
+def archive(url, sha256):
+    data = fetch(url)
+    if hashlib.sha256(data).hexdigest() != sha256:
+        raise RuntimeError(f"SHA-256 mismatch for {url}")
+    return zipfile.ZipFile(io.BytesIO(data))
+
+
+def recipe_archive(name, template):
+    recipe = (recipes / name / "conanfile.py").read_text(encoding="utf-8")
+    version = re.search(r'^\s*version\s*=\s*"([\d.]+)"', recipe, re.MULTILINE)[1]
+    digest = re.search(r'\bsha256="([0-9a-f]{64})"', recipe)[1]
+    return archive(template.format(version), digest)
+
+
+def stage_wintun(directory):
+    with recipe_archive("wintun", "https://www.wintun.net/builds/wintun-{}.zip") as package:
+        dll = directory / "wintun.dll"
+        dll.write_bytes(package.read("wintun/bin/amd64/wintun.dll"))
+    subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                    "if ((Get-AuthenticodeSignature .\\wintun.dll).Status -ne 'Valid') "
+                    "{ throw 'Invalid Wintun signature' }"], cwd=directory, check=True)
+
+
+def stage_xray(directory):
+    dockerfile = (root / "client/server_scripts/xray/Dockerfile").read_text(encoding="utf-8")
+    release = re.search(r'^ARG XRAY_RELEASE="(v[\d.]+)"', dockerfile, re.MULTILINE)[1]
+    metadata = json.loads(fetch(f"https://api.github.com/repos/XTLS/Xray-core/releases/tags/{release}"))
+    asset = next(a for a in metadata["assets"] if a["name"] == "Xray-windows-64.zip")
+    with archive(asset["browser_download_url"], asset["digest"].removeprefix("sha256:")) as package:
+        package.extract("xray.exe", directory)
+
+
+def copy_direct(destination):
+    destination.mkdir()
+    for path in [*direct.glob("*.go"), direct / "go.mod", direct / "go.sum"]:
+        if not path.name.endswith("_test.go"):
+            shutil.copyfile(path, destination / path.name)
+
+
+def build_tun2socks(directory):
+    template = "https://github.com/xjasonlyu/tun2socks/archive/refs/tags/v{}.zip"
+    with recipe_archive("tun2socks", template) as package:
+        package.extractall(directory)
+    source, = directory.glob("tun2socks-*/")
+    patch = recipes / "tun2socks/patches/windows-direct.patch"
+    subprocess.run(["git", "apply", "--unidiff-zero", "-"], cwd=source, check=True,
+                   input=patch.read_bytes().replace(b"\r\n", b"\n"))
+    copy_direct(source / "windows-direct")
+    subprocess.run(["go", "mod", "edit", "-require=amnezia.local/windows-direct@v0.0.0",
+                    "-replace=amnezia.local/windows-direct=./windows-direct"], cwd=source, check=True)
+    subprocess.run(["go", "build", "-mod=mod", "-trimpath", "-o", directory / "tun2socks.exe", "."],
+                   cwd=source, check=True)
+
+
+def build_direct_test(directory):
+    source = directory / "direct"
+    copy_direct(source)
+    for path in (probes / "testdata/wintun").iterdir():
+        shutil.copyfile(path, source / path.name)
+    subprocess.run(["go", "mod", "edit", "-go=1.27.1", "-require=amnezia.local/windows-probes@v0.0.0",
+                    f"-replace=amnezia.local/windows-probes={probes.as_posix()}"], cwd=source, check=True)
+    subprocess.run(["go", "test", "-mod=mod", "-c", "-o", directory / "direct.test.exe", "."],
+                   cwd=source, check=True)
+
+
+def main():
+    if (os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("AMNEZIA_TEST_RUNNER") != "github-hosted"
+            or os.environ.get("RUNNER_OS") != "Windows" or os.environ.get("RUNNER_ARCH") != "X64"):
+        raise RuntimeError("Requires a disposable GitHub-hosted Windows x64 runner")
+    with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as temp:
+        directory = Path(temp)
+        stage_wintun(directory)
+        stage_xray(directory)
+        build_tun2socks(directory)
+        build_direct_test(directory)
+        env = dict(os.environ, AMNEZIA_NATIVE_WINTUN="1", XRAY_BIN=str(directory / "xray.exe"),
+                   TUN2SOCKS_BIN=str(directory / "tun2socks.exe"))
+        direct_test = subprocess.run([directory / "direct.test.exe", "-test.run=^TestNativeWintunDirectly$",
+                                      "-test.v", "-test.timeout=4m"], cwd=directory, env=env)
+        xray_test = subprocess.run(["go", "test", "-mod=readonly", "-count=1", "-run=^TestWindowsNativeXrayIPv6$",
+                                    "-timeout=4m", "-v", "."], cwd=probes, env=env)
+        direct_test.check_returncode()
+        xray_test.check_returncode()
+
+
+if __name__ == "__main__":
+    main()
