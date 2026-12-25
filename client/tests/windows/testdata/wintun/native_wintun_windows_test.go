@@ -170,6 +170,8 @@ func TestNativeWintunDirectly(t *testing.T) {
 		t.Fatalf("expected four Directly UDP flows, four HTTP/3 flows, and four control packets, got %d, %d, %d",
 			direct.Load(), http3Flows.Load(), ordinary.Load())
 	}
+	t.Logf("mixed IPv4/IPv6 Wintun traffic: ordinary=%d Directly UDP=%d HTTP/3=%d",
+		ordinary.Load(), direct.Load(), http3Flows.Load())
 }
 
 func nativeTestFlow(flow Flow) bool {

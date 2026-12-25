@@ -135,15 +135,27 @@ func freePorts(t *testing.T) (int, int) {
 		t.Fatal(err)
 	}
 	defer first.Close()
-	second, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	for attempt := 0; attempt < 64; attempt++ {
+		udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		second, err := net.Listen("tcp4", udp.LocalAddr().String())
+		udp.Close()
+		if err == nil {
+			second.Close()
+			return first.Addr().(*net.TCPAddr).Port, second.Addr().(*net.TCPAddr).Port
+		}
 	}
-	defer second.Close()
-	return first.Addr().(*net.TCPAddr).Port, second.Addr().(*net.TCPAddr).Port
+	t.Fatal("could not reserve a shared local TCP/UDP port for SOCKS")
+	return 0, 0
 }
 
-func receiver(t *testing.T, cert tls.Certificate) (netip.AddrPort, *atomic.Uint32, *atomic.Uint32) {
+type endpoints struct {
+	tcp, udp netip.AddrPort
+}
+
+func receiver(t *testing.T, cert tls.Certificate) (endpoints, *atomic.Uint32, *atomic.Uint32) {
 	t.Helper()
 	tcp, err := tls.Listen("tcp6", "[::1]:0",
 		&tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13, NextProtos: []string{"http/1.1"}})
@@ -151,9 +163,7 @@ func receiver(t *testing.T, cert tls.Certificate) (netip.AddrPort, *atomic.Uint3
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { tcp.Close() })
-	port := uint16(tcp.Addr().(*net.TCPAddr).Port)
-	address := netip.AddrPortFrom(netip.IPv6Loopback(), port)
-	udp, err := net.ListenUDP("udp6", net.UDPAddrFromAddrPort(address))
+	udp, err := net.ListenUDP("udp6", &net.UDPAddr{IP: net.IPv6loopback})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +194,7 @@ func receiver(t *testing.T, cert tls.Certificate) (netip.AddrPort, *atomic.Uint3
 	go https.Serve(tcp)
 	go h3.Serve(udp)
 	t.Cleanup(func() { https.Close(); h3.Close() })
-	return address, &tcpHits, &udpHits
+	return endpoints{tcp.Addr().(*net.TCPAddr).AddrPort(), udp.LocalAddr().(*net.UDPAddr).AddrPort()}, &tcpHits, &udpHits
 }
 
 func requestEcho(t *testing.T, roots *x509.CertPool, destination netip.Addr, protocol int, timeout time.Duration, want bool) {
@@ -219,12 +229,20 @@ func requestEcho(t *testing.T, roots *x509.CertPool, destination netip.Addr, pro
 	}
 }
 
-func xrayConfigs(t *testing.T, directory string, destination netip.Addr, backend netip.AddrPort,
+func xrayConfigs(t *testing.T, directory string, destination netip.Addr, backend endpoints,
 	serverPort, socksPort int, username, password string) (string, string) {
 	t.Helper()
 	id := uniqueHex(t, 16)
 	id = id[:8] + "-" + id[8:12] + "-" + id[12:16] + "-" + id[16:20] + "-" + id[20:]
 	address := destination.String() + "/128"
+	local := func(network string, target netip.AddrPort) map[string]any {
+		return map[string]any{"tag": network, "protocol": "freedom", "settings": map[string]any{
+			"redirect": target.String(),
+			"finalRules": []map[string]any{{
+				"action": "allow", "ip": []string{"::1/128"}, "port": target.Port(),
+			}},
+		}}
+	}
 	server := map[string]any{
 		"log": map[string]string{"loglevel": "error"},
 		"inbounds": []map[string]any{{
@@ -233,16 +251,12 @@ func xrayConfigs(t *testing.T, directory string, destination netip.Addr, backend
 		}},
 		"outbounds": []map[string]any{
 			{"tag": "deny", "protocol": "blackhole"},
-			{"tag": "loopback", "protocol": "freedom", "settings": map[string]any{
-				"redirect": backend.String(),
-				"finalRules": []map[string]any{{
-					"action": "allow", "ip": []string{"::1/128"}, "port": backend.Port(),
-				}},
-			}},
+			local("tcp", backend.tcp), local("udp", backend.udp),
 		},
-		"routing": map[string]any{"rules": []map[string]any{{
-			"type": "field", "ip": []string{address}, "outboundTag": "loopback",
-		}}},
+		"routing": map[string]any{"rules": []map[string]any{
+			{"type": "field", "ip": []string{address}, "network": "tcp", "outboundTag": "tcp"},
+			{"type": "field", "ip": []string{address}, "network": "udp", "outboundTag": "udp"},
+		}},
 	}
 	client := map[string]any{
 		"log": map[string]string{"loglevel": "error"},
