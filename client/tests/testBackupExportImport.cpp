@@ -73,6 +73,18 @@ private slots:
         QVERIFY2(!importedObj.isEmpty(), "Backup file should contain valid JSON");
         QVERIFY2(!exportedObj.isEmpty(), "Exported backup should contain valid JSON");
 
+#if defined(Q_OS_WINDOWS) || defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
+        if (importedObj.value("AppPlatform") == "Windows"
+            && importedObj.value("Conf/appsRouteMode").toInt() == amnezia::AppsRouteMode::VpnOnlyForwardApps) {
+            for (const auto &key : { QStringLiteral("Conf/ForwardApps"), QStringLiteral("Conf/ExceptApps") }) {
+                if (importedObj.contains(key)) {
+                    QVERIFY2(importedObj.value(key).isArray(), "Expected an app list in the Windows backup");
+                    QVERIFY2(exportedObj.value(key) == importedObj.value(key), "App list changed during restore");
+                }
+            }
+        }
+#endif
+
         // backupAppConfig() injects live platform state on every export
         // (AppPlatform, autoStart, killSwitch...), and restoreAppConfigFromData()
         // normalizes split tunneling / startMinimized / ExceptApps to the current

@@ -1,0 +1,23 @@
+{
+  "AppPlatform": "Windows",
+  "Conf/autoStart": false,
+  "Conf/killSwitchEnabled": false,
+  "Conf/strictKillSwitchEnabled": false,
+  "Conf/appsSplitTunnelingEnabled": true,
+  "Conf/appsRouteMode": 1,
+  "Conf/routeMode": 0,
+  "Conf/ForwardApps": [
+    {
+      "appName": "Fixture Via VPN",
+      "packageName": "via-vpn.fixture.invalid",
+      "appPath": "Q:/Fixture.invalid/ViaVPN/fixture-via-vpn.exe"
+    }
+  ],
+  "Conf/ExceptApps": [
+    {
+      "appName": "Fixture Directly",
+      "packageName": "directly.fixture.invalid",
+      "appPath": "Q:/Fixture.invalid/Directly/fixture-directly.exe"
+    }
+  ]
+}

@@ -1169,18 +1169,12 @@ jobs:
           submodules: 'true'
           fetch-depth: 10
 
-      - name: Decode backup file
+      - name: Prepare desktop backup fixture
         if: matrix.filter == 'BackupExportImportTest'
-        shell: bash
         env:
           BACKUP_FILE_BASE64: ${{ secrets.BACKUP_FILE_BASE64 }}
-        run: |
-          if [ -z "$BACKUP_FILE_BASE64" ]; then
-            echo "::error::BACKUP_FILE_BASE64 secret is not set"
-            exit 1
-          fi
-          echo "$BACKUP_FILE_BASE64" | base64 --decode > "$RUNNER_TEMP/test.backup"
-          echo "BACKUP_PATH=$RUNNER_TEMP/test.backup" >> "$GITHUB_ENV"
+          IS_FORK: ${{ github.event.repository.fork }}
+        run: python3 client/tests/prepareDesktopBackup.py
 
       - name: Install Qt
         uses: jurplel/install-qt-action@v3
@@ -1389,20 +1383,12 @@ jobs:
           submodules: 'true'
           fetch-depth: 10
 
-      - name: Decode backup file
+      - name: Prepare desktop backup fixture
         if: matrix.filter == 'BackupExportImportTest'
-        shell: pwsh
         env:
           BACKUP_FILE_BASE64: ${{ secrets.BACKUP_FILE_BASE64 }}
-        run: |
-          if ([string]::IsNullOrWhiteSpace($env:BACKUP_FILE_BASE64)) {
-            Write-Output "::error::BACKUP_FILE_BASE64 secret is not set"
-            exit 1
-          }
-          $backup = Join-Path $env:RUNNER_TEMP "test.backup"
-          $bytes = [Convert]::FromBase64String($env:BACKUP_FILE_BASE64)
-          [IO.File]::WriteAllBytes($backup, $bytes)
-          "BACKUP_PATH=$backup" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          IS_FORK: ${{ github.event.repository.fork }}
+        run: python client/tests/prepareDesktopBackup.py
 
       - name: Download build
         uses: actions/download-artifact@v4
@@ -1515,18 +1501,12 @@ jobs:
           submodules: 'true'
           fetch-depth: 10
 
-      - name: Decode backup file
+      - name: Prepare desktop backup fixture
         if: matrix.filter == 'BackupExportImportTest'
-        shell: bash
         env:
           BACKUP_FILE_BASE64: ${{ secrets.BACKUP_FILE_BASE64 }}
-        run: |
-          if [ -z "$BACKUP_FILE_BASE64" ]; then
-            echo "::error::BACKUP_FILE_BASE64 secret is not set"
-            exit 1
-          fi
-          echo "$BACKUP_FILE_BASE64" | base64 --decode > "$RUNNER_TEMP/test.backup"
-          echo "BACKUP_PATH=$RUNNER_TEMP/test.backup" >> "$GITHUB_ENV"
+          IS_FORK: ${{ github.event.repository.fork }}
+        run: python3 client/tests/prepareDesktopBackup.py
 
       - name: Download build
         uses: actions/download-artifact@v4
