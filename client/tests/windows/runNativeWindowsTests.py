@@ -1,3 +1,4 @@
+import argparse
 import hashlib
 import io
 import json
@@ -6,6 +7,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import urllib.request
 import zipfile
@@ -87,25 +89,68 @@ def build_direct_test(directory):
                    cwd=source, check=True)
 
 
+def xray_test(env):
+    return subprocess.run(["go", "test", "-mod=readonly", "-count=1", "-run=^TestWindowsNativeXrayIPv6$",
+                           "-timeout=4m", "-v", "."], cwd=probes, env=env, timeout=480)
+
+
+def wintun_installed():
+    command = "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; " \
+              "@(Get-WindowsDriver -Online -All | Where-Object { " \
+              "[IO.Path]::GetFileName($_.OriginalFileName) -ieq 'wintun.inf' }).Count"
+    count = subprocess.check_output(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command], timeout=60)
+    return int(count.strip()) > 0
+
+
+def test_installed(env):
+    import ctypes
+
+    installed = Path(os.environ["ProgramFiles"]).resolve() / "AmneziaVPN"
+
+    def binary(name):
+        path = installed / name
+        if not path.is_file() or path.resolve(strict=True) != path:
+            raise RuntimeError(f"Unexpected installed path for {name}")
+        return str(path)
+
+    env.update(AMNEZIA_XRAY_DLL=binary("amnezia_xray.dll"), AMNEZIA_XRAY_PYTHON=sys.executable,
+               TUN2SOCKS_BIN=binary("tun2socks.exe"))
+    wintun = binary("wintun.dll")
+    baseline = wintun_installed()
+    try:
+        xray_test(env).check_returncode()
+    finally:
+        if not baseline and wintun_installed():
+            dll = ctypes.WinDLL(wintun, winmode=0x100 | 0x800, use_last_error=True)
+            if not dll.WintunDeleteDriver() or wintun_installed():
+                raise RuntimeError("Failed to remove temporary Wintun driver")
+
+
 def main():
     if (os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("AMNEZIA_TEST_RUNNER") != "github-hosted"
             or os.environ.get("RUNNER_OS") != "Windows" or os.environ.get("RUNNER_ARCH") != "X64"):
         raise RuntimeError("Requires a disposable GitHub-hosted Windows x64 runner")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--installed", action="store_true")
+    args = parser.parse_args()
     os.environ.pop("PSModulePath", None)
     with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as temp:
         directory = Path(temp)
-        stage_wintun(directory)
         stage_xray(directory)
+        env = dict(os.environ, AMNEZIA_NATIVE_WINTUN="1", XRAY_BIN=str(directory / "xray.exe"))
+        if args.installed:
+            test_installed(env)
+            return
+        stage_wintun(directory)
         build_tun2socks(directory)
         build_direct_test(directory)
-        env = dict(os.environ, AMNEZIA_NATIVE_WINTUN="1", XRAY_BIN=str(directory / "xray.exe"),
-                   TUN2SOCKS_BIN=str(directory / "tun2socks.exe"))
+        env.pop("AMNEZIA_XRAY_DLL", None)
+        env["TUN2SOCKS_BIN"] = str(directory / "tun2socks.exe")
         direct_test = subprocess.run([directory / "direct.test.exe", "-test.run=^TestNativeWintunDirectly$",
                                       "-test.v", "-test.timeout=6m"], cwd=directory, env=env)
-        xray_test = subprocess.run(["go", "test", "-mod=readonly", "-count=1", "-run=^TestWindowsNativeXrayIPv6$",
-                                    "-timeout=4m", "-v", "."], cwd=probes, env=env)
+        result = xray_test(env)
         direct_test.check_returncode()
-        xray_test.check_returncode()
+        result.check_returncode()
 
 
 if __name__ == "__main__":

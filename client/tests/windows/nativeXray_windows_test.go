@@ -32,11 +32,15 @@ type child struct {
 
 func launch(t *testing.T, binary, directory string, args ...string) *child {
 	t.Helper()
-	cmd := exec.Command(binary, args...)
+	return startChild(t, exec.Command(binary, args...), directory)
+}
+
+func startChild(t *testing.T, cmd *exec.Cmd, directory string) *child {
+	t.Helper()
 	cmd.Dir = directory
 	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
 	if err := cmd.Start(); err != nil {
-		t.Fatalf("start %s: %v", filepath.Base(binary), err)
+		t.Fatalf("start %s: %v", filepath.Base(cmd.Path), err)
 	}
 	p := &child{cmd: cmd, done: make(chan struct{})}
 	go func() {
@@ -44,6 +48,36 @@ func launch(t *testing.T, binary, directory string, args ...string) *child {
 		close(p.done)
 	}()
 	t.Cleanup(p.stop)
+	return p
+}
+
+func launchXrayClient(t *testing.T, xray, directory, config string) *child {
+	t.Helper()
+	if os.Getenv("AMNEZIA_XRAY_DLL") == "" {
+		return launch(t, xray, directory, "run", "-config", config)
+	}
+	script, err := filepath.Abs("testdata/xrayDLLClient.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(input(t, "AMNEZIA_XRAY_PYTHON"), "-I", "-S", script, input(t, "AMNEZIA_XRAY_DLL"), config)
+	control, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := startChild(t, cmd, directory)
+	t.Cleanup(func() {
+		control.Close()
+		select {
+		case <-p.done:
+			if p.err != nil {
+				t.Errorf("installed Xray DLL helper exited: %v", p.err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("installed Xray DLL did not stop after closing its control pipe")
+		}
+	})
+	t.Log("using the installed Amnezia Xray bindings and tun2socks")
 	return p
 }
 
@@ -260,6 +294,7 @@ func xrayConfigs(t *testing.T, directory string, destination netip.Addr, backend
 	}
 	client := map[string]any{
 		"log": map[string]string{"loglevel": "error"},
+		"dns": map[string]any{"hosts": map[string]string{"full:peer.invalid": "127.0.0.1"}},
 		"inbounds": []map[string]any{{
 			"listen": "127.0.0.1", "port": socksPort, "protocol": "socks",
 			"settings": map[string]any{
@@ -267,8 +302,9 @@ func xrayConfigs(t *testing.T, directory string, destination netip.Addr, backend
 			},
 		}},
 		"outbounds": []map[string]any{{
-			"protocol": "vless", "settings": map[string]any{"vnext": []map[string]any{{
-				"address": "127.0.0.1", "port": serverPort,
+			"streamSettings": map[string]any{"sockopt": map[string]string{"domainStrategy": "ForceIP"}},
+			"protocol":       "vless", "settings": map[string]any{"vnext": []map[string]any{{
+				"address": "peer.invalid", "port": serverPort,
 				"users": []map[string]string{{"id": id, "encryption": "none"}},
 			}}},
 		}},
@@ -323,7 +359,7 @@ func TestWindowsNativeXrayIPv6(t *testing.T) {
 	serverConfig, clientConfig := xrayConfigs(t, directory, destination, backend, serverPort, socksPort, username, password)
 	server := launch(t, xray, directory, "run", "-config", serverConfig)
 	eventually(t, server, "Xray VLESS listener", func() bool { return localListener(serverPort) })
-	client := launch(t, xray, directory, "run", "-config", clientConfig)
+	client := launchXrayClient(t, xray, directory, clientConfig)
 	eventually(t, client, "Xray authenticated SOCKS listener", func() bool { return localListener(socksPort) })
 
 	tunnel := launch(t, tunBinary, directory, "-device", "tun://"+alias, "-mtu", "1420", "-proxy",
