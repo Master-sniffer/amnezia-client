@@ -1076,6 +1076,33 @@ jobs:
 
 # ------------------------------------------------------
 
+  test-windows-direct:
+    name: Directly UDP and HTTP/3 (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-22.04, macos-15]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: client/tests/windows/go.mod
+          cache-dependency-path: |
+            client/tests/windows/go.sum
+            recipes/windows-direct/go.sum
+      - name: Check Windows socket ownership and Directly routing
+        working-directory: recipes/windows-direct
+        run: go test -count=1 -mod=readonly -timeout=3m -v ./...
+      - name: Check dual-stack UDP and HTTP/3 on a shared socket
+        working-directory: client/tests/windows
+        run: go test -count=1 -mod=readonly -timeout=8m -v ./...
+
   test-linux:
     name: Test Linux (${{ matrix.filter }})
     needs: Build-Linux-Ubuntu
@@ -1102,6 +1129,8 @@ jobs:
           - UiIpModelAndControllerTest
           - UiAppSTModelAndControllerTest
           - UiAllowedDnsModelAndControllerTest
+          - WindowsAppIncludeAwgTest
+          - XrayIpv6RoutePolicyTest
           - BackupExportImportTest
           - FavoriteLocationsRestoreTest
           - ConnectionTest
@@ -1319,6 +1348,9 @@ jobs:
           - UiIpModelAndControllerTest
           - UiAppSTModelAndControllerTest
           - UiAllowedDnsModelAndControllerTest
+          - WindowsAppIncludeAwgTest
+          - XrayIpv6RoutePolicyTest
+          - IfwServiceStartTest
           - BackupExportImportTest
           - FavoriteLocationsRestoreTest
           - ConnectionTest
@@ -1438,6 +1470,8 @@ jobs:
           - UiIpModelAndControllerTest
           - UiAppSTModelAndControllerTest
           - UiAllowedDnsModelAndControllerTest
+          - WindowsAppIncludeAwgTest
+          - XrayIpv6RoutePolicyTest
           - BackupExportImportTest
           - FavoriteLocationsRestoreTest
           - ConnectionTest
