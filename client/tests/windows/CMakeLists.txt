@@ -1,4 +1,4 @@
-add_executable(direct_session_probe EXCLUDE_FROM_ALL testWindowsDirectSession.cpp
+add_executable(direct_session_probe EXCLUDE_FROM_ALL ../testWindowsDirectSession.cpp
     ../../platforms/windows/daemon/windowsdirect.cpp
     ../../platforms/windows/daemon/windowsexecutablepath.cpp)
 target_compile_definitions(direct_session_probe PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX

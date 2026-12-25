@@ -872,7 +872,7 @@ a profile. They repeat the local IPv6 probe with the installed
 before removing the package. The server uses the Xray CLI version from
 the repository's Dockerfile.
 
-Both MSI jobs build a separate [Directly test client](../client/tests/windows/testWindowsDirectSession.cpp)
+Both MSI jobs build a separate [Directly test client](../client/tests/testWindowsDirectSession.cpp)
 with the service's `WindowsDirect::Session` code. The test verifies the
 client hash and runs it in a temporary LocalSystem service on a disposable
 runner. The installed `tun2socks.exe` owns the primary Wintun adapter.
