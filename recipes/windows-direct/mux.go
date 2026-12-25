@@ -228,6 +228,7 @@ func (s *session) route(flow Flow, syn bool) (direct, drop bool) {
 		if !syn {
 			return false, true
 		}
+		delete(s.flows, flow)
 		exists = false
 	}
 	if exists {
@@ -239,11 +240,14 @@ func (s *session) route(flow Flow, syn bool) (direct, drop bool) {
 		s.flows[flow] = entry
 		return entry.direct && !entry.retired, entry.retired
 	}
-	if (flow.Protocol == tcpProtocol && !syn) || len(s.flows) >= maxFlows {
+	if flow.Protocol == tcpProtocol && !syn {
 		return false, false
 	}
 	identity, selected := s.policy.resolve(flow)
-	if selected || flow.Protocol == tcpProtocol {
+	if len(s.flows) >= maxFlows {
+		return false, selected
+	}
+	if selected || (flow.Protocol == tcpProtocol && len(s.flows) < maxFlows-maxDirectRelays) {
 		s.flows[flow] = binding{owner: identity, direct: selected, expires: now.Add(flowIdle)}
 	}
 	return selected, false

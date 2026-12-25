@@ -71,6 +71,55 @@ func TestFlowBinding(t *testing.T) {
 	}
 }
 
+func TestDirectAtFlowLimit(t *testing.T) {
+	for _, ipv6 := range []bool{false, true} {
+		flow, _, ok := packetFlow(udpPacket(ipv6, 443))
+		if !ok {
+			t.Fatal("invalid UDP/443 packet")
+		}
+		selected := false
+		s := session{
+			flows: make(map[Flow]binding),
+			policy: &policy{resolve: func(Flow) (Identity, bool) {
+				return firstTestOwner, selected
+			}},
+		}
+		ordinary := flow
+		ordinary.Protocol = tcpProtocol
+		for port := 1; port <= maxFlows; port++ {
+			ordinary.Source = netip.AddrPortFrom(flow.Source.Addr(), uint16(port))
+			if direct, drop := s.route(ordinary, true); direct || drop {
+				t.Fatal("ordinary TCP did not stay on the tunnel")
+			}
+		}
+		selected = true
+		for port := 1; port <= maxDirectRelays; port++ {
+			flow.Source = netip.AddrPortFrom(flow.Source.Addr(), uint16(port))
+			if direct, drop := s.route(flow, false); !direct || drop {
+				t.Fatalf("ordinary TCP starved UDP/443 relay %d (IPv6=%v)", port, ipv6)
+			}
+		}
+		last := flow
+		flow.Source = netip.AddrPortFrom(flow.Source.Addr(), 53000)
+		for _, protocol := range []uint8{udpProtocol, tcpProtocol} {
+			flow.Protocol = protocol
+			for _, selected = range []bool{true, false} {
+				direct, drop := s.route(flow, protocol == tcpProtocol)
+				if direct || drop != selected || len(s.flows) != maxFlows {
+					t.Fatalf("full table: protocol=%d selected=%v direct=%v drop=%v size=%d",
+						protocol, selected, direct, drop, len(s.flows))
+				}
+			}
+		}
+		s.retire(last, firstTestOwner)
+		selected = true
+		flow.Protocol = udpProtocol
+		if direct, drop := s.route(flow, false); !direct || drop {
+			t.Fatal("UDP/443 did not recover when a slot became available")
+		}
+	}
+}
+
 func TestPacketFlow(t *testing.T) {
 	packet := make([]byte, 28)
 	packet[0], packet[9] = 0x45, udpProtocol
