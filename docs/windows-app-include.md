@@ -838,9 +838,13 @@ On disposable GitHub-hosted Windows x64, the
 uses temporary Wintun adapters for two additional checks.
 `TestNativeWintunDirectly` sends dual-stack packets from a child process
 through the first adapter. The relay binds sockets to a second adapter
-with less specific routes. Local receivers check the actual source
-addresses and ports, UDP checksums and HTTP/3 replies. After route
-withdrawal, selected packets must stay off the ordinary VPN path.
+with less specific routes. A socket bound to the second adapter's
+IPv6 address must reproduce Winsock 10049 on an IPv4-mapped send.
+The child checks the dual-stack wildcard binding before sending.
+Local receivers check source addresses and ports, UDP checksums and
+HTTP/3 replies in both destination orders. With only the IPv6 uplink
+route withdrawn, IPv4 UDP and HTTP/3 must still work. Selected traffic
+with no matching uplink must stay off the ordinary VPN path.
 `TestWindowsNativeXrayIPv6` checks for zero TLS/TCP and HTTP/3 receipts
 with a loopback `/127` route. With a more specific Wintun `/128`, both
 protocols must reach IPv6 loopback through tun2socks and a local Xray

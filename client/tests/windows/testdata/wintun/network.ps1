@@ -21,14 +21,18 @@ $adapter = Get-NetAdapter -Name $name -IncludeHidden
 if ($adapter.Name -cne $name -or $adapter.ifIndex -ne $index) { throw 'Adapter identity mismatch' }
 
 $targets = @('198.51.100.10','2001:db8:2::10')
-$uplink = $mode -in @('add-uplink','remove-uplink')
+$uplink = $mode -in @('add-uplink','remove-uplink','withdraw-uplink-v6')
 $addresses = @('192.0.2.10','2001:db8:1::10')
 $prefixes = @('198.51.100.10/32','2001:db8:2::10/128')
 if ($uplink) {
     $addresses = @('198.51.100.11','2001:db8:2::11')
     $prefixes = @('198.51.100.10/31','2001:db8:2::10/127')
 }
-if ($mode -in @('remove','remove-uplink')) {
+if ($mode -eq 'withdraw-uplink-v6') {
+    $addresses = @()
+    $prefixes = @($prefixes[1])
+}
+if ($mode -in @('remove','remove-uplink','withdraw-uplink-v6')) {
     $failures = @()
     foreach ($prefix in $prefixes) {
         try {

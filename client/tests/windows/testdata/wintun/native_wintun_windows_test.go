@@ -33,6 +33,12 @@ import (
 //go:embed network.ps1
 var nativeNetwork string
 
+const (
+	nativeBoth byte = iota + 1
+	nativeNeither
+	nativeIPv4Only
+)
+
 func nativePS(action, name string, index uint32) ([]byte, error) {
 	timeout := 30 * time.Second
 	if action == "driver" {
@@ -99,6 +105,36 @@ func requireNativeUplink(t *testing.T, u uplink, index uint32) {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
+}
+
+func nativeInterfaces(fd windows.Handle, index uint32) error {
+	const unicastIf = 31
+	return errors.Join(
+		windows.SetsockoptInt(fd, windows.IPPROTO_IP, unicastIf, int(bits.ReverseBytes32(index))),
+		windows.SetsockoptInt(fd, windows.IPPROTO_IPV6, unicastIf, int(index)))
+}
+
+func nativeBoundIPv6Control(t *testing.T, index uint32) {
+	t.Helper()
+	fd, err := windows.Socket(windows.AF_INET6, windows.SOCK_DGRAM, windows.IPPROTO_UDP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.Closesocket(fd)
+	if err := windows.SetsockoptInt(fd, windows.IPPROTO_IPV6, windows.IPV6_V6ONLY, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := nativeInterfaces(fd, index); err != nil {
+		t.Fatal(err)
+	}
+	if err := windows.Bind(fd, &windows.SockaddrInet6{Addr: nativeUplinkAddrs[1].As16()}); err != nil {
+		t.Fatal(err)
+	}
+	target := &windows.SockaddrInet6{Addr: nativeTargets[0].As16(), Port: nativePort}
+	if err := windows.Sendto(fd, []byte("bound-ipv6-control"), 0, target); !errors.Is(err, windows.WSAEADDRNOTAVAIL) {
+		t.Fatalf("IPv4-mapped send from a specific IPv6 address: expected Winsock 10049, got %v", err)
+	}
+	t.Log("reproduced Winsock 10049 with a dual-stack socket bound to a specific IPv6 address")
 }
 
 func TestNativeWintunDirectly(t *testing.T) {
@@ -177,6 +213,7 @@ func TestNativeWintunDirectly(t *testing.T) {
 		t.Fatal("expected distinct test interfaces")
 	}
 	requireNativeUplink(t, u, secondIndex)
+	nativeBoundIPv6Control(t, secondIndex)
 	certificate, _ := http3probe.TLS(t, nativeTargets[:]...)
 	wire := newNativeWire(t, second, certificate, failures, removeUplink)
 
@@ -186,7 +223,7 @@ func TestNativeWintunDirectly(t *testing.T) {
 		nativePump(mux, &active, &ordinary, failures)
 	}()
 
-	nativeChild(t, primaryIndex, 1, nil, nil, failures)
+	nativeChild(t, primaryIndex, nativeBoth, nil, nil, failures)
 	if total := ordinary.Load(); total != 4 {
 		t.Fatalf("ordinary VPN count=%d, want 4", total)
 	}
@@ -221,7 +258,7 @@ func TestNativeWintunDirectly(t *testing.T) {
 		t.Fatal("unexpected traffic on secondary Wintun before Directly dial")
 	}
 
-	nativeChild(t, primaryIndex, 1, certificate.Certificate[0], prepare(func(ctx context.Context, flow Flow) (net.Conn, error) {
+	available := func(ctx context.Context, flow Flow) (net.Conn, error) {
 		if err := checkUplink(uint64(u)); err != nil {
 			wire.fail(err)
 			return nil, err
@@ -245,15 +282,9 @@ func TestNativeWintunDirectly(t *testing.T) {
 			return nil, err
 		}
 		return conn, nil
-	}), failures)
-	removeUplink()
-	for _, target := range nativeTargets {
-		if _, _, err := u.source(target); !errors.Is(err, errNoUplink) {
-			t.Fatalf("removed uplink route to %s still usable: %v", target, err)
-		}
 	}
 	var refused atomic.Int32
-	nativeChild(t, primaryIndex, 2, nil, prepare(func(ctx context.Context, flow Flow) (net.Conn, error) {
+	unavailable := func(ctx context.Context, flow Flow) (net.Conn, error) {
 		conn, err := u.dial(ctx, flow)
 		if !errors.Is(err, errNoUplink) || conn != nil {
 			if conn != nil {
@@ -265,8 +296,32 @@ func TestNativeWintunDirectly(t *testing.T) {
 		}
 		refused.Add(1)
 		return nil, err
-	}), failures)
+	}
+	nativeChild(t, primaryIndex, nativeBoth, certificate.Certificate[0], prepare(available), failures)
+	if _, err := nativePS("withdraw-uplink-v6", secondName, secondIndex); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := u.source(nativeTargets[1]); !errors.Is(err, errNoUplink) {
+		t.Fatalf("IPv6 route still usable after withdrawal: %v", err)
+	}
+	ipv4Only := func(ctx context.Context, flow Flow) (net.Conn, error) {
+		if flow.Destination.Addr().Is6() {
+			return unavailable(ctx, flow)
+		}
+		return available(ctx, flow)
+	}
+	nativeChild(t, primaryIndex, nativeIPv4Only, certificate.Certificate[0], prepare(ipv4Only), failures)
 	if refused.Load() != 2 || ordinary.Load() != 4 {
+		t.Fatalf("IPv4-only uplink: refused=%d ordinary=%d", refused.Load(), ordinary.Load())
+	}
+	removeUplink()
+	for _, target := range nativeTargets {
+		if _, _, err := u.source(target); !errors.Is(err, errNoUplink) {
+			t.Fatalf("removed uplink route to %s still usable: %v", target, err)
+		}
+	}
+	nativeChild(t, primaryIndex, nativeNeither, nil, prepare(unavailable), failures)
+	if refused.Load() != 4 || ordinary.Load() != 4 {
 		t.Fatalf("no-uplink test did not fail closed: refused=%d ordinary=%d", refused.Load(), ordinary.Load())
 	}
 	select {
@@ -274,10 +329,10 @@ func TestNativeWintunDirectly(t *testing.T) {
 		t.Fatal(err)
 	default:
 	}
-	for family := range nativeTargets {
-		if wire.echo[family].Load() != 2 || wire.http3[family].Load() != 2 {
-			t.Fatalf("uplink family %d: expected two UDP and two HTTP/3 flows, got %d and %d",
-				family, wire.echo[family].Load(), wire.http3[family].Load())
+	for family, want := range [...]int32{4, 2} {
+		if wire.echo[family].Load() != want || wire.http3[family].Load() != want {
+			t.Fatalf("uplink family %d: expected %d UDP and HTTP/3 flows each, got %d and %d",
+				family, want, wire.echo[family].Load(), wire.http3[family].Load())
 		}
 	}
 	var replied int
@@ -285,10 +340,10 @@ func TestNativeWintunDirectly(t *testing.T) {
 		replied++
 		return true
 	})
-	if replied != 8 || ordinary.Load() != 4 {
-		t.Fatalf("expected eight distinct reply tuples on uplink and four ordinary packets, got %d and %d", replied, ordinary.Load())
+	if replied != 12 || ordinary.Load() != 4 {
+		t.Fatalf("expected twelve distinct reply tuples on uplink and four ordinary packets, got %d and %d", replied, ordinary.Load())
 	}
-	t.Logf("two real Wintun adapters: ordinary=%d missing-uplink=%d Directly UDP=4 HTTP/3=4 uplink replies=%d",
+	t.Logf("two real Wintun adapters: ordinary=%d missing-uplink=%d Directly UDP=6 HTTP/3=6 (dual-stack and IPv4-only uplink) uplink replies=%d",
 		ordinary.Load(), refused.Load(), replied)
 }
 
@@ -340,7 +395,11 @@ func TestNativeWintunUDPChild(t *testing.T) {
 	}
 	const maxCertificate = 4096
 	start, err := io.ReadAll(io.LimitReader(os.Stdin, maxCertificate+2))
-	if err != nil || len(start) == 0 || len(start) > maxCertificate+1 || (start[0] != 1 && (start[0] != 2 || len(start) != 1)) {
+	if err != nil || len(start) == 0 || len(start) > maxCertificate+1 {
+		t.Fatal("invalid parent authorization")
+	}
+	mode := start[0]
+	if mode != nativeBoth && !(mode == nativeNeither && len(start) == 1) && !(mode == nativeIPv4Only && len(start) > 1) {
 		t.Fatal("invalid parent authorization")
 	}
 	var roots *x509.CertPool
@@ -352,16 +411,16 @@ func TestNativeWintunUDPChild(t *testing.T) {
 		roots = x509.NewCertPool()
 		roots.AddCert(certificate)
 	}
-	if start[0] == 2 {
-		nativeSequence(t, uint32(index), 0, nil, true)
+	if mode == nativeNeither {
+		nativeSequence(t, uint32(index), 0, nil, mode)
 		return
 	}
 	for sequence := range 2 {
-		nativeSequence(t, uint32(index), sequence, roots, false)
+		nativeSequence(t, uint32(index), sequence, roots, mode)
 	}
 }
 
-func nativeSequence(t *testing.T, index uint32, sequence int, roots *x509.CertPool, blocked bool) {
+func nativeSequence(t *testing.T, index uint32, sequence int, roots *x509.CertPool, mode byte) {
 	t.Helper()
 	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv6zero})
 	if err != nil {
@@ -380,10 +439,13 @@ func nativeSequence(t *testing.T, index uint32, sequence int, roots *x509.CertPo
 			socketErr = fmt.Errorf("expected dual-stack socket, IPV6_V6ONLY=%d: %v", flag, err)
 			return
 		}
-		const unicastIf = 31
-		socketErr = errors.Join(
-			windows.SetsockoptInt(handle, windows.IPPROTO_IP, unicastIf, int(bits.ReverseBytes32(index))),
-			windows.SetsockoptInt(handle, windows.IPPROTO_IPV6, unicastIf, int(index)))
+		addr, err := windows.Getsockname(handle)
+		local, ok := addr.(*windows.SockaddrInet6)
+		if err != nil || !ok || local.Addr != [16]byte{} || local.Port == 0 {
+			socketErr = fmt.Errorf("expected a wildcard IPv6 socket before the first send: %v", err)
+			return
+		}
+		socketErr = nativeInterfaces(handle, index)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -391,6 +453,7 @@ func nativeSequence(t *testing.T, index uint32, sequence int, roots *x509.CertPo
 		t.Fatal(socketErr)
 	}
 	for _, family := range [...]int{sequence, 1 - sequence} {
+		blocked := mode == nativeNeither || (mode == nativeIPv4Only && family == 1)
 		address := nativeTargets[family]
 		if family == 0 {
 			address = netip.AddrFrom16(address.As16())
@@ -426,6 +489,9 @@ func nativeSequence(t *testing.T, index uint32, sequence int, roots *x509.CertPo
 		client, closeClient := http3probe.Client(conn, roots, true)
 		defer closeClient()
 		for _, family := range [...]int{sequence, 1 - sequence} {
+			if mode == nativeIPv4Only && family == 1 {
+				continue
+			}
 			http3probe.Request(t, client, netip.AddrPortFrom(nativeTargets[family], nativeHTTP3Port))
 		}
 	}
