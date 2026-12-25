@@ -81,7 +81,7 @@ template<typename Install> bool withSystemUplink(const QString &program, quint64
     conditions[1].fieldKey = FWPM_CONDITION_ALE_USER_ID;
     conditions[1].conditionValue.type = FWP_SECURITY_DESCRIPTOR_TYPE;
     conditions[1].conditionValue.sd = &system;
-    conditions[2].fieldKey = FWPM_CONDITION_IP_LOCAL_INTERFACE;
+    conditions[2].fieldKey = FWPM_CONDITION_IP_NEXTHOP_INTERFACE;
     conditions[2].conditionValue.type = FWP_UINT64;
     conditions[2].conditionValue.uint64 = &uplink;
     return install(conditions);
@@ -292,27 +292,28 @@ template<typename Install> bool WindowsFirewall::updateRules(bool replace, Insta
     return true;
 }
 
+bool WindowsFirewall::addInterfaceRules(int vpnAdapterIndex, bool allowService)
+{
+    if (vpnAdapterIndex < 0) {
+        const IPAddress allv4("0.0.0.0/0");
+        const IPAddress allv6("::/0");
+        if (!blockTrafficTo(allv4, MED_WEIGHT, "Block Internet", "killswitch")
+            || !blockTrafficTo(allv6, MED_WEIGHT, "Block Internet", "killswitch")) {
+            return false;
+        }
+    } else if (!allowTrafficOfAdapter(vpnAdapterIndex, MED_WEIGHT, "Allow usage of VPN Adapter")) {
+        return false;
+    }
+
+    return allowDHCPTraffic(MED_WEIGHT, "Allow DHCP Traffic") && allowHyperVTraffic(MAX_WEIGHT, "Allow Hyper-V Traffic")
+            && (!allowService || allowTrafficForAppOnAll(getCurrentPath(), MAX_WEIGHT, "Allow AmneziaVPN service"))
+            && blockTrafficOnPort(53, MED_WEIGHT, "Block all DNS")
+            && allowLoopbackTraffic(MED_WEIGHT, "Allow Loopback traffic on device %1");
+}
+
 bool WindowsFirewall::enableInterface(int vpnAdapterIndex, bool replaceExisting)
 {
-    const bool lockdown = vpnAdapterIndex < 0;
-    if (!updateRules(lockdown && replaceExisting, [&] {
-            if (lockdown) {
-                const IPAddress allv4("0.0.0.0/0");
-                const IPAddress allv6("::/0");
-                if (!blockTrafficTo(allv4, MED_WEIGHT, "Block Internet", "killswitch")
-                    || !blockTrafficTo(allv6, MED_WEIGHT, "Block Internet", "killswitch")) {
-                    return false;
-                }
-            } else if (!allowTrafficOfAdapter(vpnAdapterIndex, MED_WEIGHT, "Allow usage of VPN Adapter")) {
-                return false;
-            }
-
-            return allowDHCPTraffic(MED_WEIGHT, "Allow DHCP Traffic")
-                    && allowHyperVTraffic(MAX_WEIGHT, "Allow Hyper-V Traffic")
-                    && allowTrafficForAppOnAll(getCurrentPath(), MAX_WEIGHT, "Allow all for AmneziaVPN.exe")
-                    && blockTrafficOnPort(53, MED_WEIGHT, "Block all DNS")
-                    && allowLoopbackTraffic(MED_WEIGHT, "Allow Loopback traffic on device %1");
-        })) {
+    if (!updateRules(replaceExisting, [&] { return addInterfaceRules(vpnAdapterIndex, true); })) {
         return false;
     }
     stopGatewayDiscovery();
@@ -321,33 +322,34 @@ bool WindowsFirewall::enableInterface(int vpnAdapterIndex, bool replaceExisting)
 }
 
 // Allow unprotected traffic sent to the following local address ranges.
-bool WindowsFirewall::enableLanBypass(const QList<IPAddress>& ranges) {
-  // Start the firewall transaction
-  auto result = FwpmTransactionBegin(m_sessionHandle, NULL);
-  if (result != ERROR_SUCCESS) {
-    disableKillSwitch();
-    return false;
-  }
-  auto cleanup = qScopeGuard([&] {
-    FwpmTransactionAbort0(m_sessionHandle);
-    disableKillSwitch();
-  });
-
-  // Blocking unprotected traffic
-  for (const IPAddress& prefix : ranges) {
-    if (!allowTrafficTo(prefix, LOW_WEIGHT + 1, "Allow LAN bypass traffic")) {
-      return false;
+bool WindowsFirewall::enableLanBypass(const QList<IPAddress> &ranges)
+{
+    // Start the firewall transaction
+    auto result = FwpmTransactionBegin(m_sessionHandle, NULL);
+    if (result != ERROR_SUCCESS) {
+        disableKillSwitch();
+        return false;
     }
-  }
+    auto cleanup = qScopeGuard([&] {
+        FwpmTransactionAbort0(m_sessionHandle);
+        disableKillSwitch();
+    });
 
-  result = FwpmTransactionCommit0(m_sessionHandle);
-  if (result != ERROR_SUCCESS) {
-    logger.error() << "FwpmTransactionCommit0 failed with error:" << result;
-    return false;
-  }
+    // Blocking unprotected traffic
+    for (const IPAddress &prefix : ranges) {
+        if (!allowTrafficTo(prefix, LOW_WEIGHT + 1, "Allow LAN bypass traffic")) {
+            return false;
+        }
+    }
 
-  cleanup.dismiss();
-  return true;
+    result = FwpmTransactionCommit0(m_sessionHandle);
+    if (result != ERROR_SUCCESS) {
+        logger.error() << "FwpmTransactionCommit0 failed with error:" << result;
+        return false;
+    }
+
+    cleanup.dismiss();
+    return true;
 }
 
 // Allow unprotected traffic sent to the following address ranges.
@@ -404,19 +406,36 @@ bool WindowsFirewall::allowXrayPeer(const QHostAddress &address, int uplinkIndex
     });
 }
 
-bool WindowsFirewall::enablePeerTraffic(const InterfaceConfig &config, int uplinkIndex)
+bool WindowsFirewall::enableXrayTunnel(const InterfaceConfig &config, int vpnAdapterIndex, int uplinkIndex)
 {
-  // Start the firewall transaction
-  auto result = FwpmTransactionBegin(m_sessionHandle, NULL);
-  if (result != ERROR_SUCCESS) {
-    disableKillSwitch();
-    return false;
-  }
-  auto cleanup = qScopeGuard([&] {
-    FwpmTransactionAbort0(m_sessionHandle);
-    disableKillSwitch();
-  });
+    if (!config.m_xrayFullTunnel || vpnAdapterIndex <= 0 || uplinkIndex <= 0 || vpnAdapterIndex == uplinkIndex
+        || !config.m_excludedAddresses.isEmpty()) {
+        return false;
+    }
+    if (!updateRules(true, [&] {
+            return addInterfaceRules(vpnAdapterIndex, false) && addPeerRules(config)
+                    && allowXrayPeer(QHostAddress(config.m_serverIpv4AddrIn), uplinkIndex, config.m_serverPublicKey);
+        })) {
+        return false;
+    }
+    stopGatewayDiscovery();
+    return true;
+}
 
+bool WindowsFirewall::enablePeerTraffic(const InterfaceConfig &config)
+{
+    if (config.m_xrayFullTunnel) {
+        return false;
+    }
+    if (!updateRules(false, [&] { return addPeerRules(config); })) {
+        disableKillSwitch();
+        return false;
+    }
+    return true;
+}
+
+bool WindowsFirewall::addPeerRules(const InterfaceConfig &config)
+{
   // Build the firewall rules for this peer.
   logger.info() << "Enabling traffic for peer"
                 << config.m_serverPublicKey;
@@ -466,10 +485,6 @@ bool WindowsFirewall::enablePeerTraffic(const InterfaceConfig &config, int uplin
     }
   }
 
-    if (config.m_xrayFullTunnel
-        && !allowXrayPeer(QHostAddress(config.m_serverIpv4AddrIn), uplinkIndex, config.m_serverPublicKey)) {
-        return false;
-    }
   if (!config.m_excludedAddresses.empty()) {
     for (const QString& i : config.m_excludedAddresses) {
       logger.debug() << "excludedAddresses range: " << i;
@@ -481,13 +496,6 @@ bool WindowsFirewall::enablePeerTraffic(const InterfaceConfig &config, int uplin
     }
   }
 
-  result = FwpmTransactionCommit0(m_sessionHandle);
-  if (result != ERROR_SUCCESS) {
-    logger.error() << "FwpmTransactionCommit0 failed with error:" << result;
-    return false;
-  }
-
-  cleanup.dismiss();
   return true;
 }
 
