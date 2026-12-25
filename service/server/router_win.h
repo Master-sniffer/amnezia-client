@@ -5,6 +5,7 @@
 #include <QHash>
 #include <QNetworkInterface>
 #include <QObject>
+#include <QPair>
 #include <QSettings>
 #include <QString>
 #include <QTimer>
@@ -66,6 +67,8 @@ private:
     BOOL SuspendProcess(BOOL fSuspend, DWORD dwProcessId);
 
     QNetworkInterface findLoopbackIface();
+    bool clampXrayTunMtus(NET_LUID tun);
+    bool restoreXrayTunMtus();
 
 private:
     RouterWin() {m_dnsUtil = new DnsUtilsWindows(this);}
@@ -75,6 +78,8 @@ private:
     QList<MIB_IPFORWARD_ROW2> m_xrayIpv6Routes;
     QList<MIB_IPFORWARD_ROW2> m_xrayIpv6Blockers;
     std::optional<MIB_UNICASTIPADDRESS_ROW> m_xrayIpv6Address;
+    NET_LUID m_xrayMtuInterface {};
+    QList<QPair<ADDRESS_FAMILY, ULONG>> m_previousXrayMtus;
     bool m_suspended = false;
     DnsUtilsWindows *m_dnsUtil; 
 };

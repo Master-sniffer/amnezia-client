@@ -592,6 +592,65 @@ bool RouterWin::StopRoutingIpv6()
     return false;
 }
 
+bool RouterWin::clampXrayTunMtus(NET_LUID tun)
+{
+    if (!m_previousXrayMtus.isEmpty()) {
+        return false;
+    }
+
+    m_xrayMtuInterface = tun;
+    for (const auto family : { ADDRESS_FAMILY(AF_INET), ADDRESS_FAMILY(AF_INET6) }) {
+        MIB_IPINTERFACE_ROW row;
+        InitializeIpInterfaceEntry(&row);
+        row.InterfaceLuid = tun;
+        row.Family = family;
+        if (const auto result = GetIpInterfaceEntry(&row); result != NO_ERROR) {
+            qWarning() << "Failed to read Xray Wintun interface MTU" << family << result;
+            return false;
+        }
+        const auto previousMtu = row.NlMtu;
+        row.NlMtu = XrayIpv6RoutePolicy::boundedWindowsTunMtu(previousMtu);
+        if (row.NlMtu == previousMtu) {
+            continue;
+        }
+        if (family == AF_INET) {
+            row.SitePrefixLength = 0;
+        }
+        if (const auto result = SetIpInterfaceEntry(&row); result != NO_ERROR) {
+            qWarning() << "Failed to cap Xray Wintun interface MTU" << family << result;
+            return false;
+        }
+        m_previousXrayMtus.append({ family, previousMtu });
+    }
+    return true;
+}
+
+bool RouterWin::restoreXrayTunMtus()
+{
+    while (!m_previousXrayMtus.isEmpty()) {
+        const auto [family, previousMtu] = m_previousXrayMtus.constLast();
+        MIB_IPINTERFACE_ROW row;
+        InitializeIpInterfaceEntry(&row);
+        row.InterfaceLuid = m_xrayMtuInterface;
+        row.Family = family;
+        auto result = GetIpInterfaceEntry(&row);
+        if (result == NO_ERROR && XrayIpv6RoutePolicy::shouldRestoreWindowsTunMtu(previousMtu, row.NlMtu)) {
+            row.NlMtu = previousMtu;
+            if (family == AF_INET) {
+                row.SitePrefixLength = 0;
+            }
+            result = SetIpInterfaceEntry(&row);
+        }
+        if (!alreadyRemoved(result, m_xrayMtuInterface)) {
+            qWarning() << "Failed to restore Xray Wintun interface MTU" << family << result;
+            return false;
+        }
+        m_previousXrayMtus.removeLast();
+    }
+    m_xrayMtuInterface = {};
+    return true;
+}
+
 bool RouterWin::prepareXrayIpv6(qint64 token, int tunIndex)
 {
     if (token <= 0 || tunIndex <= 0) {
@@ -629,7 +688,14 @@ bool RouterWin::prepareXrayIpv6(qint64 token, int tunIndex)
         }
         m_xrayIpv6Blockers.append(blocker);
     }
-    auto rollback = qScopeGuard([this, token] { disableXrayIpv6(token); });
+    auto rollback = qScopeGuard([this, token] {
+        disableXrayIpv6(token);
+        restoreXrayTunMtus();
+    });
+    if (!clampXrayTunMtus(tunLuid)) {
+        return false;
+    }
+
     MIB_UNICASTIPADDRESS_ROW local {};
     InitializeUnicastIpAddressEntry(&local);
     local.InterfaceLuid = tunLuid;
@@ -718,7 +784,7 @@ bool RouterWin::releaseXrayIpv6(qint64 token)
     if (!XrayIpv6RoutePolicy::owns(token, m_xrayIpv6Token)) {
         return true;
     }
-    if (!disableXrayIpv6(token)) {
+    if (!disableXrayIpv6(token) || !restoreXrayTunMtus()) {
         return false;
     }
     while (!m_xrayIpv6Blockers.isEmpty()) {

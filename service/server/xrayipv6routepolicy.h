@@ -6,6 +6,18 @@
 
 namespace XrayIpv6RoutePolicy
 {
+    inline constexpr quint32 windowsTun2SocksMtu = 1420;
+
+    inline constexpr quint32 boundedWindowsTunMtu(quint32 current)
+    {
+        return current > windowsTun2SocksMtu ? windowsTun2SocksMtu : current;
+    }
+
+    inline constexpr bool shouldRestoreWindowsTunMtu(quint32 original, quint32 current)
+    {
+        return original > windowsTun2SocksMtu && current == windowsTun2SocksMtu;
+    }
+
     inline const QStringList blockedPrefixes { QStringLiteral("2000::/4"), QStringLiteral("3000::/4"),
                                                QStringLiteral("fc00::/7") };
     inline const QStringList tunnelPrefixes { QStringLiteral("2000::/5"), QStringLiteral("2800::/5"),

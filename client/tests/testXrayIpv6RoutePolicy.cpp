@@ -49,6 +49,17 @@ private slots:
         QVERIFY(!canConfigure(8, 9, false));
     }
 
+    void capsWindowsTunMtuWithoutIncreasingIt()
+    {
+        using namespace XrayIpv6RoutePolicy;
+        QCOMPARE(boundedWindowsTunMtu(1280), quint32(1280));
+        QCOMPARE(boundedWindowsTunMtu(1420), quint32(1420));
+        QCOMPARE(boundedWindowsTunMtu(1500), quint32(1420));
+        QVERIFY(shouldRestoreWindowsTunMtu(1500, 1420));
+        QVERIFY(!shouldRestoreWindowsTunMtu(1500, 1280));
+        QVERIFY(!shouldRestoreWindowsTunMtu(1280, 1420));
+    }
+
     void acceptsOnlyConfiguredUnicastPeers()
     {
         using namespace XrayIpv6RoutePolicy;
