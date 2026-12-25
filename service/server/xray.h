@@ -4,6 +4,7 @@
 #include <QString>
 #include <QStringList>
 #ifdef Q_OS_WIN
+    #include "xrayipv6routepolicy.h"
     #include <QByteArray>
     #include <QHostAddress>
     #include <QPair>
@@ -30,7 +31,9 @@ public:
 #ifdef Q_OS_WIN
     bool prepareFullTunnelIpv6(qint64 token, int tunIndex, int uplinkIndex, const QHostAddress &peer);
     bool enableFullTunnelIpv6(qint64 token);
-    bool ownFullTunnelKillSwitch(qint64 token);
+    bool prepareLegacyTunnelIpv6(qint64 token);
+    bool configureTunnelDns(qint64 token, const QList<QHostAddress> &resolvers);
+    bool ownTunnelKillSwitch(qint64 token);
     bool reserveForAppInclude(quint16 port, const QString &username, const QString &password, bool renew = false);
     bool ownsAppInclude(qint64 token, quint16 port, const QString &username, const QString &password,
                         const QHostAddress &peer, const QString &uplink) const;
@@ -49,7 +52,9 @@ private:
     bool prepareAppIncludeSockets(bool ipv6);
     QByteArray m_appIncludeReservation;
     QStringList m_fullTunnelPeerHosts;
-    bool m_fullTunnelKillSwitch = false;
+    bool m_tunnelKillSwitch = false;
+    bool m_tunnelDns = false;
+    XrayIpv6RoutePolicy::TunnelMode m_windowsTunnelMode = XrayIpv6RoutePolicy::TunnelMode::Unset;
     QPair<QString, QHostAddress> m_appIncludePin;
     bool m_appIncludeStartAttempted = false;
     std::atomic<int> m_appIncludeFamily { 0 };

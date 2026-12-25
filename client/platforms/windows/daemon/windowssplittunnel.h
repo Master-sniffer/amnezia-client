@@ -56,6 +56,7 @@ class WindowsSplitTunnel final {
   bool isRunning();
 
   static bool detectConflict();
+  static QString convertPath(const QString &path);
 
   // States for GetState
   enum DRIVER_STATE {
@@ -88,11 +89,6 @@ class WindowsSplitTunnel final {
 
   [[nodiscard]] bool getAddress(int adapterIndex, IN_ADDR* out_ipv4,
                                 IN6_ADDR* out_ipv6);
-  // Collects info about an Opened Process
-
-  // Converts a path to a Dos Path:
-  // e.g C:/a.exe -> /harddisk0/a.exe
-  QString convertPath(const QString& path);
 };
 
 #endif  // WINDOWSSPLITTUNNEL_H

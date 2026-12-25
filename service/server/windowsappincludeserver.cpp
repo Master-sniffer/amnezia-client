@@ -4,56 +4,19 @@
 
 #include "core/utils/errorCodes.h"
 #include "killswitch.h"
+#include "platforms/windows/daemon/windowsdirect.h"
 #include "windows_app_include_ipc.h"
 #include "windowsappincludeprofile.h"
 #include "windowsappincludeserver.h"
 #include "xray.h"
 
-#include <QCoreApplication>
-#include <QDir>
-#include <QFileInfo>
 #include <QLocalSocket>
 
 #include <utility>
 
-namespace
-{
-    bool installedUnderProgramFiles()
-    {
-        const auto directory = QFileInfo(QCoreApplication::applicationDirPath()).canonicalFilePath();
-        const auto programFiles = QFileInfo(qEnvironmentVariable("ProgramFiles")).canonicalFilePath();
-        return !directory.isEmpty() && !programFiles.isEmpty()
-                && directory.startsWith(programFiles + QLatin1Char('/'), Qt::CaseInsensitive);
-    }
-
-    bool installedClient(QLocalSocket &socket)
-    {
-        ULONG pid = 0;
-        if (!GetNamedPipeClientProcessId(reinterpret_cast<HANDLE>(socket.socketDescriptor()), &pid) || pid == 0) {
-            return false;
-        }
-        const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
-        if (!process) {
-            return false;
-        }
-        wchar_t path[32768] {};
-        DWORD length = sizeof(path) / sizeof(*path);
-        const bool hasImage = QueryFullProcessImageNameW(process, 0, path, &length);
-        CloseHandle(process);
-        if (!hasImage) {
-            return false;
-        }
-        const auto expected =
-                QFileInfo(QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("AmneziaVPN.exe")))
-                        .canonicalFilePath();
-        const auto actual = QFileInfo(QString::fromWCharArray(path, length)).canonicalFilePath();
-        return !expected.isEmpty() && expected.compare(actual, Qt::CaseInsensitive) == 0;
-    }
-}
-
 WindowsAppIncludeServer::WindowsAppIncludeServer(QObject *parent) : WindowsAppIncludeInterfaceSource(parent)
 {
-    if (!installedUnderProgramFiles()) {
+    if (!WindowsDirect::installedUnderProgramFiles()) {
         return;
     }
     connect(&m_session, &WindowsAppInclude::stateChanged, this,
@@ -62,7 +25,7 @@ WindowsAppIncludeServer::WindowsAppIncludeServer(QObject *parent) : WindowsAppIn
             });
     connect(&m_listener, &QLocalServer::newConnection, this, [this] {
         while (auto *socket = m_listener.nextPendingConnection()) {
-            if (!installedClient(*socket)) {
+            if (!WindowsDirect::installedClient(*socket)) {
                 socket->abort();
                 socket->deleteLater();
                 continue;

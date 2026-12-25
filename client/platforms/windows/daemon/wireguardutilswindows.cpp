@@ -10,7 +10,9 @@
 #include <winsock2.h>
 #include <ws2ipdef.h>
 
+#include <QDeadlineTimer>
 #include <QFileInfo>
+#include <QThread>
 
 #include "leakdetector.h"
 #include "logger.h"
@@ -116,11 +118,20 @@ bool WireguardUtilsWindows::addInterface(const InterfaceConfig& config) {
   }
 
   // Determine the interface LUID
-  NET_LUID luid;
-  QString ifAlias = interfaceName();
-  DWORD result = ConvertInterfaceAliasToLuid((wchar_t*)ifAlias.utf16(), &luid);
+  NET_LUID luid {};
+  const auto ifAlias = interfaceName();
+  const auto *alias = reinterpret_cast<LPCWSTR>(ifAlias.utf16());
+  DWORD result = ConvertInterfaceAliasToLuid(alias, &luid);
+  if (result != NO_ERROR && !config.m_vpnDisabledApps.isEmpty()) {
+      QDeadlineTimer deadline(2000);
+      while (!deadline.hasExpired() && result != NO_ERROR && m_tunnel.isRunning()) {
+          QThread::msleep(25);
+          result = ConvertInterfaceAliasToLuid(alias, &luid);
+      }
+  }
   if (result != 0) {
     logger.error() << "Failed to lookup LUID:" << result;
+    m_tunnel.stop();
     return false;
   }
   m_luid = luid.Value;
@@ -246,7 +257,7 @@ void WireguardUtilsWindows::buildMibForwardRow(const IPAddress& prefix,
   entry->ValidLifetime = 0xffffffff;
   entry->PreferredLifetime = 0xffffffff;
   entry->Metric = 0;
-  entry->Protocol = MIB_IPPROTO_NETMGMT;
+  entry->Protocol = static_cast<NL_ROUTE_PROTOCOL>(MIB_IPPROTO_NETMGMT);
   entry->Loopback = false;
   entry->AutoconfigureAddress = false;
   entry->Publish = false;

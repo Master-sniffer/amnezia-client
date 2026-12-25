@@ -4,6 +4,7 @@
 #include <QDebug>
 #include <QFileInfo>
 #include <QHostAddress>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QLocalServer>
 #include <QLocalSocket>
@@ -20,11 +21,12 @@
 #include "xray.h"
 
 #ifdef Q_OS_WIN
+    #include "core/utils/constants/configKeys.h"
+    #include "platforms/windows/daemon/windowsdirect.h"
     #include "tapcontroller_win.h"
 #endif
 
-
-IpcServer::IpcServer(QObject *parent) : IpcInterfaceSource(parent)
+IpcServer::IpcServer(QObject *parent, Client client) : IpcInterfaceSource(parent), m_client(client)
 {
     connect(&m_pingHelper, &PingHelper::connectionLose, this, &IpcServer::connectionLose);
 }
@@ -269,13 +271,24 @@ bool IpcServer::disableAllTraffic()
     return KillSwitch::instance()->disableAllTraffic();
 }
 
+bool IpcServer::permitsDirect(const QJsonObject &config) const
+{
+#ifdef Q_OS_WIN
+    return m_client == Client::Installed || config.value(amnezia::configKey::splitTunnelApps).toArray().isEmpty()
+            || !WindowsDirect::installedUnderProgramFiles();
+#else
+    Q_UNUSED(config)
+    return true;
+#endif
+}
+
 bool IpcServer::enableKillSwitch(const QJsonObject &configStr, int vpnAdapterIndex)
 {
 #ifdef MZ_DEBUG
     qDebug() << "IpcServer::enableKillSwitch";
 #endif
 
-    return KillSwitch::instance()->enableKillSwitch(configStr, vpnAdapterIndex);
+    return permitsDirect(configStr) && KillSwitch::instance()->enableKillSwitch(configStr, vpnAdapterIndex);
 }
 
 bool IpcServer::disableKillSwitch()
@@ -293,7 +306,7 @@ bool IpcServer::enablePeerTraffic(const QJsonObject &configStr)
     qDebug() << "IpcServer::enablePeerTraffic";
 #endif
 
-    return KillSwitch::instance()->enablePeerTraffic(configStr);
+    return permitsDirect(configStr) && KillSwitch::instance()->enablePeerTraffic(configStr);
 }
 
 bool IpcServer::refreshKillSwitch(bool enabled)

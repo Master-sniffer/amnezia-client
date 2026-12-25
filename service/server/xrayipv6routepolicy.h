@@ -6,6 +6,17 @@
 
 namespace XrayIpv6RoutePolicy
 {
+    enum class TunnelMode {
+        Unset,
+        Legacy,
+        Full
+    };
+
+    inline constexpr bool canPrepareMode(TunnelMode existing, TunnelMode requested)
+    {
+        return requested != TunnelMode::Unset && (existing == TunnelMode::Unset || existing == requested);
+    }
+
     inline constexpr quint32 windowsTun2SocksMtu = 1420;
 
     inline constexpr quint32 boundedWindowsTunMtu(quint32 current)

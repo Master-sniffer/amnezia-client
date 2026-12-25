@@ -16,7 +16,11 @@
 class IpcServer : public IpcInterfaceSource
 {
 public:
-    explicit IpcServer(QObject *parent = nullptr);
+    enum class Client {
+        Standard,
+        Installed
+    };
+    explicit IpcServer(QObject *parent = nullptr, Client client = Client::Standard);
     virtual int createPrivilegedProcess() override;
 
     virtual int routeAddList(const QString &gw, const QStringList &ips) override;
@@ -52,7 +56,9 @@ public:
     virtual bool stopNetworkCheck() override;
 
 private:
-    int m_localpid = 0;
+    bool permitsDirect(const QJsonObject &config) const;
+    const Client m_client;
+    inline static int m_localpid = 0;
 
     struct ProcessDescriptor {
         ProcessDescriptor (QObject *parent = nullptr) {

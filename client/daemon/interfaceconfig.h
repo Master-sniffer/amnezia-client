@@ -42,6 +42,7 @@ class InterfaceConfig {
   QStringList m_vpnDisabledApps;
 #ifdef Q_OS_WIN
   qint64 m_xrayOwnerToken = 0;
+  bool m_xrayFullTunnel = false;
 #endif
   QStringList m_allowedDnsServers;
   bool m_killSwitchEnabled;

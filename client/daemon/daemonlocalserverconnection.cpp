@@ -10,6 +10,9 @@
 #include <QLocalSocket>
 
 #include "daemon.h"
+#ifdef Q_OS_WIN
+    #include "platforms/windows/daemon/windowsdirect.h"
+#endif
 #include "leakdetector.h"
 #include "logger.h"
 
@@ -111,6 +114,13 @@ void DaemonLocalServerConnection::parseCommand(const QByteArray& data) {
       return;
     }
 
+#ifdef Q_OS_WIN
+    if (!config.m_vpnDisabledApps.isEmpty() && WindowsDirect::installedUnderProgramFiles()
+        && !WindowsDirect::installedClient(*m_socket)) {
+        emit disconnected();
+        return;
+    }
+#endif
     if (!Daemon::instance()->activate(config)) {
       logger.error() << "Failed to activate the interface";
       emit disconnected();

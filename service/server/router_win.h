@@ -46,6 +46,7 @@ public:
 
     bool StartRoutingIpv6();
     bool StopRoutingIpv6();
+    bool blockXrayIpv6(qint64 token);
     bool prepareXrayIpv6(qint64 token, int tunIndex);
     bool enableXrayIpv6(qint64 token);
     bool disableXrayIpv6(qint64 token);

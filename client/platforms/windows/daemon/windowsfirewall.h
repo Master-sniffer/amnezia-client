@@ -40,6 +40,8 @@ class WindowsFirewall final : public QObject {
   ~WindowsFirewall() override;
 
   bool enableInterface(int vpnAdapterIndex);
+  bool allowDirectRelay(const QString &program, quint64 uplink);
+  bool stopDirectRelay();
   void startGatewayDiscovery(int adapterIndex, const QString &peer);
   void stopGatewayDiscovery();
   bool enableLanBypass(const QList<IPAddress>& ranges);
@@ -55,6 +57,7 @@ class WindowsFirewall final : public QObject {
   void updateGatewayDiscovery(quint64 interfaceLuid);
   bool clearGatewayRules();
   HANDLE m_sessionHandle;
+  HANDLE m_directSession = nullptr;
   HANDLE m_gatewaySession = nullptr;
   HANDLE m_gatewayWatch = nullptr;
   QWinEventNotifier *m_gatewayNotifier = nullptr;

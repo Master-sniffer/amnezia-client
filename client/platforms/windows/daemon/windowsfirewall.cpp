@@ -4,21 +4,22 @@
 
 #include "windowsfirewall.h"
 
+#include "winsock.h"
+#include <Ws2tcpip.h>
+#include <algorithm>
 #include <comdef.h>
 #include <fwpmu.h>
 #include <guiddef.h>
 #include <initguid.h>
+#include <iphlpapi.h>
+#include <iterator>
 #include <netfw.h>
+#include <optional>
 #include <qaccessible.h>
 #include <qassert.h>
+#include <sddl.h>
 #include <stdio.h>
 #include <windows.h>
-#include <Ws2tcpip.h>
-#include <iphlpapi.h>
-#include <algorithm>
-#include <iterator>
-#include <optional>
-#include "winsock.h"
 
 #include <QApplication>
 #include <QFileInfo>
@@ -143,6 +144,7 @@ WindowsFirewall::WindowsFirewall(HANDLE session, QObject* parent)
 }
 
 WindowsFirewall::~WindowsFirewall() {
+    stopDirectRelay();
     stopGatewayDiscovery();
   MZ_COUNT_DTOR(WindowsFirewall);
   if (m_sessionHandle != INVALID_HANDLE_VALUE) {
@@ -674,6 +676,87 @@ void WindowsFirewall::stopGatewayDiscovery()
         }
     }
     clearGatewayRules();
+}
+
+bool WindowsFirewall::allowDirectRelay(const QString &program, quint64 uplink)
+{
+    if (m_directSession || !uplink || KillSwitch::instance()->isStrictKillSwitchEnabled()) {
+        return false;
+    }
+    FWP_BYTE_BLOB *app = nullptr;
+    if (FwpmGetAppIdFromFileName0(reinterpret_cast<LPCWSTR>(program.utf16()), &app) != ERROR_SUCCESS) {
+        return false;
+    }
+    const auto freeApp = qScopeGuard([&] { FwpmFreeMemory0(reinterpret_cast<void **>(&app)); });
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    ULONG size = 0;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;0x1;;;SY)", SDDL_REVISION_1, &descriptor, &size)) {
+        return false;
+    }
+    const auto freeDescriptor = qScopeGuard([&] { LocalFree(descriptor); });
+    FWP_BYTE_BLOB system { size, static_cast<UINT8 *>(descriptor) };
+    FWPM_FILTER_CONDITION0 conditions[4] {};
+    conditions[0].fieldKey = FWPM_CONDITION_ALE_APP_ID;
+    conditions[0].conditionValue.type = FWP_BYTE_BLOB_TYPE;
+    conditions[0].conditionValue.byteBlob = app;
+    conditions[1].fieldKey = FWPM_CONDITION_ALE_USER_ID;
+    conditions[1].conditionValue.type = FWP_SECURITY_DESCRIPTOR_TYPE;
+    conditions[1].conditionValue.sd = &system;
+    conditions[2].fieldKey = FWPM_CONDITION_IP_LOCAL_INTERFACE;
+    conditions[2].conditionValue.type = FWP_UINT64;
+    conditions[2].conditionValue.uint64 = &uplink;
+    conditions[3].fieldKey = FWPM_CONDITION_IP_PROTOCOL;
+    conditions[3].conditionValue.type = FWP_UINT8;
+
+    FWPM_SESSION0 session {};
+    session.flags = FWPM_SESSION_FLAG_DYNAMIC;
+    HANDLE engine = nullptr;
+    if (FwpmEngineOpen0(nullptr, RPC_C_AUTHN_WINNT, nullptr, &session, &engine) != ERROR_SUCCESS) {
+        return false;
+    }
+    auto close = qScopeGuard([&] { FwpmEngineClose0(engine); });
+    if (FwpmTransactionBegin0(engine, 0) != ERROR_SUCCESS) {
+        return false;
+    }
+    auto abort = qScopeGuard([&] { FwpmTransactionAbort0(engine); });
+    wchar_t name[] = L"AmneziaVPN Directly";
+    FWPM_FILTER0 filter {};
+    filter.displayData.name = name;
+    filter.action.type = FWP_ACTION_PERMIT;
+    filter.subLayerKey = ST_FW_WINFW_BASELINE_SUBLAYER_KEY;
+    filter.weight.type = FWP_UINT8;
+    filter.weight.uint8 = LOW_WEIGHT + 1;
+    filter.numFilterConditions = std::size(conditions);
+    filter.filterCondition = conditions;
+    for (const auto &layer : { FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWPM_LAYER_ALE_AUTH_CONNECT_V6 }) {
+        filter.layerKey = layer;
+        for (const auto protocol : { IPPROTO_TCP, IPPROTO_UDP }) {
+            conditions[3].conditionValue.uint8 = static_cast<UINT8>(protocol);
+            if (FwpmFilterAdd0(engine, &filter, nullptr, nullptr) != ERROR_SUCCESS) {
+                return false;
+            }
+        }
+    }
+    if (FwpmTransactionCommit0(engine) != ERROR_SUCCESS) {
+        return false;
+    }
+    abort.dismiss();
+    m_directSession = engine;
+    close.dismiss();
+    return true;
+}
+
+bool WindowsFirewall::stopDirectRelay()
+{
+    if (m_directSession) {
+        const auto result = FwpmEngineClose0(m_directSession);
+        if (result != ERROR_SUCCESS) {
+            logger.error() << "Failed to close Directly firewall session" << result;
+            return false;
+        }
+    }
+    m_directSession = nullptr;
+    return true;
 }
 
 bool WindowsFirewall::clearGatewayRules()

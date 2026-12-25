@@ -5,9 +5,11 @@
 #include "windowsdaemon.h"
 
 #include <Windows.h>
+#include <iphlpapi.h>
 #include <qassert.h>
 
 #include <QCoreApplication>
+#include <QDir>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonValue>
@@ -25,6 +27,9 @@
 #include "windowsfirewall.h"
 
 #include "core/utils/networkUtilities.h"
+#include "core/utils/utilities.h"
+#include "killswitch.h"
+#include "windowsdirect.h"
 
 namespace {
 Logger logger("WindowsDaemon");
@@ -46,6 +51,9 @@ WindowsDaemon::WindowsDaemon() : Daemon(nullptr) {
 }
 
 WindowsDaemon::~WindowsDaemon() {
+    if (m_firewallManager) {
+        stopSplitTunnel();
+    }
   MZ_COUNT_DTOR(WindowsDaemon);
   logger.debug() << "Daemon released";
 }
@@ -66,35 +74,110 @@ void WindowsDaemon::prepareActivation(const InterfaceConfig& config, int inetAda
   }
 }
 
-bool WindowsDaemon::activateSplitTunnel(const InterfaceConfig &config, int vpnAdapterIndex)
+bool WindowsDaemon::startDirectRelay(const InterfaceConfig &config, int vpnAdapterIndex)
 {
-    m_splitTunnelXrayOwner = 0;
-    m_firewallManager->stopGatewayDiscovery();
-    if (config.m_vpnDisabledApps.isEmpty()) {
-        if (m_splitTunnelManager) {
-            m_splitTunnelManager->stop();
-        }
-        return true;
-    }
-    if (!m_splitTunnelManager) {
-        logger.error() << "Split tunnel manager is not initialized";
-        emit backendFailure(DaemonError::ERROR_SPLIT_TUNNEL_INIT_FAILURE);
+    NET_LUID tunnel {};
+    NET_LUID uplink {};
+    const auto name = config.m_xrayFullTunnel ? QStringLiteral("tun2") : m_wgutils->interfaceName();
+    if (m_inetAdapterIndex <= 0 || ConvertInterfaceIndexToLuid(m_inetAdapterIndex, &uplink) != NO_ERROR
+        || ConvertInterfaceAliasToLuid(reinterpret_cast<LPCWSTR>(name.utf16()), &tunnel) != NO_ERROR
+        || tunnel.Value == uplink.Value) {
         return false;
     }
-    if (!m_splitTunnelManager->start(m_inetAdapterIndex, vpnAdapterIndex)) {
-        logger.error() << "Failed to start split tunnel";
+    if (config.m_xrayFullTunnel) {
+        NET_LUID requested {};
+        if (vpnAdapterIndex <= 0 || ConvertInterfaceIndexToLuid(vpnAdapterIndex, &requested) != NO_ERROR
+            || requested.Value != tunnel.Value) {
+            return false;
+        }
+    }
+    const QString program = config.m_xrayFullTunnel ? Utils::tun2socksPath() : QCoreApplication::applicationFilePath();
+    if (config.m_killSwitchEnabled
+        && !m_firewallManager->allowDirectRelay(QDir::toNativeSeparators(program), uplink.Value)) {
+        return false;
+    }
+    m_direct = WindowsDirect::Session::start(tunnel.Value, uplink.Value, program, config.m_vpnDisabledApps);
+    if (!m_direct) {
+        m_firewallManager->stopDirectRelay();
+        return false;
+    }
+    connect(&m_direct->socket, &QLocalSocket::disconnected, this, [this] {
+        m_firewallManager->stopDirectRelay();
+        m_firewallManager->stopGatewayDiscovery();
+        emit backendFailure(DaemonError::ERROR_SPLIT_TUNNEL_START_FAILURE);
+    });
+    if (!m_direct->isConnected()) {
+        revokeDirect();
+        return false;
+    }
+    return true;
+}
+
+bool WindowsDaemon::revokeDirect()
+{
+    if (!m_direct) {
+        return m_firewallManager->stopDirectRelay();
+    }
+    disconnect(&m_direct->socket, nullptr, this, nullptr);
+    const bool stopped = m_direct->stop();
+    const bool rulesRemoved = m_firewallManager->stopDirectRelay();
+    if (stopped) {
+        m_direct.reset();
+        m_firewallManager->stopGatewayDiscovery();
+    }
+    return stopped && rulesRemoved;
+}
+
+bool WindowsDaemon::stopSplitTunnel()
+{
+    if (!revokeDirect()) {
+        return false;
+    }
+    m_firewallManager->stopGatewayDiscovery();
+    if (m_splitTunnelManager && m_splitTunnelManager->isRunning()) {
         m_splitTunnelManager->stop();
+        if (m_splitTunnelManager->isRunning()) {
+            return false;
+        }
+    }
+    m_splitTunnelXrayOwner = 0;
+    return true;
+}
+
+bool WindowsDaemon::activateSplitTunnel(const InterfaceConfig &config, int vpnAdapterIndex)
+{
+    return applySplitTunnel(config, vpnAdapterIndex, config.m_xrayFullTunnel);
+}
+
+bool WindowsDaemon::applySplitTunnel(const InterfaceConfig &config, int vpnAdapterIndex, bool wintun)
+{
+    if (!stopSplitTunnel()) {
         emit backendFailure(DaemonError::ERROR_SPLIT_TUNNEL_START_FAILURE);
         return false;
     }
-    if (!m_splitTunnelManager->excludeApps(config.m_vpnDisabledApps)) {
-        logger.error() << "Failed to apply split tunnel app exclusions";
-        m_splitTunnelManager->stop();
-        emit backendFailure(DaemonError::ERROR_SPLIT_TUNNEL_EXCLUDE_FAILURE);
-        return false;
+    if (config.m_vpnDisabledApps.isEmpty()) {
+        return true;
     }
-    if (!m_splitTunnelManager->isRunning()) {
-        logger.error() << "Split tunnel did not reach running state";
+#if defined(Q_PROCESSOR_X86_64)
+    const bool useRelay = wintun && WindowsDirect::installedUnderProgramFiles()
+            && !KillSwitch::instance()->isStrictKillSwitchEnabled();
+#else
+    Q_UNUSED(wintun)
+    constexpr bool useRelay = false;
+#endif
+    if (useRelay) {
+        if (!startDirectRelay(config, vpnAdapterIndex)) {
+            logger.error() << "Failed to activate Directly on Wintun";
+            emit backendFailure(DaemonError::ERROR_SPLIT_TUNNEL_START_FAILURE);
+            return false;
+        }
+    } else if (!m_splitTunnelManager) {
+        logger.error() << "Split tunnel manager is not initialized";
+        emit backendFailure(DaemonError::ERROR_SPLIT_TUNNEL_INIT_FAILURE);
+        return false;
+    } else if (!m_splitTunnelManager->start(m_inetAdapterIndex, vpnAdapterIndex)
+               || !m_splitTunnelManager->excludeApps(config.m_vpnDisabledApps) || !m_splitTunnelManager->isRunning()) {
+        logger.error() << "Failed to activate split tunnel driver";
         m_splitTunnelManager->stop();
         emit backendFailure(DaemonError::ERROR_SPLIT_TUNNEL_START_FAILURE);
         return false;
@@ -104,26 +187,14 @@ bool WindowsDaemon::activateSplitTunnel(const InterfaceConfig &config, int vpnAd
     return true;
 }
 
-void WindowsDaemon::releaseXraySplitTunnel(qint64 ownerToken)
+bool WindowsDaemon::releaseXraySplitTunnel(qint64 ownerToken)
 {
-    if (ownerToken != 0 && ownerToken == m_splitTunnelXrayOwner) {
-        m_splitTunnelXrayOwner = 0;
-        m_firewallManager->stopGatewayDiscovery();
-        m_splitTunnelManager->stop();
-    }
+    return ownerToken == 0 || ownerToken != m_splitTunnelXrayOwner || stopSplitTunnel();
 }
 
 bool WindowsDaemon::run(Op op, const InterfaceConfig &config)
 {
-    if (op != Down) {
-        return activateSplitTunnel(config);
-    }
-    m_splitTunnelXrayOwner = 0;
-    m_firewallManager->stopGatewayDiscovery();
-    if (m_splitTunnelManager) {
-        m_splitTunnelManager->stop();
-    }
-    return true;
+    return op == Down ? stopSplitTunnel() : applySplitTunnel(config, 0, true);
 }
 
 void WindowsDaemon::monitorBackendFailure() {

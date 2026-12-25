@@ -651,6 +651,34 @@ bool RouterWin::restoreXrayTunMtus()
     return true;
 }
 
+bool RouterWin::blockXrayIpv6(qint64 token)
+{
+    if (token <= 0) {
+        return false;
+    }
+    if (m_xrayIpv6Token != 0) {
+        return XrayIpv6RoutePolicy::owns(token, m_xrayIpv6Token)
+                && m_xrayIpv6Blockers.size() == XrayIpv6RoutePolicy::blockedPrefixes.size();
+    }
+
+    const auto loopback = findLoopbackIface();
+    NET_LUID loopbackLuid {};
+    if (!loopback.isValid() || ConvertInterfaceIndexToLuid(loopback.index(), &loopbackLuid) != NO_ERROR) {
+        return false;
+    }
+
+    m_xrayIpv6Token = token;
+    for (const auto &subnet : XrayIpv6RoutePolicy::blockedPrefixes) {
+        const auto blocker = ipv6Route(loopbackLuid, subnet);
+        if (const auto status = CreateIpForwardEntry2(&blocker); status != NO_ERROR) {
+            qWarning() << "Failed to install Xray IPv6 loopback route" << subnet << status;
+            return false;
+        }
+        m_xrayIpv6Blockers.append(blocker);
+    }
+    return true;
+}
+
 bool RouterWin::prepareXrayIpv6(qint64 token, int tunIndex)
 {
     if (token <= 0 || tunIndex <= 0) {
@@ -673,20 +701,8 @@ bool RouterWin::prepareXrayIpv6(qint64 token, int tunIndex)
         return XrayIpv6RoutePolicy::owns(token, m_xrayIpv6Token) && m_xrayIpv6Address.has_value();
     }
 
-    const auto loopback = findLoopbackIface();
-    NET_LUID loopbackLuid {};
-    if (!loopback.isValid() || ConvertInterfaceIndexToLuid(loopback.index(), &loopbackLuid) != NO_ERROR) {
+    if (!blockXrayIpv6(token)) {
         return false;
-    }
-
-    m_xrayIpv6Token = token;
-    for (const auto &subnet : XrayIpv6RoutePolicy::blockedPrefixes) {
-        const auto blocker = ipv6Route(loopbackLuid, subnet);
-        if (const auto status = CreateIpForwardEntry2(&blocker); status != NO_ERROR) {
-            qWarning() << "Failed to install Xray IPv6 loopback route" << subnet << status;
-            return false;
-        }
-        m_xrayIpv6Blockers.append(blocker);
     }
     auto rollback = qScopeGuard([this, token] {
         disableXrayIpv6(token);

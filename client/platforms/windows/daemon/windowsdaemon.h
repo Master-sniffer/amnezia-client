@@ -16,6 +16,11 @@
 
 #define TUNNEL_SERVICE_NAME L"AmneziaWGTunnel$AmneziaVPN"
 
+namespace WindowsDirect
+{
+    class Session;
+}
+
 class WindowsDaemon final : public Daemon {
   Q_DISABLE_COPY_MOVE(WindowsDaemon)
 
@@ -26,17 +31,21 @@ class WindowsDaemon final : public Daemon {
   static WindowsDaemon *instance();
   void prepareActivation(const InterfaceConfig& config, int inetAdapterIndex = 0) override;
   bool activateSplitTunnel(const InterfaceConfig &config, int vpnAdapterIndex = 0) override;
-  void releaseXraySplitTunnel(qint64 ownerToken);
+  bool releaseXraySplitTunnel(qint64 ownerToken);
+  bool revokeDirect();
 
- protected:
+  protected:
   bool run(Op op, const InterfaceConfig& config) override;
   WireguardUtils* wgutils() const override { return m_wgutils.get(); }
   DnsUtils* dnsutils() override { return m_dnsutils; }
 
  private:
   void monitorBackendFailure();
+  bool applySplitTunnel(const InterfaceConfig &config, int vpnAdapterIndex, bool wintun);
+  bool stopSplitTunnel();
+  bool startDirectRelay(const InterfaceConfig &config, int vpnAdapterIndex);
 
- private:
+  private:
   enum State {
     Active,
     Inactive,
@@ -48,6 +57,7 @@ class WindowsDaemon final : public Daemon {
   std::unique_ptr<WireguardUtilsWindows> m_wgutils;
   DnsUtilsWindows* m_dnsutils = nullptr;
   std::unique_ptr<WindowsSplitTunnel> m_splitTunnelManager;
+  std::unique_ptr<WindowsDirect::Session> m_direct;
   QPointer<WindowsFirewall> m_firewallManager;
 };
 

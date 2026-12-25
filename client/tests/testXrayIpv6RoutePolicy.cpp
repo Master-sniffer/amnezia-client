@@ -27,10 +27,10 @@ private slots:
         }
 
         for (const auto &route : tunnelPrefixes) {
-            const auto [address, length] = QHostAddress::parseSubnet(route);
-            QVERIFY(std::any_of(blockedPrefixes.cbegin(), blockedPrefixes.cend(), [&](const QString &cidr) {
+            const auto subnet = QHostAddress::parseSubnet(route);
+            QVERIFY(std::any_of(blockedPrefixes.cbegin(), blockedPrefixes.cend(), [&subnet](const QString &cidr) {
                 const auto parent = QHostAddress::parseSubnet(cidr);
-                return length == parent.second + 1 && address.isInSubnet(parent);
+                return subnet.second == parent.second + 1 && subnet.first.isInSubnet(parent);
             }));
         }
     }
@@ -47,6 +47,18 @@ private slots:
         QVERIFY(canConfigure(9, 9, false));
         QVERIFY(!canConfigure(9, 9, true));
         QVERIFY(!canConfigure(8, 9, false));
+    }
+
+    void cannotMixLegacyAndFullModesUnderOneOwner()
+    {
+        using namespace XrayIpv6RoutePolicy;
+        QVERIFY(canPrepareMode(TunnelMode::Unset, TunnelMode::Legacy));
+        QVERIFY(canPrepareMode(TunnelMode::Unset, TunnelMode::Full));
+        QVERIFY(canPrepareMode(TunnelMode::Legacy, TunnelMode::Legacy));
+        QVERIFY(canPrepareMode(TunnelMode::Full, TunnelMode::Full));
+        QVERIFY(!canPrepareMode(TunnelMode::Legacy, TunnelMode::Full));
+        QVERIFY(!canPrepareMode(TunnelMode::Full, TunnelMode::Legacy));
+        QVERIFY(!canPrepareMode(TunnelMode::Full, TunnelMode::Unset));
     }
 
     void capsWindowsTunMtuWithoutIncreasingIt()

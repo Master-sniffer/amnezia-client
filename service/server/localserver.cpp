@@ -17,15 +17,22 @@
 #endif
 
 #ifdef Q_OS_WIN
+    #include "platforms/windows/daemon/windowsdirect.h"
     #include "tapcontroller_win.h"
+    #include "xray.h"
 #endif
 
 namespace {
 Logger logger("WgDaemonServer");
 }
 
-LocalServer::LocalServer(QObject *parent) : QObject(parent),
-    m_ipcServer(this)
+LocalServer::LocalServer(QObject *parent)
+    : QObject(parent),
+      m_standard(this)
+#ifdef Q_OS_WIN
+      ,
+      m_installed(this, IpcServer::Client::Installed)
+#endif
 {
     // Create the server and listen outside of QtRO
     m_server = QSharedPointer<QLocalServer>(new QLocalServer(this));
@@ -35,9 +42,14 @@ LocalServer::LocalServer(QObject *parent) : QObject(parent),
         while (auto *socket = m_server->nextPendingConnection()) {
             qDebug() << "LocalServer new connection";
             connect(socket, &QLocalSocket::disconnected, socket, &QObject::deleteLater);
-            m_serverNode.addHostSideConnection(socket);
-            if (!m_isRemotingEnabled) {
-                m_isRemotingEnabled = m_serverNode.enableRemoting(&m_ipcServer);
+#ifdef Q_OS_WIN
+            auto &channel = WindowsDirect::installedClient(*socket) ? m_installed : m_standard;
+#else
+            auto &channel = m_standard;
+#endif
+            channel.node.addHostSideConnection(socket);
+            if (!channel.enabled) {
+                channel.enabled = channel.node.enableRemoting(&channel.server);
             }
         }
     });
@@ -54,8 +66,14 @@ LocalServer::LocalServer(QObject *parent) : QObject(parent),
     }
 
     m_networkWatcher.initialize();
-    connect(&m_networkWatcher, &NetworkWatcher::networkChanged, &m_ipcServer, &IpcServer::networkChanged);
-    connect(&m_networkWatcher, &NetworkWatcher::wakeup, &m_ipcServer, &IpcServer::wakeup);
+    const auto notify = [this](IpcServer &server) {
+        connect(&m_networkWatcher, &NetworkWatcher::networkChanged, &server, &IpcServer::networkChanged);
+        connect(&m_networkWatcher, &NetworkWatcher::wakeup, &server, &IpcServer::wakeup);
+    };
+    notify(m_standard.server);
+#ifdef Q_OS_WIN
+    notify(m_installed.server);
+#endif
     KillSwitch::instance()->init();
 
 #ifdef Q_OS_LINUX
@@ -85,6 +103,9 @@ LocalServer::~LocalServer()
 #endif
 #ifdef Q_OS_WIN
     if (m_windowsDaemonReady) {
+        if (!Xray::getInstance().stopAny()) {
+            qWarning() << "Failed to release Xray routes on service shutdown";
+        }
         daemon.deactivate();
     }
 #endif

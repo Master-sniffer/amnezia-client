@@ -24,6 +24,9 @@ public:
 private:
     ErrorCode setupRouting();
     ErrorCode startTun2Socks();
+#ifdef Q_OS_WIN
+    bool stopWindowsOwner();
+#endif
 
     QJsonObject m_xrayConfig;
     amnezia::RouteMode m_routeMode;
@@ -36,6 +39,10 @@ private:
 
     QSharedPointer<IpcProcessInterfaceReplica> m_tun2socksProcess;
     int m_tun2socksRetryCount = 0;
+#ifdef Q_OS_WIN
+    quint64 m_tun2socksGeneration = 0;
+    bool m_routingStarted = false;
+#endif
     static constexpr int maxTun2SocksRetries = 5;
     static constexpr int tun2socksRetryDelayMs = 400;
 

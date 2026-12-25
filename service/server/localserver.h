@@ -41,9 +41,20 @@ public:
     explicit LocalServer(QObject* parent = nullptr);
     ~LocalServer();
     QSharedPointer<QLocalServer> m_server;
-    IpcServer m_ipcServer;
-    QRemoteObjectHost m_serverNode;
-    bool m_isRemotingEnabled = false;
+    struct Channel
+    {
+        explicit Channel(QObject *parent, IpcServer::Client client = IpcServer::Client::Standard)
+            : server(parent, client)
+        {
+        }
+        IpcServer server;
+        QRemoteObjectHost node;
+        bool enabled = false;
+    };
+    Channel m_standard;
+#ifdef Q_OS_WIN
+    Channel m_installed;
+#endif
 
     NetworkWatcher m_networkWatcher;
 #ifdef Q_OS_LINUX

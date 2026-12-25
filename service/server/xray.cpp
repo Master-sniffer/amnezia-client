@@ -185,6 +185,11 @@ qint64 Xray::start(const QString &cfg)
     }
 
     if (!startXray(cfg)) {
+#ifdef Q_OS_WIN
+        if (m_appIncludeReservation.isEmpty()) {
+            stopXray();
+        }
+#endif
         return 0;
     }
 
@@ -223,21 +228,26 @@ bool Xray::stopAny()
 
 #ifdef Q_OS_WIN
     const auto ownerToken = m_currentToken;
-    if (!RouterWin::Instance().disableXrayIpv6(ownerToken)) {
+    if (!WindowsDaemon::instance()->releaseXraySplitTunnel(ownerToken)
+        || !RouterWin::Instance().disableXrayIpv6(ownerToken)) {
         return false;
     }
     if (!stopXray()) {
         return false;
     }
-    WindowsDaemon::instance()->releaseXraySplitTunnel(ownerToken);
-    if (m_fullTunnelKillSwitch && !KillSwitch::instance()->disableKillSwitch()) {
+    if (m_tunnelDns && !RouterWin::Instance().restoreResolvers()) {
         return false;
     }
-    m_fullTunnelKillSwitch = false;
+    m_tunnelDns = false;
+    if (m_tunnelKillSwitch && !KillSwitch::instance()->disableKillSwitch()) {
+        return false;
+    }
+    m_tunnelKillSwitch = false;
     if (!RouterWin::Instance().releaseXrayIpv6(ownerToken)) {
         return false;
     }
     m_fullTunnelPeerHosts.clear();
+    m_windowsTunnelMode = XrayIpv6RoutePolicy::TunnelMode::Unset;
     m_currentToken = 0;
     return true;
 #else
@@ -255,6 +265,7 @@ qint64 Xray::currentToken() const
 bool Xray::prepareFullTunnelIpv6(qint64 token, int tunIndex, int uplinkIndex, const QHostAddress &peer)
 {
     if (!XrayIpv6RoutePolicy::canConfigure(token, m_currentToken, !m_appIncludeReservation.isEmpty())
+        || !XrayIpv6RoutePolicy::canPrepareMode(m_windowsTunnelMode, XrayIpv6RoutePolicy::TunnelMode::Full)
         || uplinkIndex <= 0 || tunIndex == uplinkIndex || peer.isNull()) {
         return false;
     }
@@ -287,21 +298,43 @@ bool Xray::prepareFullTunnelIpv6(qint64 token, int tunIndex, int uplinkIndex, co
             return false;
         }
     }
+    m_windowsTunnelMode = XrayIpv6RoutePolicy::TunnelMode::Full;
     return RouterWin::Instance().prepareXrayIpv6(token, tunIndex);
 }
 
 bool Xray::enableFullTunnelIpv6(qint64 token)
 {
     return XrayIpv6RoutePolicy::canConfigure(token, m_currentToken, !m_appIncludeReservation.isEmpty())
+            && m_windowsTunnelMode == XrayIpv6RoutePolicy::TunnelMode::Full
             && RouterWin::Instance().enableXrayIpv6(token);
 }
 
-bool Xray::ownFullTunnelKillSwitch(qint64 token)
+bool Xray::prepareLegacyTunnelIpv6(qint64 token)
+{
+    if (!XrayIpv6RoutePolicy::canConfigure(token, m_currentToken, !m_appIncludeReservation.isEmpty())
+        || !XrayIpv6RoutePolicy::canPrepareMode(m_windowsTunnelMode, XrayIpv6RoutePolicy::TunnelMode::Legacy)) {
+        return false;
+    }
+    m_windowsTunnelMode = XrayIpv6RoutePolicy::TunnelMode::Legacy;
+    return RouterWin::Instance().blockXrayIpv6(token);
+}
+
+bool Xray::configureTunnelDns(qint64 token, const QList<QHostAddress> &resolvers)
+{
+    if (!XrayIpv6RoutePolicy::canConfigure(token, m_currentToken, !m_appIncludeReservation.isEmpty())
+        || m_windowsTunnelMode == XrayIpv6RoutePolicy::TunnelMode::Unset) {
+        return false;
+    }
+    m_tunnelDns = true;
+    return RouterWin::Instance().updateResolvers(QStringLiteral("tun2"), resolvers);
+}
+
+bool Xray::ownTunnelKillSwitch(qint64 token)
 {
     if (!XrayIpv6RoutePolicy::canConfigure(token, m_currentToken, !m_appIncludeReservation.isEmpty())) {
         return false;
     }
-    m_fullTunnelKillSwitch = true;
+    m_tunnelKillSwitch = true;
     return true;
 }
 
