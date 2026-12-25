@@ -202,10 +202,10 @@ private slots:
     {
         using namespace amnezia::protocols::xray;
         const QHostAddress dns(QStringLiteral("192.0.2.53"));
-        const auto prefixes =
-                fullTunnelIpv4Routes({ dns, dns, QHostAddress::AnyIPv4, QHostAddress::LocalHost,
-                                       QHostAddress::Broadcast, QHostAddress(QStringLiteral("2001:db8::53")),
-                                       QHostAddress(QStringLiteral("224.0.0.1")), QHostAddress() });
+        const auto prefixes = fullTunnelRoutes({ dns, dns, QHostAddress::AnyIPv4, QHostAddress::LocalHost,
+                                                 QHostAddress::Broadcast, QHostAddress(QStringLiteral("224.0.0.1")),
+                                                 QHostAddress(QStringLiteral("2001:db8::53")), QHostAddress() },
+                                               {});
         QCOMPARE(prefixes.size(), 9);
         QCOMPARE(prefixes.last(), QStringLiteral("192.0.2.53/32"));
         for (quint32 high = 0; high <= 255; ++high) {
@@ -215,6 +215,31 @@ private slots:
             });
             QCOMPARE(matches, high == 0 ? 0 : 1);
         }
+    }
+
+    void fullTunnelDnsIpv6HostRoutes()
+    {
+        using namespace amnezia::protocols::xray;
+        const QHostAddress global(QStringLiteral("2001:db8::53"));
+        const QHostAddress uniqueLocal(QStringLiteral("fd12:3456:789a::53"));
+        const auto prefixes =
+                fullTunnelRoutes({ global, uniqueLocal, global, QHostAddress::AnyIPv6, QHostAddress::LocalHostIPv6,
+                                   QHostAddress(QStringLiteral("fe80::53")), QHostAddress(QStringLiteral("ff02::53")),
+                                   QHostAddress(QStringLiteral("::ffff:192.0.2.53")),
+                                   QHostAddress(QStringLiteral("fd12:3456:789a::53%7")) },
+                                 XrayIpv6RoutePolicy::tunnelPrefixes);
+        QCOMPARE(prefixes,
+                 fullTunnelIpv4Prefixes + XrayIpv6RoutePolicy::tunnelPrefixes
+                         + QStringList({ QStringLiteral("2001:db8::53/128"), QStringLiteral("fd12:3456:789a::53/128") }));
+
+        const auto lan = QHostAddress::parseSubnet(QStringLiteral("fd12:3456:789a::/64"));
+        const auto host = QHostAddress::parseSubnet(prefixes.last());
+        QVERIFY(uniqueLocal.isInSubnet(lan));
+        QVERIFY(uniqueLocal.isInSubnet(host));
+        QVERIFY(host.second > lan.second);
+        const QHostAddress neighbor(QStringLiteral("fd12:3456:789a::54"));
+        QVERIFY(neighbor.isInSubnet(lan));
+        QVERIFY(!neighbor.isInSubnet(host));
     }
 
 #ifdef Q_OS_WIN
@@ -384,13 +409,16 @@ private slots:
         }
         const auto loopback = loopbackLuid();
         QVERIFY(loopback.Value != 0);
-        auto bytes = QHostAddress(QStringLiteral("2001:db8::")).toIPv6Address();
-        for (int i = 4; i < 15; ++i) {
+        auto bytes = QHostAddress(QStringLiteral("fd00::")).toIPv6Address();
+        for (int i = 1; i < 8; ++i) {
             bytes[i] = static_cast<quint8>(QRandomGenerator::system()->generate());
         }
-        const auto guard = XrayWindowsRoutes::route(loopback, QHostAddress(bytes).toString() + QStringLiteral("/127"));
+        const auto guard = XrayWindowsRoutes::route(loopback, QHostAddress(bytes).toString() + QStringLiteral("/64"));
         bytes[15] = 1;
-        const auto target = XrayWindowsRoutes::route(loopback, QHostAddress(bytes).toString() + QStringLiteral("/128"));
+        const auto prefixes =
+                amnezia::protocols::xray::fullTunnelRoutes({ QHostAddress(bytes) }, XrayIpv6RoutePolicy::tunnelPrefixes);
+        const auto target = XrayWindowsRoutes::route(loopback, prefixes.constLast());
+        QCOMPARE(target.DestinationPrefix.PrefixLength, UINT8(128));
         QVERIFY(missing(guard));
         QVERIFY(missing(target));
         QList<MIB_IPFORWARD_ROW2> owned;

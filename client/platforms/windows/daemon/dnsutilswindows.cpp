@@ -42,12 +42,11 @@ DnsUtilsWindows::~DnsUtilsWindows() {
 
 bool DnsUtilsWindows::updateResolvers(const QString& ifname,
                                       const QList<QHostAddress>& resolvers) {
-  MIB_IF_ROW2 entry;
-  if (ConvertInterfaceAliasToLuid((wchar_t*)ifname.utf16(),
-                                  &entry.InterfaceLuid) != 0) {
-    logger.error() << "Failed to resolve LUID for" << ifname;
-    return false;
-  }
+    MIB_IF_ROW2 entry {};
+    if (ConvertInterfaceAliasToLuid((wchar_t *)ifname.utf16(), &entry.InterfaceLuid) != 0) {
+        logger.error() << "Failed to resolve LUID for" << ifname;
+        return false;
+    }
   if (GetIfEntry2(&entry) != NO_ERROR) {
     logger.error() << "Failed to resolve interface for" << ifname;
     return false;
@@ -106,9 +105,8 @@ bool DnsUtilsWindows::updateResolversWin32(
   return ((v4result == NO_ERROR) && (v6result == NO_ERROR));
 }
 
-constexpr const char* netshFlushTemplate =
-    "interface %1 set dnsservers name=%2 address=none valdiate=no "
-    "register=both\r\n";
+constexpr const char *netshFlushTemplate = "interface %1 set dnsservers name=%2 address=none validate=no "
+                                           "register=both\r\n";
 constexpr const char* netshAddTemplate =
     "interface %1 add dnsservers name=%2 address=%3 validate=no\r\n";
 
@@ -162,22 +160,23 @@ bool DnsUtilsWindows::restoreResolvers() {
     return true;
   }
 
-  MIB_IF_ROW2 entry;
+  MIB_IF_ROW2 entry {};
   DWORD error;
   entry.InterfaceLuid.Value = m_luid;
   error = GetIfEntry2(&entry);
-  if (error == ERROR_FILE_NOT_FOUND) {
-    // If the interface no longer exists, there is nothing to restore.
-    return true;
+  if (error == ERROR_FILE_NOT_FOUND || error == ERROR_NOT_FOUND) {
+      m_luid = 0;
+      return true;
   }
   if (error != NO_ERROR) {
     logger.error() << "Failed to resolve interface entry:" << error;
     return false;
   }
 
-  QList<QHostAddress> empty;
-  if (m_setInterfaceDnsSettingsProcAddr == nullptr) {
-    return updateResolversNetsh(entry.InterfaceIndex, empty);
+  const bool restored = m_setInterfaceDnsSettingsProcAddr == nullptr ? updateResolversNetsh(entry.InterfaceIndex, {})
+                                                                     : updateResolversWin32(entry.InterfaceGuid, {});
+  if (restored) {
+      m_luid = 0;
   }
-  return updateResolversWin32(entry.InterfaceGuid, empty);
+  return restored;
 }

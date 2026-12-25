@@ -275,16 +275,13 @@ bool Xray::stopWindowsEngine(qint64 nextTunnelToken)
     if (!WindowsDaemon::instance()->releaseXraySplitTunnel(ownerToken)) {
         return false;
     }
-    if (!RouterWin::Instance().disableXrayRoutes(ownerToken)) {
-        return false;
-    }
-    if (!stopXray()) {
-        return false;
-    }
     if (m_tunnelDns && !RouterWin::Instance().restoreResolvers()) {
         return false;
     }
     m_tunnelDns = false;
+    if (!RouterWin::Instance().disableXrayRoutes(ownerToken) || !stopXray()) {
+        return false;
+    }
     if (m_tunnelKillSwitch && !KillSwitch::instance()->disableKillSwitch()) {
         return false;
     }
@@ -414,7 +411,8 @@ bool Xray::finishTunnel(qint64 token, const QList<QHostAddress> &resolvers)
     if (m_tunnelReady || tunnelUplink(token, m_tunnelPeer) <= 0 || m_windowsTunnelMode == TunnelMode::Unset) {
         return false;
     }
-    if (m_windowsTunnelMode == TunnelMode::Full && !RouterWin::Instance().enableXrayRoutes(token, resolvers)) {
+    if (m_windowsTunnelMode == TunnelMode::Full
+        && (!RouterWin::Instance().enableXrayRoutes(token, resolvers) || !configureTunnelDns(token, resolvers))) {
         return false;
     }
     if (!guardTransition(false)) {

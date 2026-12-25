@@ -337,7 +337,7 @@ bool KillSwitch::enablePeerTraffic(const QJsonObject &configStr) {
         if (config.m_primaryDnsServer != amnezia::protocols::dns::amneziaDnsIp) {
             resolvers.append(QHostAddress(config.m_secondaryDnsServer));
         }
-        if (!xray.configureTunnelDns(config.m_xrayOwnerToken, resolvers)) {
+        if (!config.m_xrayFullTunnel && !xray.configureTunnelDns(config.m_xrayOwnerToken, resolvers)) {
             qCritical() << "Failed to configure Windows Xray resolvers";
             return false;
         }

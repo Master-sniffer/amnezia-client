@@ -667,13 +667,18 @@ bool RouterWin::enableXrayRoutes(qint64 token, const QList<QHostAddress> &resolv
     if (m_xrayAddresses.size() != 2 || !blockXrayIpv6(token)) {
         return false;
     }
-    const auto prefixes = amnezia::protocols::xray::fullTunnelIpv4Routes(resolvers) + XrayIpv6RoutePolicy::tunnelPrefixes;
+    const auto prefixes = amnezia::protocols::xray::fullTunnelRoutes(resolvers, XrayIpv6RoutePolicy::tunnelPrefixes);
+    const auto luid = m_xrayAddresses.constFirst().InterfaceLuid;
     if (!m_xrayRoutes.isEmpty()) {
-        return XrayWindowsRoutes::ensure(m_xrayRoutes, prefixes.size());
+        return std::equal(m_xrayRoutes.cbegin(), m_xrayRoutes.cend(), prefixes.cbegin(), prefixes.cend(),
+                          [luid](const auto &row, const auto &prefix) {
+                              return XrayWindowsRoutes::sameRoute(row, XrayWindowsRoutes::route(luid, prefix));
+                          })
+                && XrayWindowsRoutes::ensure(m_xrayRoutes, prefixes.size());
     }
     auto rollback = qScopeGuard([this, token] { disableXrayRoutes(token); });
     for (const auto &subnet : prefixes) {
-        const auto route = XrayWindowsRoutes::route(m_xrayAddresses.constFirst().InterfaceLuid, subnet);
+        const auto route = XrayWindowsRoutes::route(luid, subnet);
         if (const auto status = CreateIpForwardEntry2(&route); status != NO_ERROR) {
             qWarning() << "Failed to install Wintun route" << route.NextHop.si_family << status;
             return false;
