@@ -129,12 +129,16 @@ func (w *nativeWire) start(run func()) {
 	}()
 }
 
+func reportNativeFailure(failures chan<- error, err error) {
+	select {
+	case failures <- err:
+	default:
+	}
+}
+
 func (w *nativeWire) fail(err error) {
 	if err != nil && w.ctx.Err() == nil {
-		select {
-		case w.failures <- fmt.Errorf("test uplink: %w", err):
-		default:
-		}
+		reportNativeFailure(w.failures, fmt.Errorf("test uplink: %w", err))
 	}
 }
 

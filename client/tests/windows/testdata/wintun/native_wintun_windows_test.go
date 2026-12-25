@@ -217,23 +217,6 @@ func TestNativeWintunDirectly(t *testing.T) {
 		}
 	}
 	active.Store(true)
-	var refused atomic.Int32
-	nativeChild(t, primaryIndex, 2, nil, prepare(func(ctx context.Context, flow Flow) (net.Conn, error) {
-		conn, err := uplink(0).dial(ctx, flow)
-		if !errors.Is(err, errNoUplink) || conn != nil {
-			if conn != nil {
-				_ = conn.Close()
-			}
-			err = fmt.Errorf("missing uplink did not reject a socket: %v", err)
-			wire.fail(err)
-			return nil, err
-		}
-		refused.Add(1)
-		return nil, err
-	}), failures)
-	if refused.Load() != 2 || ordinary.Load() != 4 {
-		t.Fatalf("no-uplink test did not fail closed: refused=%d ordinary=%d", refused.Load(), ordinary.Load())
-	}
 	if wire.echo[0].Load()+wire.echo[1].Load()+wire.http3[0].Load()+wire.http3[1].Load() != 0 {
 		t.Fatal("unexpected traffic on secondary Wintun before Directly dial")
 	}
@@ -263,6 +246,29 @@ func TestNativeWintunDirectly(t *testing.T) {
 		}
 		return conn, nil
 	}), failures)
+	removeUplink()
+	for _, target := range nativeTargets {
+		if _, _, err := u.source(target); !errors.Is(err, errNoUplink) {
+			t.Fatalf("removed uplink route to %s still usable: %v", target, err)
+		}
+	}
+	var refused atomic.Int32
+	nativeChild(t, primaryIndex, 2, nil, prepare(func(ctx context.Context, flow Flow) (net.Conn, error) {
+		conn, err := u.dial(ctx, flow)
+		if !errors.Is(err, errNoUplink) || conn != nil {
+			if conn != nil {
+				_ = conn.Close()
+			}
+			err = fmt.Errorf("missing uplink did not reject a socket: %v", err)
+			wire.fail(err)
+			return nil, err
+		}
+		refused.Add(1)
+		return nil, err
+	}), failures)
+	if refused.Load() != 2 || ordinary.Load() != 4 {
+		t.Fatalf("no-uplink test did not fail closed: refused=%d ordinary=%d", refused.Load(), ordinary.Load())
+	}
 	select {
 	case err := <-failures:
 		t.Fatal(err)
@@ -432,6 +438,9 @@ func nativePump(mux *Mux, direct *atomic.Bool, ordinary *atomic.Int32, failures 
 	for {
 		n, err := mux.Read(bufs, sizes[:], 0)
 		if err != nil {
+			if !errors.Is(err, os.ErrClosed) {
+				reportNativeFailure(failures, fmt.Errorf("primary Wintun read: %w", err))
+			}
 			return
 		}
 		if n != 1 {
@@ -443,12 +452,12 @@ func nativePump(mux *Mux, direct *atomic.Bool, ordinary *atomic.Int32, failures 
 			continue
 		}
 		if direct.Load() {
-			failures <- fmt.Errorf("Directly flow reached ordinary VPN path: %v", flow)
+			reportNativeFailure(failures, fmt.Errorf("Directly flow reached ordinary VPN path: %v", flow))
 			return
 		}
 		ordinary.Add(1)
 		if _, err := mux.Write([][]byte{reflectNative(packet)}, 0); err != nil {
-			failures <- err
+			reportNativeFailure(failures, err)
 			return
 		}
 	}

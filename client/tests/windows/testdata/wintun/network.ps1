@@ -12,7 +12,7 @@ if ($name -notmatch '^AmneziaDirectCI-[0-9]{1,10}-[0-9]{1,19}$') { throw 'Test a
 if ($mode -eq 'verify-removed') {
     $deadline = [DateTime]::UtcNow.AddSeconds(10)
     do {
-        if (-not (Get-NetAdapter -Name $name -IncludeHidden -ErrorAction SilentlyContinue)) { exit 0 }
+        if (-not (Get-NetAdapter -IncludeHidden -ErrorAction Stop | Where-Object { $_.Name -ceq $name })) { exit 0 }
         Start-Sleep -Milliseconds 200
     } while ([DateTime]::UtcNow -lt $deadline)
     throw "Temporary adapter $name remains after device close"
@@ -41,6 +41,14 @@ if ($mode -in @('remove','remove-uplink')) {
             Get-NetIPAddress -InterfaceIndex $index -IPAddress $address -PolicyStore ActiveStore -ErrorAction SilentlyContinue |
                 Remove-NetIPAddress -Confirm:$false
         } catch { $failures += $_ }
+    }
+    if (Get-NetRoute -PolicyStore ActiveStore -ErrorAction Stop |
+        Where-Object { $_.InterfaceIndex -eq $index -and $_.DestinationPrefix -in $prefixes }) {
+        throw 'A test route remains on the temporary interface'
+    }
+    if (Get-NetIPAddress -PolicyStore ActiveStore -ErrorAction Stop |
+        Where-Object { $_.InterfaceIndex -eq $index -and $_.IPAddress -in $addresses }) {
+        throw 'A test address remains on the temporary interface'
     }
     if ($failures.Count) { throw ($failures -join [Environment]::NewLine) }
     exit 0
