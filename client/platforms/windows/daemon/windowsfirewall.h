@@ -39,7 +39,7 @@ class WindowsFirewall final : public QObject {
   static WindowsFirewall* create(QObject* parent);
   ~WindowsFirewall() override;
 
-  bool enableInterface(int vpnAdapterIndex);
+  bool enableInterface(int vpnAdapterIndex, bool replaceExisting = false);
   bool allowDirectRelay(const QString &program, quint64 uplink);
   bool stopDirectRelay();
   bool guardXrayTransition(bool enabled);
@@ -57,6 +57,7 @@ class WindowsFirewall final : public QObject {
   WindowsFirewall(HANDLE session, QObject* parent);
   void updateGatewayDiscovery(quint64 interfaceLuid);
   bool clearGatewayRules();
+  template<typename Install> bool updateRules(bool replace, Install install);
   HANDLE m_sessionHandle;
   HANDLE m_directSession = nullptr;
   HANDLE m_xrayTransition = nullptr;

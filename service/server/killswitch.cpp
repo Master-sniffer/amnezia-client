@@ -165,7 +165,8 @@ bool KillSwitch::disableKillSwitch() {
 bool KillSwitch::disableAllTraffic() {
 #ifdef Q_OS_WIN
     const bool stopped = WindowsDaemon::instance()->revokeDirect();
-    if (!WindowsFirewall::create(this)->enableInterface(-1) || !stopped) {
+    auto *firewall = WindowsFirewall::create(this);
+    if (!firewall || !firewall->enableInterface(-1, true) || !stopped) {
         return false;
     }
 #endif

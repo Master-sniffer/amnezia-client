@@ -222,57 +222,74 @@ bool WindowsFirewall::initSublayer() {
                         L"DNS filters for split tunneling");
 }
 
-bool WindowsFirewall::enableInterface(int vpnAdapterIndex) {
-    stopGatewayDiscovery();
-// Checks if the FW_Rule was enabled succesfully,
-// disables the whole killswitch and returns false if not.
-#define FW_OK(rule)                                                       \
-  {                                                                       \
-    auto result = FwpmTransactionBegin(m_sessionHandle, NULL);            \
-    if (result != ERROR_SUCCESS) {                                        \
-      disableKillSwitch();                                                \
-      return false;                                                       \
-    }                                                                     \
-    if (!rule) {                                                          \
-      FwpmTransactionAbort0(m_sessionHandle);                             \
-      disableKillSwitch();                                                \
-      return false;                                                       \
-    }                                                                     \
-    result = FwpmTransactionCommit0(m_sessionHandle);                     \
-    if (result != ERROR_SUCCESS) {                                        \
-      logger.error() << "FwpmTransactionCommit0 failed. Return value:.\n" \
-                     << result;                                           \
-      return false;                                                       \
-    }                                                                     \
-  }
-
-  logger.info() << "Enabling Killswitch Using Adapter:" << vpnAdapterIndex;
-  if (vpnAdapterIndex < 0)
-  {
-    IPAddress allv4("0.0.0.0/0");
-    if (!blockTrafficTo(allv4, MED_WEIGHT,
-                        "Block Internet", "killswitch")) {
+template<typename Install> bool WindowsFirewall::updateRules(bool replace, Install install)
+{
+    auto result = FwpmTransactionBegin0(m_sessionHandle, 0);
+    if (result != ERROR_SUCCESS) {
+        logger.error() << "Failed to begin firewall rule update" << result;
         return false;
     }
-    IPAddress allv6("::/0");
-    if (!blockTrafficTo(allv6, MED_WEIGHT,
-                        "Block Internet", "killswitch")) {
-      return false;
-    }
-  } else
-  FW_OK(allowTrafficOfAdapter(vpnAdapterIndex, MED_WEIGHT,
-                                  "Allow usage of VPN Adapter"));
-  FW_OK(allowDHCPTraffic(MED_WEIGHT, "Allow DHCP Traffic"));
-  FW_OK(allowHyperVTraffic(MAX_WEIGHT, "Allow Hyper-V Traffic"));
-  FW_OK(allowTrafficForAppOnAll(getCurrentPath(), MAX_WEIGHT,
-                                "Allow all for AmneziaVPN.exe"));
-  FW_OK(blockTrafficOnPort(53, MED_WEIGHT, "Block all DNS"));
-  FW_OK(allowLoopbackTraffic(MED_WEIGHT,
-                             "Allow Loopback traffic on device %1"));
 
-  logger.debug() << "Killswitch on! Rules:" << m_activeRules.length();
-  return true;
-#undef FW_OK
+    const auto previousActive = m_activeRules;
+    const auto previousPeers = m_peerRules;
+    auto rollback = qScopeGuard([&] {
+        FwpmTransactionAbort0(m_sessionHandle);
+        m_activeRules = previousActive;
+        m_peerRules = previousPeers;
+    });
+
+    if (replace) {
+        auto previous = previousActive;
+        previous.append(previousPeers.values());
+        for (const auto id : std::as_const(previous)) {
+            result = FwpmFilterDeleteById0(m_sessionHandle, id);
+            if (result != ERROR_SUCCESS && result != FWP_E_FILTER_NOT_FOUND) {
+                logger.error() << "Failed to delete firewall filter" << id << result;
+                return false;
+            }
+        }
+        m_activeRules.clear();
+        m_peerRules.clear();
+    }
+
+    if (!install()) {
+        return false;
+    }
+    result = FwpmTransactionCommit0(m_sessionHandle);
+    if (result != ERROR_SUCCESS) {
+        logger.error() << "Failed to commit firewall rule update" << result;
+        return false;
+    }
+    rollback.dismiss();
+    return true;
+}
+
+bool WindowsFirewall::enableInterface(int vpnAdapterIndex, bool replaceExisting)
+{
+    const bool lockdown = vpnAdapterIndex < 0;
+    if (!updateRules(lockdown && replaceExisting, [&] {
+            if (lockdown) {
+                const IPAddress allv4("0.0.0.0/0");
+                const IPAddress allv6("::/0");
+                if (!blockTrafficTo(allv4, MED_WEIGHT, "Block Internet", "killswitch")
+                    || !blockTrafficTo(allv6, MED_WEIGHT, "Block Internet", "killswitch")) {
+                    return false;
+                }
+            } else if (!allowTrafficOfAdapter(vpnAdapterIndex, MED_WEIGHT, "Allow usage of VPN Adapter")) {
+                return false;
+            }
+
+            return allowDHCPTraffic(MED_WEIGHT, "Allow DHCP Traffic")
+                    && allowHyperVTraffic(MAX_WEIGHT, "Allow Hyper-V Traffic")
+                    && allowTrafficForAppOnAll(getCurrentPath(), MAX_WEIGHT, "Allow all for AmneziaVPN.exe")
+                    && blockTrafficOnPort(53, MED_WEIGHT, "Block all DNS")
+                    && allowLoopbackTraffic(MED_WEIGHT, "Allow Loopback traffic on device %1");
+        })) {
+        return false;
+    }
+    stopGatewayDiscovery();
+    logger.debug() << "Killswitch on! Rules:" << m_activeRules.length();
+    return true;
 }
 
 // Allow unprotected traffic sent to the following local address ranges.
@@ -452,37 +469,12 @@ bool WindowsFirewall::disableKillSwitch() {
   return KillSwitch::instance()->disableKillSwitch();
 }
 
-bool WindowsFirewall::allowAllTraffic() {
+bool WindowsFirewall::allowAllTraffic()
+{
+    if (!updateRules(true, [] { return true; })) {
+        return false;
+    }
     stopGatewayDiscovery();
-    auto result = FwpmTransactionBegin(m_sessionHandle, NULL);
-    auto cleanup = qScopeGuard([&] {
-        if (result != ERROR_SUCCESS) {
-            FwpmTransactionAbort0(m_sessionHandle);
-        }
-    });
-    if (result != ERROR_SUCCESS) {
-      logger.error() << "FwpmTransactionBegin0 failed. Return value:.\n"
-                     << result;
-      return false;
-    }
-
-    for (const auto& filterID : m_peerRules.values()) {
-      FwpmFilterDeleteById0(m_sessionHandle, filterID);
-    }
-
-    for (const auto& filterID : qAsConst(m_activeRules)) {
-      FwpmFilterDeleteById0(m_sessionHandle, filterID);
-    }
-
-           // Commit!
-    result = FwpmTransactionCommit0(m_sessionHandle);
-    if (result != ERROR_SUCCESS) {
-      logger.error() << "FwpmTransactionCommit0 failed. Return value:.\n"
-                     << result;
-      return false;
-    }
-    m_peerRules.clear();
-    m_activeRules.clear();
     logger.debug() << "Firewall Disabled!";
     return true;
 }
