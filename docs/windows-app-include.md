@@ -15,9 +15,10 @@ files added after the installer starts or a standalone uninstall.
 IFW also rejects same-version replacements. The MSI results cover upgrades
 between MSI packages only.
 
-1. Install a Windows x64 package built with `AMNEZIA_WINDOWS_APP_INCLUDE=ON`.
-   Record the revision and installer SHA-256. Check that the installed client
-   and running AmneziaVPN service come from the same package.
+1. For Via VPN, install a Windows x64 package built with
+   `AMNEZIA_WINDOWS_APP_INCLUDE=ON`. Test Directly on ON and OFF packages.
+   Record the revision and installer SHA-256. Check that the installed
+   client and running AmneziaVPN service come from the same package.
 2. With the VPN disconnected, select a compatible Awg, Awg2 or Xray profile.
    Site split tunneling and Strict Kill Switch conflict with Via VPN. Use a
    test profile that allows app-based split tunneling.
@@ -28,6 +29,29 @@ between MSI packages only.
 4. Connect and open new sockets. Disconnect before changing the selection.
    Measure existing sockets separately, including any that stay open after
    closing an application's window.
+
+## Directly on current Windows x64 builds
+
+With a nonempty Directly list, a Program Files installation uses the
+Wintun relay for Awg, Awg2 and full-tunnel Xray when Strict Kill Switch
+is off. This path is available in both ON and OFF builds. The relay
+authorizes new eligible TCP and UDP flows by process and socket ownership.
+The relay opens a separate socket on the physical uplink for each
+authorized flow. Match each request to its receiver record and use the
+relay's source port in the physical adapter capture.
+
+The control app stays on the VPN. Expect direct receipts from the
+excluded app for each destination family routed by the physical uplink.
+With only link-local IPv6 on that uplink, confirm direct IPv4 and use a
+profile with tunnel IPv6 for the control. The mux keeps unclassified
+packets on the tunnel path and drops invalidated direct flows. Open fresh
+sockets after changing selections or reconnecting.
+
+The legacy driver still handles Xray with site split tunneling and other
+connections outside the Wintun relay conditions. Strict Kill Switch
+revokes an active relay before the strict setting takes effect. An
+eligible relay startup failure reports a split-tunnel error. The older
+driver results below are identified by their build revisions.
 
 ## Check both paths at the receiver
 
@@ -68,29 +92,47 @@ HTTP/3 requests on dual-stack sockets and 24 on the full Xray IPv6 path.
 
 ## Xray and IPv6 on Windows
 
-The standard Xray full tunnel carries IPv4. During setup,
-[`XrayProtocol::setupRouting`](../client/core/protocols/xrayProtocol.cpp)
-requires `StopRoutingIpv6` to succeed.
-[`RouterWin`](../service/server/router_win.cpp) adds active loopback routes
-for `2000::/4`, `3000::/4` and `fc00::/7`. Disconnect waits for all three
-removal commands and reports a failure if any command fails.
-Check the effective route to the test destination before, during and after
-the connection. More specific routes can take precedence.
+The current full tunnel carries IPv4 and IPv6 through Wintun and
+tun2socks to Xray. The [service](../service/server/xray.cpp) verifies
+the physical uplink and installs a token-owned IPv6 loopback guard
+before starting the Xray engine. The
+guard covers `2000::/4`, `3000::/4` and `fc00::/7`. After Wintun
+preparation the service installs more-specific tunnel routes within
+those ranges. It caps the tunnel adapter MTU at 1420 and preserves
+smaller values. During an in-service tunnel replacement, the service
+can transfer a complete guard to the newer token. Normal disconnect
+removes the tunnel routes before releasing the guard. Check the
+effective route at each transition, including any competing
+more-specific route on the physical adapter.
 
-For a public IPv6 test destination covered by those routes, expect no
-full-tunnel receipt. A direct receipt during that phase needs investigation.
-Keep the IPv6 calibration **INCOMPLETE** because the receiver has no
-full-tunnel VPN source to compare against. Leave the loopback routes intact.
+Run the full-tunnel IPv6 calibration with app split tunneling off on
+both ON and OFF packages. For a supported profile and destination
+covered by the tunnel, expect the VPN exit for both apps. Use an
+independent receiver to verify the source. IPv6 payloads can use an
+IPv4 Xray peer. An IPv6 peer requires a usable physical IPv6 uplink.
+Legacy Xray site split tunneling retains IPv6 blocking. Via VPN uses
+its separate [Include path](../service/server/windowsappinclude.cpp).
+Record those results separately from full-tunnel support.
 
-Via VPN uses a separate [Include path](../service/server/windowsappinclude.cpp).
-Test both IPv6 selections and identify the VPN source independently at the
-receiver. Report these observations separately from full-tunnel support.
+The default VLESS `xtls-rprx-vision` flow rejects UDP/443. Use TCP/TLS
+for the baseline and run the HTTP/3 check only with a profile that
+explicitly permits UDP/443, such as a compatible
+`xtls-rprx-vision-udp443` profile. Report the flow with the result.
+A UDP/443 timeout with the default Vision flow is a protocol-policy
+result.
+
+### Historical IPv4-only full Xray
+
+The revisions in the older capture tables installed loopback routes
+without more-specific Wintun IPv6 routes. A zero-receipt full Xray
+IPv6 calibration on those builds left that comparison incomplete.
+Keep those measurements with their recorded revisions.
 
 ### Check Xray route cleanup before reconnecting
 
-On each of the OFF and restored ON installations, disconnect after a full
-connection and after each **Directly** selection. Sample the IPv6 route
-table from before disconnect until all three loopback routes are absent.
+On each OFF and restored ON installation, explicitly disconnect after
+a full connection and after each **Directly** selection. Sample the
+IPv6 route table until all three loopback routes are absent.
 Use `XrayProtocol::stop()` as time zero. Record the last nonempty sample,
 the first empty sample, any IPv6 cleanup warning and the service's
 `Xray::stopXray()` entry. Check the routes again on the next connection.
@@ -759,6 +801,29 @@ With dynamic entries cleared, `349e079b` received 10/12 in the final
 IPv6 phase. Both first-round requests from B timed out at 5.03 seconds.
 The receiver sent its first reply at 17 ms. Incoming packets reached
 the Windows adapter at 6.17 seconds. This case remains incomplete.
+
+## Automated routing checks
+
+The [Directly CI job](../.github/workflows/deploy.yml) runs the Go tests
+in `recipes/windows-direct` and `client/tests/windows` on Windows,
+Linux and macOS. They cover flow ownership and relay lifetime,
+mixed-family traffic on a shared UDP socket, and HTTP/3 through the
+in-memory Directly mux. Windows-specific cases also check the native
+socket owner tables and control pipe.
+
+On disposable GitHub-hosted Windows x64, the
+[native probe runner](../client/tests/windows/runNativeWindowsTests.py)
+uses a temporary Wintun adapter for two additional checks.
+`TestNativeWintunDirectly` exercises the relay with local receivers.
+`TestWindowsNativeXrayIPv6` first checks for zero TLS/TCP and HTTP/3
+receipts with a loopback host route, then expects both protocols to
+reach IPv6 loopback through Wintun, tun2socks and a local Xray peer.
+The Xray probe uses VLESS without Vision and listens on separate
+local TCP and UDP receiver ports.
+
+These probes establish behavior for their isolated test cases. Use the
+installed-package receiver tests to verify the service, WFP and kill
+switch transitions, public uplinks and complete ON/OFF behavior.
 
 ## Regression checks
 
