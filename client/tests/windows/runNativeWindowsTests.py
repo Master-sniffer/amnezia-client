@@ -101,7 +101,7 @@ def main():
         env = dict(os.environ, AMNEZIA_NATIVE_WINTUN="1", XRAY_BIN=str(directory / "xray.exe"),
                    TUN2SOCKS_BIN=str(directory / "tun2socks.exe"))
         direct_test = subprocess.run([directory / "direct.test.exe", "-test.run=^TestNativeWintunDirectly$",
-                                      "-test.v", "-test.timeout=4m"], cwd=directory, env=env)
+                                      "-test.v", "-test.timeout=6m"], cwd=directory, env=env)
         xray_test = subprocess.run(["go", "test", "-mod=readonly", "-count=1", "-run=^TestWindowsNativeXrayIPv6$",
                                     "-timeout=4m", "-v", "."], cwd=probes, env=env)
         direct_test.check_returncode()

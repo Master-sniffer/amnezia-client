@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -32,13 +33,12 @@ import (
 //go:embed network.ps1
 var nativeNetwork string
 
-const nativePort = 49276
-const nativeHTTP3Port = 443
-
-var nativeTargets = [2]netip.Addr{netip.MustParseAddr("198.51.100.10"), netip.MustParseAddr("2001:db8:2::10")}
-
 func nativePS(action, name string, index uint32) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	timeout := 30 * time.Second
+	if action == "driver" {
+		timeout = time.Minute
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", nativeNetwork)
 	cmd.Env = append(os.Environ(), "AMNEZIA_TEST_ACTION="+action, "AMNEZIA_TEST_ALIAS="+name,
@@ -50,12 +50,64 @@ func nativePS(action, name string, index uint32) ([]byte, error) {
 	return out, nil
 }
 
+func nativeAdapter(t *testing.T) (*tun.NativeTun, uint32, string) {
+	t.Helper()
+	name := fmt.Sprintf("AmneziaDirectCI-%d-%d", os.Getpid(), time.Now().UnixNano())
+	device, err := tun.CreateTUN(name, 1500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	native := device.(*tun.NativeTun)
+	var index uint32
+	t.Cleanup(func() {
+		if err := device.Close(); err != nil {
+			t.Error(err)
+		}
+		if index != 0 {
+			if _, err := nativePS("verify-removed", name, index); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	luid := native.LUID()
+	convert := windows.NewLazySystemDLL("iphlpapi.dll").NewProc("ConvertInterfaceLuidToIndex")
+	status, _, _ := convert.Call(uintptr(unsafe.Pointer(&luid)), uintptr(unsafe.Pointer(&index)))
+	if status != 0 || index == 0 {
+		t.Fatalf("ConvertInterfaceLuidToIndex: %d", status)
+	}
+	return native, index, name
+}
+
+func requireNativeUplink(t *testing.T, u uplink, index uint32) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		err := checkUplink(uint64(u))
+		for family, target := range nativeTargets {
+			ip, routeIndex, sourceErr := u.source(target)
+			got, _ := netip.AddrFromSlice(ip)
+			if sourceErr != nil || routeIndex != index || got.Unmap() != nativeUplinkAddrs[family] {
+				err = fmt.Errorf("GetBestRoute2 to %s selected %s on index %d: %v", target, ip, routeIndex, sourceErr)
+				break
+			}
+		}
+		if err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("second Wintun uplink was not accepted: %v", err)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
 func TestNativeWintunDirectly(t *testing.T) {
 	if os.Getenv("AMNEZIA_NATIVE_WINTUN") != "1" {
 		t.Skip("requires a disposable Windows runner and verified Wintun DLL")
 	}
-	if os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("AMNEZIA_TEST_RUNNER") != "github-hosted" {
-		t.Fatal("requires a GitHub-hosted runner")
+	if os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("AMNEZIA_TEST_RUNNER") != "github-hosted" ||
+		os.Getenv("RUNNER_OS") != "Windows" || os.Getenv("RUNNER_ARCH") != "X64" {
+		t.Fatal("requires a GitHub-hosted Windows x64 runner")
 	}
 	before, err := nativePS("driver", "", 0)
 	if err != nil {
@@ -66,7 +118,7 @@ func TestNativeWintunDirectly(t *testing.T) {
 		t.Fatalf("could not determine Wintun driver package baseline: %q", before)
 	}
 	if baseline == 0 {
-		defer func() {
+		t.Cleanup(func() {
 			after, err := nativePS("driver", "", 0)
 			if err != nil {
 				t.Error(err)
@@ -77,128 +129,164 @@ func TestNativeWintunDirectly(t *testing.T) {
 					t.Errorf("temporary Wintun driver package remains: %q %v", remaining, err)
 				}
 			}
-		}()
+		})
 	}
-	name := fmt.Sprintf("AmneziaDirectCI-%d-%d", os.Getpid(), time.Now().UnixNano())
-	dev, err := tun.CreateTUN(name, 1500)
-	if err != nil {
-		t.Fatal(err)
-	}
-	native := dev.(*tun.NativeTun)
-	mux := &Mux{device: native}
-	defer func() {
+
+	primary, primaryIndex, primaryName := nativeAdapter(t)
+	var ordinary atomic.Int32
+	var active atomic.Bool
+	failures := make(chan error, 1)
+	mux := &Mux{device: primary}
+	var pumpDone chan struct{}
+	t.Cleanup(func() {
 		if err := mux.Close(); err != nil {
 			t.Error(err)
 		}
-	}()
-	var index uint32
-	luid := native.LUID()
-	convert := windows.NewLazySystemDLL("iphlpapi.dll").NewProc("ConvertInterfaceLuidToIndex")
-	status, _, _ := convert.Call(uintptr(unsafe.Pointer(&luid)), uintptr(unsafe.Pointer(&index)))
-	if status != 0 || index == 0 {
-		t.Fatalf("ConvertInterfaceLuidToIndex: %d", status)
-	}
-	defer func() {
-		if _, err := nativePS("remove", name, index); err != nil {
+		if pumpDone != nil {
+			select {
+			case <-pumpDone:
+			case <-time.After(5 * time.Second):
+				t.Error("primary Wintun reader did not stop")
+			}
+		}
+	})
+	t.Cleanup(func() {
+		if _, err := nativePS("remove", primaryName, primaryIndex); err != nil {
 			t.Error(err)
 		}
-	}()
-	if _, err := nativePS("add", name, index); err != nil {
+	})
+	if _, err := nativePS("add", primaryName, primaryIndex); err != nil {
 		t.Fatal(err)
 	}
 
-	inbound4 := nativeEcho(t, "udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	defer inbound4.Close()
-	inbound6 := nativeEcho(t, "udp6", &net.UDPAddr{IP: net.IPv6loopback})
-	defer inbound6.Close()
+	second, secondIndex, secondName := nativeAdapter(t)
+	removeUplink := sync.OnceFunc(func() {
+		if _, err := nativePS("remove-uplink", secondName, secondIndex); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Cleanup(removeUplink)
+	if _, err := nativePS("add-uplink", secondName, secondIndex); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := nativePS("verify-primary", primaryName, primaryIndex); err != nil {
+		t.Fatal(err)
+	}
+	u := uplink(second.LUID())
+	if uint64(u) == primary.LUID() || primaryIndex == secondIndex {
+		t.Fatal("expected distinct test interfaces")
+	}
+	requireNativeUplink(t, u, secondIndex)
 	certificate, _ := http3probe.TLS(t, nativeTargets[:]...)
-	http3IPv4 := http3probe.Loopback(t, "udp4", certificate)
-	http3IPv6 := http3probe.Loopback(t, "udp6", certificate)
-	var direct, http3Flows, ordinary atomic.Int32
-	var active atomic.Bool
-	failures := make(chan error, 1)
-	go nativePump(mux, &active, &ordinary, failures)
+	wire := newNativeWire(t, second, certificate, failures, removeUplink)
 
-	nativeChild(t, index, nil, nil, failures)
+	pumpDone = make(chan struct{})
+	go func() {
+		defer close(pumpDone)
+		nativePump(mux, &active, &ordinary, failures)
+	}()
+
+	nativeChild(t, primaryIndex, 1, nil, nil, failures)
 	if total := ordinary.Load(); total != 4 {
 		t.Fatalf("ordinary VPN count=%d, want 4", total)
 	}
-	active.Store(true)
-	nativeChild(t, index, certificate.Certificate[0], func(pid uint32) func() {
-		proc, err := openProcess(pid)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer windows.CloseHandle(proc.handle)
-		match := resolver([]string{proc.NativePath})
-		disable, err := mux.activate(&policy{
-			resolve: func(flow Flow) (Identity, bool) {
-				owner, ok := match(flow)
-				return owner, ok && owner.PID == pid
-			},
-			dial: func(ctx context.Context, flow Flow) (net.Conn, error) {
-				if !nativeTestFlow(flow) {
-					return nil, errors.New("refusing non-test destination")
-				}
-				network, endpoint := "udp6", inbound6.LocalAddr().String()
-				if flow.Destination.Addr().Is4() {
-					network, endpoint = "udp4", inbound4.LocalAddr().String()
-				}
-				if flow.Destination.Port() == nativeHTTP3Port {
-					http3Flows.Add(1)
-					endpoint = http3IPv6.String()
-					if network == "udp4" {
-						endpoint = http3IPv4.String()
+	prepare := func(dial func(context.Context, Flow) (net.Conn, error)) func(uint32) func() {
+		return func(pid uint32) func() {
+			proc, err := openProcess(pid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer windows.CloseHandle(proc.handle)
+			match := resolver([]string{proc.NativePath})
+			disable, err := mux.activate(&policy{
+				resolve: func(flow Flow) (Identity, bool) {
+					owner, ok := match(flow)
+					return owner, ok && owner.PID == pid
+				},
+				dial: func(ctx context.Context, flow Flow) (net.Conn, error) {
+					if !nativeTestFlow(flow) {
+						return nil, errors.New("refusing non-test destination")
 					}
-				} else {
-					direct.Add(1)
-				}
-				return (&net.Dialer{}).DialContext(ctx, network, endpoint)
-			},
-		})
-		if err != nil {
-			t.Fatal(err)
+					return dial(ctx, flow)
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return disable
 		}
-		return disable
-	}, failures)
+	}
+	active.Store(true)
+	var refused atomic.Int32
+	nativeChild(t, primaryIndex, 2, nil, prepare(func(ctx context.Context, flow Flow) (net.Conn, error) {
+		conn, err := uplink(0).dial(ctx, flow)
+		if !errors.Is(err, errNoUplink) || conn != nil {
+			if conn != nil {
+				_ = conn.Close()
+			}
+			err = fmt.Errorf("missing uplink did not reject a socket: %v", err)
+			wire.fail(err)
+			return nil, err
+		}
+		refused.Add(1)
+		return nil, err
+	}), failures)
+	if refused.Load() != 2 || ordinary.Load() != 4 {
+		t.Fatalf("no-uplink test did not fail closed: refused=%d ordinary=%d", refused.Load(), ordinary.Load())
+	}
+	if wire.echo[0].Load()+wire.echo[1].Load()+wire.http3[0].Load()+wire.http3[1].Load() != 0 {
+		t.Fatal("unexpected traffic on secondary Wintun before Directly dial")
+	}
+
+	nativeChild(t, primaryIndex, 1, certificate.Certificate[0], prepare(func(ctx context.Context, flow Flow) (net.Conn, error) {
+		if err := checkUplink(uint64(u)); err != nil {
+			wire.fail(err)
+			return nil, err
+		}
+		dst := flow.Destination.Addr()
+		source, index, err := u.source(dst)
+		address, _ := netip.AddrFromSlice(source)
+		if err != nil || index != secondIndex || address.Unmap() != nativeUplinkAddrs[nativeFamily(dst)] {
+			err := fmt.Errorf("refusing route to %s from %s on index %d: %v", dst, source, index, err)
+			wire.fail(err)
+			return nil, err
+		}
+		conn, err := u.dial(ctx, flow)
+		if err != nil {
+			wire.fail(err)
+			return nil, err
+		}
+		if err := wire.allow(conn, flow.Destination); err != nil {
+			_ = conn.Close()
+			wire.fail(err)
+			return nil, err
+		}
+		return conn, nil
+	}), failures)
 	select {
 	case err := <-failures:
 		t.Fatal(err)
 	default:
 	}
-	if direct.Load() != 4 || http3Flows.Load() != 4 || ordinary.Load() != 4 {
-		t.Fatalf("expected four Directly UDP flows, four HTTP/3 flows, and four control packets, got %d, %d, %d",
-			direct.Load(), http3Flows.Load(), ordinary.Load())
-	}
-	t.Logf("mixed IPv4/IPv6 Wintun traffic: ordinary=%d Directly UDP=%d HTTP/3=%d",
-		ordinary.Load(), direct.Load(), http3Flows.Load())
-}
-
-func nativeTestFlow(flow Flow) bool {
-	return flow.Protocol == udpProtocol && (flow.Destination.Port() == nativePort || flow.Destination.Port() == nativeHTTP3Port) &&
-		(flow.Destination.Addr() == nativeTargets[0] || flow.Destination.Addr() == nativeTargets[1])
-}
-
-func nativeEcho(t *testing.T, protocol string, address *net.UDPAddr) *net.UDPConn {
-	t.Helper()
-	conn, err := net.ListenUDP(protocol, address)
-	if err != nil {
-		t.Fatal(err)
-	}
-	go func() {
-		var data [256]byte
-		for {
-			n, remote, err := conn.ReadFromUDPAddrPort(data[:])
-			if err != nil {
-				return
-			}
-			_, _ = conn.WriteToUDPAddrPort(data[:n], remote)
+	for family := range nativeTargets {
+		if wire.echo[family].Load() != 2 || wire.http3[family].Load() != 2 {
+			t.Fatalf("uplink family %d: expected two UDP and two HTTP/3 flows, got %d and %d",
+				family, wire.echo[family].Load(), wire.http3[family].Load())
 		}
-	}()
-	return conn
+	}
+	var replied int
+	wire.replied.Range(func(_, _ any) bool {
+		replied++
+		return true
+	})
+	if replied != 8 || ordinary.Load() != 4 {
+		t.Fatalf("expected eight distinct reply tuples on uplink and four ordinary packets, got %d and %d", replied, ordinary.Load())
+	}
+	t.Logf("two real Wintun adapters: ordinary=%d missing-uplink=%d Directly UDP=4 HTTP/3=4 uplink replies=%d",
+		ordinary.Load(), refused.Load(), replied)
 }
 
-func nativeChild(t *testing.T, index uint32, certificate []byte, prepare func(uint32) func(), failures <-chan error) {
+func nativeChild(t *testing.T, index uint32, mode byte, certificate []byte, prepare func(uint32) func(), failures <-chan error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
@@ -221,7 +309,7 @@ func nativeChild(t *testing.T, index uint32, certificate []byte, prepare func(ui
 	if prepare != nil {
 		defer prepare(uint32(cmd.Process.Pid))()
 	}
-	if _, err := stdin.Write(append([]byte{1}, certificate...)); err != nil {
+	if _, err := stdin.Write(append([]byte{mode}, certificate...)); err != nil {
 		t.Fatal(err)
 	}
 	_ = stdin.Close()
@@ -246,7 +334,7 @@ func TestNativeWintunUDPChild(t *testing.T) {
 	}
 	const maxCertificate = 4096
 	start, err := io.ReadAll(io.LimitReader(os.Stdin, maxCertificate+2))
-	if err != nil || len(start) == 0 || len(start) > maxCertificate+1 || start[0] != 1 {
+	if err != nil || len(start) == 0 || len(start) > maxCertificate+1 || (start[0] != 1 && (start[0] != 2 || len(start) != 1)) {
 		t.Fatal("invalid parent authorization")
 	}
 	var roots *x509.CertPool
@@ -258,12 +346,16 @@ func TestNativeWintunUDPChild(t *testing.T) {
 		roots = x509.NewCertPool()
 		roots.AddCert(certificate)
 	}
+	if start[0] == 2 {
+		nativeSequence(t, uint32(index), 0, nil, true)
+		return
+	}
 	for sequence := range 2 {
-		nativeSequence(t, uint32(index), sequence, roots)
+		nativeSequence(t, uint32(index), sequence, roots, false)
 	}
 }
 
-func nativeSequence(t *testing.T, index uint32, sequence int, roots *x509.CertPool) {
+func nativeSequence(t *testing.T, index uint32, sequence int, roots *x509.CertPool, blocked bool) {
 	t.Helper()
 	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv6zero})
 	if err != nil {
@@ -299,7 +391,11 @@ func nativeSequence(t *testing.T, index uint32, sequence int, roots *x509.CertPo
 		}
 		target := netip.AddrPortFrom(address, nativePort)
 		payload := []byte(fmt.Sprintf("wintun-test-%d-%d", sequence, family))
-		if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		timeout := 3 * time.Second
+		if blocked {
+			timeout = 750 * time.Millisecond
+		}
+		if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := conn.WriteToUDPAddrPort(payload, target); err != nil {
@@ -307,6 +403,12 @@ func nativeSequence(t *testing.T, index uint32, sequence int, roots *x509.CertPo
 		}
 		var reply [128]byte
 		n, remote, err := conn.ReadFromUDPAddrPort(reply[:])
+		if blocked {
+			if networkErr, ok := err.(net.Error); !ok || !networkErr.Timeout() {
+				t.Fatalf("expected a timeout for missing uplink to %s, got %v", target, err)
+			}
+			continue
+		}
 		if err != nil || remote.Addr().Unmap() != target.Addr().Unmap() || remote.Port() != target.Port() || string(reply[:n]) != string(payload) {
 			t.Fatalf("unexpected UDP reply for %s from %s: %q %v", target, remote, reply[:n], err)
 		}
