@@ -39,7 +39,7 @@ const (
 	nativeIPv4Only
 )
 
-func nativePS(action, name string, index uint32) ([]byte, error) {
+func nativePS(action, name string, index uint32, extraEnv ...string) ([]byte, error) {
 	timeout := 30 * time.Second
 	if action == "driver" {
 		timeout = time.Minute
@@ -49,6 +49,7 @@ func nativePS(action, name string, index uint32) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", nativeNetwork)
 	cmd.Env = append(os.Environ(), "AMNEZIA_TEST_ACTION="+action, "AMNEZIA_TEST_ALIAS="+name,
 		fmt.Sprintf("AMNEZIA_TEST_INDEX=%d", index))
+	cmd.Env = append(cmd.Env, extraEnv...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("%s temporary Wintun adapter: %w\n%s", action, err, out)
@@ -56,9 +57,13 @@ func nativePS(action, name string, index uint32) ([]byte, error) {
 	return out, nil
 }
 
+func nativeAdapterName() string {
+	return fmt.Sprintf("AmneziaDirectCI-%d-%d", os.Getpid(), time.Now().UnixNano())
+}
+
 func nativeAdapter(t *testing.T) (*tun.NativeTun, uint32, string) {
 	t.Helper()
-	name := fmt.Sprintf("AmneziaDirectCI-%d-%d", os.Getpid(), time.Now().UnixNano())
+	name := nativeAdapterName()
 	device, err := tun.CreateTUN(name, 1500)
 	if err != nil {
 		t.Fatal(err)
@@ -82,6 +87,43 @@ func nativeAdapter(t *testing.T) (*tun.NativeTun, uint32, string) {
 		t.Fatalf("ConvertInterfaceLuidToIndex: %d", status)
 	}
 	return native, index, name
+}
+
+func nativeSecondAdapter(t *testing.T, primaryName string, primaryIndex uint32, primaryLUID uint64) (*tun.NativeTun, uint32, string, func()) {
+	t.Helper()
+	second, secondIndex, secondName := nativeAdapter(t)
+	removeUplink := sync.OnceFunc(func() {
+		if _, err := nativePS("remove-uplink", secondName, secondIndex); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Cleanup(removeUplink)
+	if _, err := nativePS("add-uplink", secondName, secondIndex); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := nativePS("verify-primary", primaryName, primaryIndex); err != nil {
+		t.Fatal(err)
+	}
+	u := uplink(second.LUID())
+	if uint64(u) == primaryLUID || primaryIndex == secondIndex {
+		t.Fatal("expected distinct test interfaces")
+	}
+	requireNativeUplink(t, u, secondIndex)
+	return second, secondIndex, secondName, removeUplink
+}
+
+func minimumNativeMTU(t *testing.T, primaryName string, primaryIndex uint32, primaryLUID uint64) {
+	t.Helper()
+	if _, err := nativePS("minimum-mtu", primaryName, primaryIndex); err != nil {
+		t.Fatal(err)
+	}
+	for _, family := range [...]uint16{windows.AF_INET, windows.AF_INET6} {
+		row := windows.MibIpInterfaceRow{Family: family, InterfaceLuid: primaryLUID}
+		if err := windows.GetIpInterfaceEntry(&row); err != nil || row.InterfaceIndex != primaryIndex || row.NlMtu != 1280 {
+			t.Fatalf("primary family %d: index=%d MTU=%d want index=%d MTU=1280, err=%v",
+				family, row.InterfaceIndex, row.NlMtu, primaryIndex, err)
+		}
+	}
 }
 
 func requireNativeUplink(t *testing.T, u uplink, index uint32) {
@@ -195,27 +237,11 @@ func TestNativeWintunDirectly(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	second, secondIndex, secondName := nativeAdapter(t)
-	removeUplink := sync.OnceFunc(func() {
-		if _, err := nativePS("remove-uplink", secondName, secondIndex); err != nil {
-			t.Error(err)
-		}
-	})
-	t.Cleanup(removeUplink)
-	if _, err := nativePS("add-uplink", secondName, secondIndex); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := nativePS("verify-primary", primaryName, primaryIndex); err != nil {
-		t.Fatal(err)
-	}
+	second, secondIndex, secondName, removeUplink := nativeSecondAdapter(t, primaryName, primaryIndex, primary.LUID())
 	u := uplink(second.LUID())
-	if uint64(u) == primary.LUID() || primaryIndex == secondIndex {
-		t.Fatal("expected distinct test interfaces")
-	}
-	requireNativeUplink(t, u, secondIndex)
 	nativeBoundIPv6Control(t, secondIndex)
 	certificate, _ := http3probe.TLS(t, nativeTargets[:]...)
-	wire := newNativeWire(t, second, certificate, failures, removeUplink)
+	wire := newNativeWire(t, second, certificate, failures, removeUplink, 0)
 
 	pumpDone = make(chan struct{})
 	go func() {
@@ -298,16 +324,7 @@ func TestNativeWintunDirectly(t *testing.T) {
 		return nil, err
 	}
 	nativeChild(t, primaryIndex, nativeBoth, certificate.Certificate[0], prepare(available), failures)
-	if _, err := nativePS("minimum-mtu", primaryName, primaryIndex); err != nil {
-		t.Fatal(err)
-	}
-	for _, family := range [...]uint16{windows.AF_INET, windows.AF_INET6} {
-		row := windows.MibIpInterfaceRow{Family: family, InterfaceLuid: primary.LUID()}
-		if err := windows.GetIpInterfaceEntry(&row); err != nil || row.InterfaceIndex != primaryIndex || row.NlMtu != 1280 {
-			t.Fatalf("primary family %d: index=%d MTU=%d want index=%d MTU=1280, err=%v",
-				family, row.InterfaceIndex, row.NlMtu, primaryIndex, err)
-		}
-	}
+	minimumNativeMTU(t, primaryName, primaryIndex, primary.LUID())
 	primary.ForceMTU(1280)
 	if mtu, err := mux.MTU(); err != nil || mtu != 1280 {
 		t.Fatalf("unexpected primary MTU: %d, %v", mtu, err)
@@ -365,12 +382,17 @@ func TestNativeWintunDirectly(t *testing.T) {
 
 func nativeChild(t *testing.T, index uint32, mode byte, certificate []byte, prepare func(uint32) func(), failures <-chan error) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-	defer cancel()
 	path, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
+	nativeChildAt(t, path, index, mode, certificate, prepare, failures)
+}
+
+func nativeChildAt(t *testing.T, path string, index uint32, mode byte, certificate []byte, prepare func(uint32) func(), failures <-chan error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
 	cmd := exec.CommandContext(ctx, path, "-test.run=^TestNativeWintunUDPChild$")
 	cmd.Env = append(os.Environ(), fmt.Sprintf("AMNEZIA_NATIVE_WINTUN_CHILD=%d", index))
 	var log bytes.Buffer

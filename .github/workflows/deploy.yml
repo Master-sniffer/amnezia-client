@@ -214,6 +214,8 @@ jobs:
     outputs:
       msi_id: ${{ steps.windows-msi.outputs.artifact-id }}
       msi_digest: ${{ steps.windows-msi.outputs.artifact-digest }}
+      probe_id: ${{ steps.windows-direct-probe.outputs.artifact-id }}
+      probe_hash: ${{ steps.build-direct-probe.outputs.sha256 }}
 
     env:
       QT_VERSION: 6.10.1
@@ -293,6 +295,25 @@ jobs:
       run: |
         set WIX_ROOT_PATH="${{ env.USERPROFILE }}\.dotnet\tools"
         deploy\build.bat --installer all
+
+    - &windows-direct-probe-build
+      name: Build the Directly test client separately from the installers
+      id: build-direct-probe
+      shell: pwsh
+      run: |
+        cmake --build deploy/build --config Release --target direct_session_probe
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        $file = 'deploy/build/client/tests/windows/Release/direct_session_probe.exe'
+        "sha256=$((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash)" >> $env:GITHUB_OUTPUT
+    - &windows-direct-probe-upload
+      name: Upload the Directly test client
+      id: windows-direct-probe
+      uses: actions/upload-artifact@v7
+      with:
+        name: windows-direct-probe-${{ github.job }}
+        path: deploy/build/client/tests/windows/Release/direct_session_probe.exe
+        if-no-files-found: error
+        retention-days: 2
 
     - name: 'Upload Windows test build'
       uses: actions/upload-artifact@v7
@@ -1126,6 +1147,8 @@ jobs:
     outputs:
       msi_id: ${{ steps.windows-msi.outputs.artifact-id }}
       msi_digest: ${{ steps.windows-msi.outputs.artifact-digest }}
+      probe_id: ${{ steps.windows-direct-probe.outputs.artifact-id }}
+      probe_hash: ${{ steps.build-direct-probe.outputs.sha256 }}
     env:
       QT_VERSION: 6.10.1
       AMNEZIA_WINDOWS_APP_INCLUDE: 'OFF'
@@ -1151,6 +1174,8 @@ jobs:
         $package = @(Get-ChildItem deploy/build/AmneziaVPN_*_windows_x64.msi -File)
         if ($package.Count -ne 1) { throw 'Expected a single test MSI.' }
         $package[0] | Rename-Item -NewName { $_.Name.Replace('AmneziaVPN_', 'AmneziaVPN_without_include_') }
+    - *windows-direct-probe-build
+    - *windows-direct-probe-upload
     - *windows-msi-upload
 
   test-windows-direct:
@@ -1408,6 +1433,8 @@ jobs:
     env:
       AMNEZIA_MSI_ID: ${{ needs.Build-Windows.outputs.msi_id }}
       AMNEZIA_MSI_DIGEST: ${{ needs.Build-Windows.outputs.msi_digest }}
+      AMNEZIA_PROBE_ID: ${{ needs.Build-Windows.outputs.probe_id }}
+      AMNEZIA_PROBE_HASH: ${{ needs.Build-Windows.outputs.probe_hash }}
       AMNEZIA_WINDOWS_APP_INCLUDE: 'ON'
     steps: &test-windows-installation
       - uses: actions/checkout@v4
@@ -1416,6 +1443,7 @@ jobs:
           sparse-checkout: |
             client/tests/windows
             client/server_scripts/xray
+            recipes/windows-direct
       - uses: actions/setup-go@v6
         with:
           go-version-file: client/tests/windows/go.mod
@@ -1424,6 +1452,11 @@ jobs:
         with:
           artifact-ids: ${{ env.AMNEZIA_MSI_ID }}
           path: package
+          merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ env.AMNEZIA_PROBE_ID }}
+          path: direct-probe
           merge-multiple: true
       - name: Check the installed client and service on a disposable runner
         shell: pwsh
@@ -1441,6 +1474,8 @@ jobs:
     env:
       AMNEZIA_MSI_ID: ${{ needs.build-windows-without-include.outputs.msi_id }}
       AMNEZIA_MSI_DIGEST: ${{ needs.build-windows-without-include.outputs.msi_digest }}
+      AMNEZIA_PROBE_ID: ${{ needs.build-windows-without-include.outputs.probe_id }}
+      AMNEZIA_PROBE_HASH: ${{ needs.build-windows-without-include.outputs.probe_hash }}
       AMNEZIA_WINDOWS_APP_INCLUDE: 'OFF'
     steps: *test-windows-installation
 

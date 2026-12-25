@@ -182,7 +182,7 @@ try {
     if (Get-OptionalDrivers) { throw 'The no-profile test unexpectedly registered an optional driver.' }
     Write-Host 'Verified GUI startup and window close without a VPN profile.'
     python (Join-Path $PSScriptRoot 'runNativeWindowsTests.py') --installed
-    if ($LASTEXITCODE -ne 0) { throw 'IPv6 through the installed Xray runtime failed.' }
+    if ($LASTEXITCODE -ne 0) { throw 'The installed Xray IPv6 or Directly probe failed.' }
     if ((Get-TestService).ProcessId -ne $serviceId) { throw 'The service restarted during the tunnel probe.' }
 } catch {
     $testFailure = $_

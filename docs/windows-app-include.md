@@ -872,6 +872,17 @@ a profile. They repeat the local IPv6 probe with the installed
 before removing the package. The server uses the Xray CLI version from
 the repository's Dockerfile.
 
+Both MSI jobs build a separate [Directly test client](../client/tests/windows/testWindowsDirectSession.cpp)
+with the service's `WindowsDirect::Session` code. The test verifies the
+client hash and runs it in a temporary LocalSystem service on a disposable
+runner. The installed `tun2socks.exe` owns the primary Wintun adapter.
+The test checks the PID of the pipe server and the owner of UDP sockets
+on a second adapter. At MTU 1280 the selected executable must reach the
+local UDP and HTTP/3 receivers in both address orders. A different
+executable must use the local SOCKS5 echo server. The selected executable
+must also use SOCKS5 before activation and after the stop acknowledgement.
+This tests the control pipe independently of GUI selection and WFP activation.
+
 `XrayIpv6RoutePolicyTest` exercises route creation, repair and removal
 on the hosted Windows runner. A child process exits with an active
 guard on a unique documentation prefix. The parent checks recovery,

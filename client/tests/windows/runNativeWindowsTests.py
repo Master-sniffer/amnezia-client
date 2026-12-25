@@ -103,8 +103,15 @@ def wintun_installed():
     return int(count.strip()) > 0
 
 
-def test_installed(env):
+def test_installed(env, directory):
     import ctypes
+    from installedDirectService import run_installed_direct_service
+
+    probe = Path("direct-probe/direct_session_probe.exe")
+    digest = hashlib.sha256(probe.read_bytes()).hexdigest()
+    if digest != os.environ["AMNEZIA_PROBE_HASH"].lower():
+        raise RuntimeError("The Directly test client does not match this Windows build")
+    build_direct_test(directory)
 
     installed = Path(os.environ["ProgramFiles"]).resolve() / "AmneziaVPN"
 
@@ -120,6 +127,7 @@ def test_installed(env):
     baseline = wintun_installed()
     try:
         xray_test(env).check_returncode()
+        run_installed_direct_service(directory / "direct.test.exe", probe)
     finally:
         if not baseline and wintun_installed():
             dll = ctypes.WinDLL(wintun, winmode=0x100 | 0x800, use_last_error=True)
@@ -140,14 +148,14 @@ def main():
         stage_xray(directory)
         env = dict(os.environ, AMNEZIA_NATIVE_WINTUN="1", XRAY_BIN=str(directory / "xray.exe"))
         if args.installed:
-            test_installed(env)
+            test_installed(env, directory)
             return
         stage_wintun(directory)
         build_tun2socks(directory)
         build_direct_test(directory)
         env.pop("AMNEZIA_XRAY_DLL", None)
         env["TUN2SOCKS_BIN"] = str(directory / "tun2socks.exe")
-        direct_test = subprocess.run([directory / "direct.test.exe", "-test.run=^TestNativeWintunDirectly$",
+        direct_test = subprocess.run([directory / "direct.test.exe", "-test.run=^(TestNativeWintunDirectly|TestNativeWireInstalledPID)$",
                                       "-test.v", "-test.timeout=6m"], cwd=directory, env=env)
         result = xray_test(env)
         direct_test.check_returncode()

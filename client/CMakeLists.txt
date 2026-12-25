@@ -355,6 +355,10 @@ if(OVPN_SCRIPTS)
     )
 endif()
 
+if(WIN32)
+    add_subdirectory(tests/windows)
+endif()
+
 if(AMNEZIA_BUILD_TESTS)
     add_subdirectory(tests)
 endif()

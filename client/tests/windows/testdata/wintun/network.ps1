@@ -9,7 +9,21 @@ if ($mode -eq 'driver') {
 $index = [uint32]$env:AMNEZIA_TEST_INDEX
 $name = $env:AMNEZIA_TEST_ALIAS
 if ($name -notmatch '^AmneziaDirectCI-[0-9]{1,10}-[0-9]{1,19}$') { throw 'Test adapter name required' }
-if ($mode -eq 'verify-removed') {
+if ($mode -eq 'remove-device') {
+    $adapter = Get-NetAdapter -IncludeHidden | Where-Object Name -eq $name
+    if ($adapter) {
+        $guid = [Guid]$env:AMNEZIA_TEST_GUID
+        if ($guid -eq [Guid]::Empty -or [Guid]$adapter.InterfaceGuid -ne $guid -or ($index -and $adapter.ifIndex -ne $index) -or
+            $adapter.InterfaceDescription -notmatch 'WireGuard|Wintun|tun2socks') {
+            throw 'Unexpected adapter identity during installed probe cleanup'
+        }
+        $device = @(Get-CimInstance Win32_NetworkAdapter | Where-Object { $_.GUID -and [Guid]$_.GUID -eq $guid })
+        if ($device.Count -ne 1 -or !$device[0].PNPDeviceID) { throw 'No unique test device found' }
+        pnputil.exe /remove-device $device[0].PNPDeviceID | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'Temporary device removal failed' }
+    }
+}
+if ($mode -in @('verify-removed','remove-device')) {
     $deadline = [DateTime]::UtcNow.AddSeconds(10)
     do {
         if (-not (Get-NetAdapter -IncludeHidden -ErrorAction Stop | Where-Object { $_.Name -ceq $name })) { exit 0 }
@@ -19,6 +33,7 @@ if ($mode -eq 'verify-removed') {
 }
 $adapter = Get-NetAdapter -Name $name -IncludeHidden
 if ($adapter.Name -cne $name -or $adapter.ifIndex -ne $index) { throw 'Adapter identity mismatch' }
+if ($env:AMNEZIA_TEST_GUID -and [Guid]$adapter.InterfaceGuid -ne [Guid]$env:AMNEZIA_TEST_GUID) { throw 'Adapter GUID mismatch' }
 
 $targets = @('198.51.100.10','2001:db8:2::10')
 $uplink = $mode -in @('add-uplink','remove-uplink','withdraw-uplink-v6')

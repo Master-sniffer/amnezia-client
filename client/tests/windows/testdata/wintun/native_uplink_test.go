@@ -43,6 +43,7 @@ func nativeTestFlow(flow Flow) bool {
 
 type nativeWire struct {
 	device       Device
+	serverPID    uint32
 	endpoint     *channel.Endpoint
 	stack        *stack.Stack
 	grants       sync.Map
@@ -58,11 +59,11 @@ type nativeWire struct {
 	removeConfig func()
 }
 
-func newNativeWire(t *testing.T, device Device, certificate tls.Certificate, failures chan<- error, removeConfig func()) *nativeWire {
+func newNativeWire(t *testing.T, device Device, certificate tls.Certificate, failures chan<- error, removeConfig func(), serverPID uint32) *nativeWire {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	wire := &nativeWire{
-		device: device, endpoint: channel.New(128, 1500, ""), failures: failures, ctx: ctx, cancel: cancel, removeConfig: removeConfig,
+		device: device, serverPID: serverPID, endpoint: channel.New(128, 1500, ""), failures: failures, ctx: ctx, cancel: cancel, removeConfig: removeConfig,
 		stack: stack.New(stack.Options{
 			NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol},
 			TransportProtocols: []stack.TransportProtocolFactory{udp.NewProtocol},
@@ -173,6 +174,14 @@ func (w *nativeWire) allow(conn net.Conn, dst netip.AddrPort) error {
 	return nil
 }
 
+func (w *nativeWire) checkInstalledFlow(flow Flow) bool {
+	if w.serverPID <= 4 || !nativeTestFlow(flow) {
+		return false
+	}
+	owner, ok := lookupSocket(flow)
+	return ok && owner.pid == w.serverPID
+}
+
 func (w *nativeWire) read() {
 	var storage [1500]byte
 	bufs := [][]byte{storage[:]}
@@ -197,9 +206,18 @@ func (w *nativeWire) read() {
 			continue
 		}
 		family := nativeFamily(flow.Destination.Addr())
-		_, allowed := w.grants.Load(flow)
-		if !allowed || flow.Source.Addr() != nativeUplinkAddrs[family] || !nativeUDPChecksum(packet, flow, true) {
+		if flow.Source.Addr() != nativeUplinkAddrs[family] || !nativeUDPChecksum(packet, flow, true) {
 			w.fail(fmt.Errorf("unexpected packet on uplink: %v", flow))
+			continue
+		}
+		var allowed bool
+		if w.serverPID == 0 {
+			_, allowed = w.grants.Load(flow)
+		} else {
+			allowed = w.checkInstalledFlow(flow)
+		}
+		if !allowed {
+			w.fail(fmt.Errorf("unexpected socket owner on uplink: %v", flow))
 			continue
 		}
 		if _, seen := w.seen.LoadOrStore(flow, struct{}{}); !seen {
