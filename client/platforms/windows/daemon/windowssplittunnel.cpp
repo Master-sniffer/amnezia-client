@@ -3,6 +3,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 #include "windowssplittunnel.h"
+#include "windowsexecutablepath.h"
 
 #include <qassert.h>
 
@@ -27,7 +28,6 @@
 #include <QMap>
 #include <QNetworkInterface>
 #include <QScopeGuard>
-#include <QUrl>
 
 #pragma region
 
@@ -162,18 +162,6 @@ DWORD verifiedParentId(const ProcessInfo &process, const QMap<DWORD, ProcessInfo
         return 0;
     }
     return parent->ProcessId;
-}
-
-QString normalizeExecutablePath(const QString& path) {
-  QString normalized = path.trimmed();
-  if (normalized.startsWith("file:", Qt::CaseInsensitive)) {
-    const QString localPath = QUrl(normalized).toLocalFile();
-    if (!localPath.isEmpty()) {
-      normalized = localPath;
-    }
-  }
-  normalized.replace('/', '\\');
-  return normalized;
 }
 
 }  // namespace
@@ -448,14 +436,11 @@ std::vector<uint8_t> WindowsSplitTunnel::generateAppConfiguration(
   size_t cummulated_string_size = 0;
   QStringList dosPaths;
   for (auto const& path : appPaths) {
-    const QString normalizedPath = normalizeExecutablePath(path);
-    auto dosPath = convertPath(normalizedPath);
-    if (dosPath.isEmpty()) {
-      logger.error() << "Rejecting split-tunnel app path with empty device "
-                        "conversion:"
-                     << normalizedPath;
-      continue;
-    }
+      const auto dosPath = WindowsExecutablePath::toNative(path);
+      if (dosPath.isEmpty()) {
+          logger.error() << "Rejecting split-tunnel app path with empty device conversion";
+          continue;
+      }
     dosPaths.append(dosPath);
     cummulated_string_size += dosPath.toStdWString().size() * sizeof(wchar_t);
   }
@@ -752,58 +737,6 @@ bool WindowsSplitTunnel::isInstalled() {
   CloseServiceHandle(serviceManager);
   CloseServiceHandle(servicehandle);
   return err != ERROR_SERVICE_DOES_NOT_EXIST;
-}
-
-QString WindowsSplitTunnel::convertPath(const QString& path) {
-  const QString normalizedPath = normalizeExecutablePath(path);
-  if (normalizedPath.isEmpty()) {
-    logger.error() << "Empty executable path for DOS device conversion";
-    return "";
-  }
-  auto parts = normalizedPath.split("\\", Qt::SkipEmptyParts);
-  if (parts.isEmpty()) {
-    logger.error() << "Invalid executable path for DOS device conversion:"
-                   << normalizedPath;
-    return "";
-  }
-  QString driveLetter = parts.takeFirst();
-  if (!driveLetter.contains(":") || parts.size() == 0) {
-    // device should contain : for e.g C:
-    logger.error() << "Invalid executable path for DOS device conversion:"
-                   << normalizedPath;
-    return "";
-  }
-  QByteArray buffer(2048 * sizeof(wchar_t), 0);
-  DWORD ok = 0;
-  DWORD err = ERROR_SUCCESS;
-  for (int attempt = 0; attempt < 4; ++attempt) {
-    ok = QueryDosDeviceW(reinterpret_cast<LPCWSTR>(driveLetter.utf16()),
-                         reinterpret_cast<LPWSTR>(buffer.data()),
-                         buffer.size() / sizeof(wchar_t));
-    if (ok != 0) {
-      break;
-    }
-    err = GetLastError();
-    if (err != ERROR_INSUFFICIENT_BUFFER) {
-      WindowsUtils::windowsLog("Err fetching dos path");
-      logger.error() << "QueryDosDeviceW failed for" << driveLetter
-                     << "error:" << err;
-      return "";
-    }
-    buffer.resize(buffer.size() * 2);
-    buffer.fill(0);
-  }
-  if (ok == 0) {
-    WindowsUtils::windowsLog("Err fetching dos path");
-    logger.error() << "QueryDosDeviceW failed after buffer growth for"
-                   << driveLetter << "error:" << err;
-    return "";
-  }
-  QString deviceName;
-  deviceName = QString::fromWCharArray((wchar_t*)buffer.data());
-  parts.prepend(deviceName);
-
-  return parts.join("\\");
 }
 
 // static

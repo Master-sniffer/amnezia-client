@@ -56,7 +56,6 @@ class WindowsSplitTunnel final {
   bool isRunning();
 
   static bool detectConflict();
-  static QString convertPath(const QString &path);
 
   // States for GetState
   enum DRIVER_STATE {

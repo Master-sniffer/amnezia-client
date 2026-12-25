@@ -1,8 +1,8 @@
 #include "windowsdirect.h"
-#include "windowssplittunnel.h"
+#include "windowsexecutablepath.h"
 
-#include <aclapi.h>
 #include <windows.h>
+#include <aclapi.h>
 
 #include <QCoreApplication>
 #include <QDeadlineTimer>
@@ -124,7 +124,7 @@ WindowsDirect::Session::start(quint64 tunnel, quint64 uplink, const QString &pro
     }
     QJsonArray paths;
     for (const auto &application : applications) {
-        const auto path = WindowsSplitTunnel::convertPath(application);
+        const auto path = WindowsExecutablePath::toNative(application);
         if (path.isEmpty() || path.contains(QChar::Null)) {
             return {};
         }
