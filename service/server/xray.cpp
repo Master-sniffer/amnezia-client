@@ -34,6 +34,7 @@
     #include <winsock2.h>
     #include <ws2tcpip.h>
 
+    #include "core/protocols/windowsXrayPeer.h"
     #include "killswitch.h"
     #include "platforms/windows/daemon/windowsdaemon.h"
     #include "platforms/windows/daemon/windowsfirewall.h"
@@ -48,10 +49,9 @@
 #ifdef Q_OS_WIN
 namespace
 {
-    QStringList configuredPeerHosts(const QString &configuration)
+    QStringList configuredPeerHosts(const QJsonObject &config)
     {
         QStringList hosts;
-        const auto config = QJsonDocument::fromJson(configuration.toUtf8()).object();
         for (const auto &outbound : config.value(QStringLiteral("outbounds")).toArray()) {
             const auto settings = outbound.toObject().value(QStringLiteral("settings")).toObject();
             for (const auto &key : { QStringLiteral("vnext"), QStringLiteral("servers") }) {
@@ -88,7 +88,6 @@ namespace
 
     QPair<QString, QHostAddress> appIncludePin(const QJsonObject &config, const QJsonObject &outbound)
     {
-        const auto hosts = config.value(QStringLiteral("dns")).toObject().value(QStringLiteral("hosts")).toObject();
         if (outbound.value(QStringLiteral("protocol")) != QStringLiteral("vless")) {
             return {};
         }
@@ -102,8 +101,8 @@ namespace
             return { {}, literal };
         }
         const auto domain = QString::fromLatin1(QUrl::toAce(name));
-        const QHostAddress address(hosts.value(QStringLiteral("full:") + domain).toString());
-        if (hosts.size() != 1 || domain.isEmpty() || address.isNull()) {
+        const auto address = WindowsXrayPeer::pinnedAddress(config, domain);
+        if (domain.isEmpty() || address.isNull()) {
             return {};
         }
         return { domain, address };
@@ -327,8 +326,12 @@ qint64 Xray::startTunnel(const QString &config, const QHostAddress &peer)
     }
 
     if (peer.protocol() == QAbstractSocket::IPv6Protocol) {
-        const auto resolve = [](const QString &host) { return QHostInfo::fromName(host).addresses(); };
-        if (!XrayIpv6RoutePolicy::isConfiguredPeer(peer, configuredPeerHosts(config), resolve)) {
+        const auto profile = QJsonDocument::fromJson(config.toUtf8()).object();
+        const auto resolve = [&profile](const QString &host) {
+            const auto pin = WindowsXrayPeer::pinnedAddress(profile, host);
+            return pin.isNull() ? QHostInfo::fromName(host).addresses() : QList<QHostAddress> { pin };
+        };
+        if (!XrayIpv6RoutePolicy::isConfiguredPeer(peer, configuredPeerHosts(profile), resolve)) {
             return 0;
         }
         SOCKADDR_INET destination {};

@@ -20,6 +20,11 @@
 
 #include <exception>
 
+#ifdef Q_OS_WIN
+    #include "windowsXrayPeer.h"
+    #include <QHostInfo>
+#endif
+
 #ifdef Q_OS_MACOS
 static const QString tunName = "utun22";
 #else
@@ -33,7 +38,9 @@ XrayProtocol::XrayProtocol(const QJsonObject &configuration, QObject *parent) : 
     m_routeGateway = NetworkUtilities::getGatewayAndIface().first;
 
     m_routeMode = static_cast<amnezia::RouteMode>(configuration.value(amnezia::configKey::splitTunnelType).toInt());
+#ifndef Q_OS_WIN
     m_remoteAddress = NetworkUtilities::getIPAddress(m_rawConfig.value(amnezia::configKey::hostName).toString());
+#endif
 
     const QString primaryDns = configuration.value(amnezia::configKey::dns1).toString();
     m_dnsServers.push_back(QHostAddress(primaryDns));
@@ -97,6 +104,24 @@ ErrorCode XrayProtocol::start()
     }
 
     xrayConfigStr = amnezia::sanitizeNativeConfig(xrayConfigStr);
+#ifdef Q_OS_WIN
+    const auto configuration = QJsonDocument::fromJson(xrayConfigStr.toUtf8()).object();
+    const auto peer = managesTunnelRoutes() ? WindowsXrayPeer::directPeer(configuration) : std::nullopt;
+    if (peer) {
+        const auto address = WindowsXrayPeer::selectAddress(
+                *peer, [](const QString &host) { return QHostInfo::fromName(host).addresses(); },
+                [](const QHostAddress &candidate) { return NetworkUtilities::AdapterIndexTo(candidate) > 0; });
+        if (address.isNull()) {
+            return ErrorCode::ServerCheckFailed;
+        }
+        m_remoteAddress = address.toString();
+        if (QHostAddress(peer->host).isNull()) {
+            xrayConfigStr = QString::fromUtf8(WindowsXrayPeer::bindXrayPeer(configuration, peer->host, address));
+        }
+    } else {
+        m_remoteAddress = NetworkUtilities::getIPAddress(m_rawConfig.value(amnezia::configKey::hostName).toString());
+    }
+#endif
 
     return IpcClient::withInterface(
             [&](QSharedPointer<IpcInterfaceReplica> iface) {

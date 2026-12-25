@@ -1,5 +1,6 @@
-#include "platforms/windows/windowsAppIncludeRoute.h"
 #include "windowsAppIncludeProtocol.h"
+#include "platforms/windows/windowsAppIncludeRoute.h"
+#include "windowsXrayPeer.h"
 
 #include "core/models/protocols/xrayProtocolConfig.h"
 #include "core/utils/constants/configKeys.h"
@@ -46,6 +47,8 @@ namespace
 {
     using namespace Qt::Literals::StringLiterals;
     using namespace amnezia::serialization::inbounds;
+    using WindowsXrayPeer::hasOnlyFields;
+    using WindowsXrayPeer::usablePeerAddress;
 
     constexpr int connectionTimeout = 1500;
     constexpr int reconnectInterval = 2000;
@@ -199,14 +202,6 @@ namespace
         }
     };
 
-    bool hasOnlyFields(const QJsonObject &object, std::initializer_list<QLatin1String> fields)
-    {
-        const auto names = object.keys();
-        return std::all_of(names.cbegin(), names.cend(), [fields](const QString &name) {
-            return std::find(fields.begin(), fields.end(), name) != fields.end();
-        });
-    }
-
     bool usesExternalTlsFiles(const QJsonObject &stream)
     {
         const auto tls = stream.value("tlsSettings"_L1).toObject();
@@ -242,13 +237,6 @@ namespace
             return !outboundTag.isEmpty() && rule.value("outboundTag"_L1).toString() == outboundTag
                     && !rule.contains("balancerTag"_L1);
         });
-    }
-
-    bool usablePeerAddress(const QHostAddress &address)
-    {
-        return !address.isNull() && address != QHostAddress::AnyIPv4 && address != QHostAddress::AnyIPv6
-                && !address.isBroadcast() && !address.isMulticast() && !address.isLoopback() && !address.isLinkLocal()
-                && address.scopeId().isEmpty();
     }
 
     struct XrayProfile
@@ -311,24 +299,6 @@ namespace
                                   [first](const QHostAddress &address) { return address.protocol() == first; });
         }
         return addresses;
-    }
-
-    QByteArray bindXrayPeer(QJsonObject configuration, const QString &host, const QHostAddress &address,
-                            const QString &uplink)
-    {
-        auto outbound = configuration.value("outbounds"_L1).toArray().first().toObject();
-        auto stream = outbound.value("streamSettings"_L1).toObject();
-        auto options = stream.value("sockopt"_L1).toObject();
-        options.insert("interface"_L1, uplink);
-        if (QHostAddress(host).isNull()) {
-            const QJsonObject hosts { { "full:"_L1 + host, address.toString() } };
-            configuration.insert("dns"_L1, QJsonObject { { "hosts"_L1, hosts } });
-            options.insert("domainStrategy"_L1, "ForceIP"_L1);
-        }
-        stream.insert("sockopt"_L1, options);
-        outbound.insert("streamSettings"_L1, stream);
-        configuration.insert("outbounds"_L1, QJsonArray { outbound });
-        return QJsonDocument(configuration).toJson(QJsonDocument::Compact);
     }
 
     std::optional<XrayProfile> xrayProfile(const QJsonObject &connectionConfiguration)
@@ -1195,7 +1165,8 @@ struct WindowsAppIncludeProtocol::Session
             guardError(ErrorCode::AppSplitIncludePeerUnavailable);
             return;
         }
-        const auto config = bindXrayPeer(std::exchange(xrayConfiguration, {}), host, peerAddress, uplink);
+        const auto config =
+                WindowsXrayPeer::bindXrayPeer(std::exchange(xrayConfiguration, {}), host, peerAddress, uplink);
         if (config.size() > maxXrayProfileSize) {
             guardError(ErrorCode::AppSplitIncludeUnsupportedProfile);
             return;

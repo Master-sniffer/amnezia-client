@@ -1,3 +1,4 @@
+#include "../core/protocols/windowsXrayPeer.h"
 #include "../core/protocols/xrayRoutes.h"
 #include "xrayipv6routepolicy.h"
 
@@ -18,7 +19,127 @@ class XrayIpv6RoutePolicyTest : public QObject
 {
     Q_OBJECT
 
+    static QJsonObject xrayPeer()
+    {
+        return QJsonDocument::fromJson(R"({
+            "inbounds": [{"protocol":"socks","listen":"127.0.0.1"}],
+            "outbounds": [{
+                "protocol":"vless",
+                "settings":{"vnext":[{"address":"peer.invalid","port":443,"users":[]}]},
+                "streamSettings":{"network":"tcp","security":"tls","tlsSettings":{"serverName":"tls.invalid"}}
+            }]
+        })")
+                .object();
+    }
+
 private slots:
+    void pinsOneReachablePeerWithoutChangingTheTlsName()
+    {
+        using namespace WindowsXrayPeer;
+        const QHostAddress v4("192.0.2.1"_L1);
+        const QHostAddress v6("2001:db8::7"_L1);
+        const auto original = xrayPeer();
+        const auto peer = directPeer(original);
+        QVERIFY(peer);
+        QCOMPARE(peer->host, "peer.invalid"_L1);
+        QStringList queries;
+        const auto selected = selectAddress(
+                *peer,
+                [&](const QString &host) {
+                    queries.append(host);
+                    return QList<QHostAddress> { QHostAddress::LocalHostIPv6, QHostAddress("::ffff:192.0.2.1"_L1), v4,
+                                                 v6 };
+                },
+                [&](const QHostAddress &address) { return address != v4; });
+        QCOMPARE(queries, QStringList { peer->host });
+        QCOMPARE(selected, v6);
+        const auto bound = QJsonDocument::fromJson(bindXrayPeer(original, peer->host, selected)).object();
+        QCOMPARE(pinnedAddress(bound, peer->host), v6);
+        QVERIFY(pinnedAddress(bound, "other.invalid"_L1).isNull());
+        const auto outbound = bound.value("outbounds"_L1).toArray().first().toObject();
+        const auto stream = outbound.value("streamSettings"_L1).toObject();
+        QCOMPARE(stream.value("tlsSettings"_L1).toObject().value("serverName"_L1).toString(), "tls.invalid"_L1);
+        QCOMPARE(outbound.value("settings"_L1),
+                 original.value("outbounds"_L1).toArray().first().toObject().value("settings"_L1));
+        QCOMPARE(bound.value("inbounds"_L1), original.value("inbounds"_L1));
+        QVERIFY(!stream.value("sockopt"_L1).toObject().contains("interface"_L1));
+        QVERIFY(!directPeer(bound));
+        const auto via = QJsonDocument::fromJson(bindXrayPeer(original, peer->host, v4, "uplink"_L1)).object();
+        QCOMPARE(pinnedAddress(via, peer->host), v4);
+        QCOMPARE(via.value("outbounds"_L1)
+                         .toArray()
+                         .first()
+                         .toObject()
+                         .value("streamSettings"_L1)
+                         .toObject()
+                         .value("sockopt"_L1)
+                         .toObject()
+                         .value("interface"_L1)
+                         .toString(),
+                 "uplink"_L1);
+    }
+
+    void respectsSourceFamilyAndLiteralPeers()
+    {
+        using namespace WindowsXrayPeer;
+        const QHostAddress v4("192.0.2.1"_L1);
+        const QHostAddress v6("2001:db8::7"_L1);
+        const auto any = [](const QHostAddress &) { return true; };
+        auto config = xrayPeer();
+        auto outbound = config.value("outbounds"_L1).toArray().first().toObject();
+        for (const auto &source : { "0.0.0.0"_L1, "::"_L1 }) {
+            outbound.insert("sendThrough"_L1, source);
+            config.insert("outbounds"_L1, QJsonArray { outbound });
+            const auto peer = directPeer(config);
+            QVERIFY(peer);
+            const auto expected = source == "0.0.0.0"_L1 ? v4 : v6;
+            const auto other = expected == v4 ? v6 : v4;
+            QCOMPARE(selectAddress(
+                             *peer, [&](const QString &) { return QList<QHostAddress> { other, expected }; }, any),
+                     expected);
+            QVERIFY(selectAddress(*peer, [&](const QString &) { return QList<QHostAddress> { other }; }, any).isNull());
+        }
+        const auto numeric = QJsonDocument::fromJson(R"({"outbounds":[{"protocol":"trojan",
+            "settings":{"servers":[{"address":"2001:db8::7","port":443}]}}]})")
+                                     .object();
+        const auto peer = directPeer(numeric);
+        QVERIFY(peer);
+        bool queried = false;
+        QCOMPARE(selectAddress(
+                         *peer,
+                         [&](const QString &) {
+                             queried = true;
+                             return QList<QHostAddress> {};
+                         },
+                         any),
+                 v6);
+        QVERIFY(!queried);
+    }
+
+    void leavesCustomOrAmbiguousOutboundsAlone()
+    {
+        using namespace WindowsXrayPeer;
+        const auto profile = xrayPeer();
+        const auto outbound = profile.value("outbounds"_L1).toArray().first().toObject();
+        auto config = profile;
+        config.insert("dns"_L1, QJsonObject { { "hosts"_L1, QJsonObject { { "domain:invalid"_L1, "192.0.2.3"_L1 } } } });
+        QVERIFY(!directPeer(config));
+        config = profile;
+        config.insert("outbounds"_L1, QJsonArray { outbound, outbound });
+        QVERIFY(!directPeer(config));
+        auto custom = outbound;
+        const auto peer = custom.value("settings"_L1).toObject().value("vnext"_L1).toArray().first();
+        custom.insert("settings"_L1, QJsonObject { { "vnext"_L1, QJsonArray { peer, peer } } });
+        config.insert("outbounds"_L1, QJsonArray { custom });
+        QVERIFY(!directPeer(config));
+        for (const auto &option : { "domainStrategy"_L1, "dialerProxy"_L1, "interface"_L1 }) {
+            custom = outbound;
+            custom.insert("streamSettings"_L1, QJsonObject { { "sockopt"_L1, QJsonObject { { option, "custom"_L1 } } } });
+            config.insert("outbounds"_L1, QJsonArray { custom });
+            QVERIFY(!directPeer(config));
+        }
+    }
+
     void fullTunnelOwnsOnlyItsIpv4DnsRoutes()
     {
         using namespace amnezia::protocols::xray;
