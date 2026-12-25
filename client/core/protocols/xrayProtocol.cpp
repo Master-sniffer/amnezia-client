@@ -1,4 +1,5 @@
 #include "xrayProtocol.h"
+#include "xrayRoutes.h"
 
 #include "core/models/protocols/xrayProtocolConfig.h"
 #include "core/protocols/protocolUtils.h"
@@ -13,7 +14,6 @@
 #include <QJsonDocument>
 #include <QTimer>
 #include <QJsonObject>
-#include <QNetworkInterface>
 #include <QtCore/qlogging.h>
 #include <QtCore/qobjectdefs.h>
 #include <QtCore/qprocess.h>
@@ -338,57 +338,38 @@ ErrorCode XrayProtocol::setupRouting()
 {
     return IpcClient::withInterface(
             [this](QSharedPointer<IpcInterfaceReplica> iface) -> ErrorCode {
+                QJsonObject config = m_rawConfig;
+                config.insert("vpnServer", m_remoteAddress);
+#ifdef Q_OS_WIN
+                config.insert(amnezia::configKey::xrayOwnerToken, m_xrayToken);
+                auto enablePeerTraffic = iface->enablePeerTraffic(config);
+                if (!enablePeerTraffic.waitForFinished() || !enablePeerTraffic.returnValue()) {
+                    qCritical() << "Failed to configure Windows Xray tunnel";
+                    return ErrorCode::InternalError;
+                }
+#else
                 auto createTun = iface->createTun(tunName, amnezia::protocols::xray::defaultLocalAddr);
                 if (!createTun.waitForFinished() || !createTun.returnValue()) {
                     qCritical() << "Failed to assign IP address for TUN";
                     return ErrorCode::InternalError;
                 }
 
-#ifndef Q_OS_WIN
                 auto updateResolvers = iface->updateResolvers(tunName, m_dnsServers);
                 if (!updateResolvers.waitForFinished() || !updateResolvers.returnValue()) {
                     qCritical() << "Failed to set DNS resolvers for TUN";
                     return ErrorCode::InternalError;
                 }
-#endif
 
-#ifdef Q_OS_WIN
-                int vpnAdapterIndex = -1;
-                QList<QNetworkInterface> netInterfaces = QNetworkInterface::allInterfaces();
-                for (auto &netInterface : netInterfaces) {
-                    for (auto &address : netInterface.addressEntries()) {
-                        if (m_vpnLocalAddress == address.ip().toString())
-                            vpnAdapterIndex = netInterface.index();
+                if (QVariant(m_rawConfig.value(configKey::killSwitchOption).toString()).toBool()) {
+                    auto enableKillSwitch = iface->enableKillSwitch(config, 0);
+                    if (!enableKillSwitch.waitForFinished() || !enableKillSwitch.returnValue()) {
+                        qCritical() << "Failed to enable killswitch";
+                        return ErrorCode::InternalError;
                     }
-                }
-#else
-                static const int vpnAdapterIndex = 0;
-#endif
-                QJsonObject config = m_rawConfig;
-                config.insert("vpnServer", m_remoteAddress);
-#ifdef Q_OS_WIN
-                config.insert(amnezia::configKey::xrayOwnerToken, m_xrayToken);
-                if (vpnAdapterIndex <= 0) {
-                    qCritical() << "Failed to identify the Windows Xray adapter";
-                    return ErrorCode::InternalError;
-                }
-#endif
-                const bool killSwitchEnabled = QVariant(m_rawConfig.value(configKey::killSwitchOption).toString()).toBool();
-                if (killSwitchEnabled) {
-                    if (vpnAdapterIndex != -1) {
-                        auto enableKillSwitch = iface->enableKillSwitch(config, vpnAdapterIndex);
-                        if (!enableKillSwitch.waitForFinished() || !enableKillSwitch.returnValue()) {
-                            qCritical() << "Failed to enable killswitch";
-                            return ErrorCode::InternalError;
-                        }
-                    } else
-                        qWarning() << "Failed to get vpnAdapterIndex. Killswitch disabled";
                 }
 
                 if (m_routeMode == amnezia::RouteMode::VpnAllSites) {
-                    static const QStringList subnets = { "1.0.0.0/8",  "2.0.0.0/7",  "4.0.0.0/6",  "8.0.0.0/5",
-                                                         "16.0.0.0/4", "32.0.0.0/3", "64.0.0.0/2", "128.0.0.0/1" };
-
+                    const auto &subnets = amnezia::protocols::xray::fullTunnelIpv4Prefixes;
                     auto routeAddList = iface->routeAddList(m_vpnGateway, subnets);
                     if (!routeAddList.waitForFinished() || routeAddList.returnValue() != subnets.count()) {
                         qCritical() << "Failed to set routes for TUN";
@@ -396,16 +377,6 @@ ErrorCode XrayProtocol::setupRouting()
                     }
                 }
 
-#ifdef Q_OS_WIN
-                config.insert("vpnAdapterIndex", vpnAdapterIndex);
-                config.insert("vpnGateway", m_vpnGateway);
-
-                auto enablePeerTraffic = iface->enablePeerTraffic(config);
-                if (!enablePeerTraffic.waitForFinished() || !enablePeerTraffic.returnValue()) {
-                    qCritical() << "Failed to enable peer traffic";
-                    return ErrorCode::InternalError;
-                }
-#else
                 auto stopRoutingIpv6 = iface->StopRoutingIpv6();
                 if (!stopRoutingIpv6.waitForFinished() || !stopRoutingIpv6.returnValue()) {
                     qCritical() << "Failed to disable IPv6 routing";

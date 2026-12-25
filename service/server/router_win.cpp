@@ -1,11 +1,14 @@
 #include "router_win.h"
+#include "core/protocols/xrayRoutes.h"
 #include "xrayipv6routepolicy.h"
+#include "xraywindowsroutes.h"
 
 #include <algorithm>
 #include <cstring>
 #include <string>
 #include <tchar.h>
 #include <tlhelp32.h>
+#include <utility>
 
 #include <QProcess>
 #include <QScopeGuard>
@@ -22,44 +25,16 @@ LONG (NTAPI * NtResumeProcess)(HANDLE ProcessHandle)  = NULL;
 
 namespace
 {
-    MIB_IPFORWARD_ROW2 ipv6Route(const NET_LUID &luid, const QString &subnet)
+    bool waitForAddress(MIB_UNICASTIPADDRESS_ROW address)
     {
-        const auto [address, length] = QHostAddress::parseSubnet(subnet);
-        MIB_IPFORWARD_ROW2 route {};
-        InitializeIpForwardEntry(&route);
-        route.InterfaceLuid = luid;
-        route.DestinationPrefix.Prefix.si_family = AF_INET6;
-        route.DestinationPrefix.PrefixLength = static_cast<UINT8>(length);
-        const auto bytes = address.toIPv6Address();
-        std::memcpy(&route.DestinationPrefix.Prefix.Ipv6.sin6_addr, bytes.c, sizeof(bytes.c));
-        route.NextHop.si_family = AF_INET6;
-        route.Metric = 0;
-        route.Protocol = static_cast<NL_ROUTE_PROTOCOL>(MIB_IPPROTO_NETMGMT);
-        return route;
-    }
-
-    bool alreadyRemoved(DWORD status, const NET_LUID &interfaceLuid)
-    {
-        if (status == NO_ERROR || status == ERROR_NOT_FOUND || status == ERROR_FILE_NOT_FOUND) {
-            return true;
+        for (int attempt = 0; attempt < 40; ++attempt) {
+            auto assigned = address;
+            if (GetUnicastIpAddressEntry(&assigned) == NO_ERROR && assigned.DadState == IpDadStatePreferred) {
+                return true;
+            }
+            QThread::msleep(50);
         }
-        NET_IFINDEX index = 0;
-        const auto interfaceStatus = ConvertInterfaceLuidToIndex(&interfaceLuid, &index);
-        return interfaceStatus == ERROR_NOT_FOUND || interfaceStatus == ERROR_FILE_NOT_FOUND;
-    }
-
-    bool ensureXrayRoutes(const QList<MIB_IPFORWARD_ROW2> &routes, qsizetype expected)
-    {
-        return XrayIpv6RoutePolicy::ensureRoutes(
-                routes, expected, [](MIB_IPFORWARD_ROW2 row) { return GetIpForwardEntry2(&row) == NO_ERROR; },
-                [](const MIB_IPFORWARD_ROW2 &row) { return CreateIpForwardEntry2(&row) == NO_ERROR; });
-    }
-
-    bool removeXrayRoutes(QList<MIB_IPFORWARD_ROW2> &routes)
-    {
-        return XrayIpv6RoutePolicy::removeRoutes(routes, [](const MIB_IPFORWARD_ROW2 &row) {
-            return alreadyRemoved(DeleteIpForwardEntry2(&row), row.InterfaceLuid);
-        });
+        return false;
     }
 }
 
@@ -358,73 +333,18 @@ void RouterWin::resetIpStack()
 
 bool RouterWin::createTun(const QString &dev, const QString &subnet)
 {
-    NET_LUID luid;
-    DWORD res = ConvertInterfaceAliasToLuid(reinterpret_cast<const wchar_t*>(dev.utf16()), &luid);
-    if (res != NO_ERROR) {
-        qCritical() << "Failed to convert luid: " << res;
+    NET_LUID luid {};
+    const QHostAddress address(subnet);
+    if (address.protocol() != QAbstractSocket::IPv4Protocol
+        || ConvertInterfaceAliasToLuid(reinterpret_cast<const wchar_t *>(dev.utf16()), &luid) != NO_ERROR) {
         return false;
     }
-
-    HANDLE hEvent = CreateEvent(nullptr, true, false, nullptr);
-    if (!hEvent) {
-        qCritical() << "Failed to allocate event object";
+    if (m_xrayToken != 0 && dev.compare(QStringLiteral("tun2"), Qt::CaseInsensitive) == 0) {
         return false;
     }
-    auto _guardEvent = qScopeGuard([hEvent](){ CloseHandle(hEvent); });
-
-    struct {
-        HANDLE hEvent;
-        NET_LUID luid;
-        const QString &subnet;
-        bool found;
-    } ctx = { .hEvent = hEvent, .luid = luid, .subnet = subnet, .found = false };
-
-    auto cb = [](void *priv, MIB_UNICASTIPADDRESS_ROW *row, MIB_NOTIFICATION_TYPE NotificationType) {
-        auto* c = reinterpret_cast<decltype(ctx)*>(priv);
-        if (row != nullptr && row->InterfaceLuid.Value == c->luid.Value && row->Address.si_family == AF_INET) {
-            char ip[INET_ADDRSTRLEN];
-            inet_ntop(row->Address.Ipv4.sin_family, &row->Address.Ipv4.sin_addr, ip, INET_ADDRSTRLEN);
-            if (c->subnet == ip) {
-                c->found = true;
-                SetEvent(c->hEvent);
-            }
-        }
-    };
-
-    HANDLE hNotif;
-    res = NotifyUnicastIpAddressChange(AF_INET, cb, &ctx, false, &hNotif);
-    if (res != NO_ERROR) {
-        qCritical() << "Failed to subscribe to interface change";
-        return false;
-    }
-    auto _guardNotif = qScopeGuard([hNotif](){ CancelMibChangeNotify2(hNotif); });
-
-    MIB_UNICASTIPADDRESS_ROW row;
-    InitializeUnicastIpAddressEntry(&row);
-
-    row.InterfaceLuid = luid;
-    row.Address.si_family = AF_INET;
-
-    inet_pton(AF_INET, subnet.toStdString().c_str(), &row.Address.Ipv4.sin_addr);
-
-    row.OnLinkPrefixLength = 32;
-    row.ValidLifetime = 0xffffffff;
-    row.PreferredLifetime = 0xffffffff;
-    row.DadState = IpDadStatePreferred;
-
-    res = CreateUnicastIpAddressEntry(&row);
-    if (res != NO_ERROR && res != ERROR_OBJECT_ALREADY_EXISTS) {
-        qDebug() << "Failed to create IP address:" << res;
-        return false;
-    }
-
-    res = WaitForSingleObject(hEvent, 10000);
-    if (res == WAIT_TIMEOUT) {
-        qCritical() << "Timeout of waiting for IP assignment for " << dev << " device";
-        return false;
-    }
-
-    return ctx.found;
+    const auto row = XrayWindowsRoutes::unicast(luid, address);
+    const auto result = CreateUnicastIpAddressEntry(&row);
+    return (result == NO_ERROR || result == ERROR_OBJECT_ALREADY_EXISTS) && waitForAddress(row);
 }
 
 void RouterWin::suspendWcmSvc(bool suspend)
@@ -583,7 +503,7 @@ bool RouterWin::StopRoutingIpv6()
 {
     qDebug() << "RouterWin::StopRoutingIpv6";
 
-    if (m_xrayIpv6Token != 0) {
+    if (m_xrayToken != 0) {
         return false;
     }
 
@@ -655,7 +575,7 @@ bool RouterWin::restoreXrayTunMtus()
             }
             result = SetIpInterfaceEntry(&row);
         }
-        if (!alreadyRemoved(result, m_xrayMtuInterface)) {
+        if (!XrayWindowsRoutes::alreadyRemoved(result, m_xrayMtuInterface)) {
             qWarning() << "Failed to restore Xray Wintun interface MTU" << family << result;
             return false;
         }
@@ -670,9 +590,9 @@ bool RouterWin::blockXrayIpv6(qint64 token)
     if (token <= 0) {
         return false;
     }
-    if (m_xrayIpv6Token != 0) {
-        return XrayIpv6RoutePolicy::owns(token, m_xrayIpv6Token)
-                && ensureXrayRoutes(m_xrayIpv6Blockers, XrayIpv6RoutePolicy::blockedPrefixes.size());
+    if (m_xrayToken != 0) {
+        return XrayIpv6RoutePolicy::owns(token, m_xrayToken)
+                && XrayWindowsRoutes::ensure(m_xrayIpv6Blockers, XrayIpv6RoutePolicy::blockedPrefixes.size());
     }
 
     const auto loopback = findLoopbackIface();
@@ -681,9 +601,9 @@ bool RouterWin::blockXrayIpv6(qint64 token)
         return false;
     }
 
-    m_xrayIpv6Token = token;
+    m_xrayToken = token;
     for (const auto &subnet : XrayIpv6RoutePolicy::blockedPrefixes) {
-        const auto blocker = ipv6Route(loopbackLuid, subnet);
+        const auto blocker = XrayWindowsRoutes::route(loopbackLuid, subnet);
         if (const auto status = CreateIpForwardEntry2(&blocker); status != NO_ERROR) {
             qWarning() << "Failed to install Xray IPv6 loopback route" << subnet << status;
             return false;
@@ -693,135 +613,108 @@ bool RouterWin::blockXrayIpv6(qint64 token)
     return true;
 }
 
-bool RouterWin::prepareXrayIpv6(qint64 token, int tunIndex)
+int RouterWin::prepareXrayTun(qint64 token, int uplink, bool fullTunnel)
 {
-    if (token <= 0 || tunIndex <= 0) {
-        return false;
+    NET_LUID tun {};
+    NET_IFINDEX index = 0;
+    if (!XrayIpv6RoutePolicy::owns(token, m_xrayToken) || uplink <= 0
+        || ConvertInterfaceAliasToLuid(L"tun2", &tun) != NO_ERROR || ConvertInterfaceLuidToIndex(&tun, &index) != NO_ERROR
+        || index == 0 || index == static_cast<NET_IFINDEX>(uplink) || !blockXrayIpv6(token)) {
+        return -1;
+    }
+    if (!m_xrayAddresses.isEmpty()) {
+        if (m_xrayAddresses.size() != (fullTunnel ? 2 : 1)) {
+            return -1;
+        }
+        for (const auto &assigned : std::as_const(m_xrayAddresses)) {
+            if (assigned.InterfaceLuid.Value != tun.Value || !waitForAddress(assigned)) {
+                return -1;
+            }
+        }
+        return static_cast<int>(index);
     }
 
-    NET_LUID tunLuid {};
-    NET_LUID namedTun {};
-    if (ConvertInterfaceIndexToLuid(tunIndex, &tunLuid) != NO_ERROR
-        || ConvertInterfaceAliasToLuid(L"tun2", &namedTun) != NO_ERROR || namedTun.Value != tunLuid.Value) {
-        return false;
-    }
-    const auto tunAddresses = QNetworkInterface::interfaceFromIndex(tunIndex).addressEntries();
-    const QHostAddress xrayAddress(QString::fromLatin1(amnezia::protocols::xray::defaultLocalAddr));
-    if (std::none_of(tunAddresses.cbegin(), tunAddresses.cend(),
-                     [&xrayAddress](const auto &entry) { return entry.ip() == xrayAddress; })) {
-        return false;
-    }
-    if (!blockXrayIpv6(token)) {
-        return false;
-    }
-    if (m_xrayIpv6Address) {
-        return m_xrayIpv6Address->InterfaceLuid.Value == tunLuid.Value;
-    }
     auto rollback = qScopeGuard([this, token] {
-        disableXrayIpv6(token);
+        disableXrayRoutes(token);
         restoreXrayTunMtus();
     });
-    if (!clampXrayTunMtus(tunLuid)) {
-        return false;
-    }
-
-    MIB_UNICASTIPADDRESS_ROW local {};
-    InitializeUnicastIpAddressEntry(&local);
-    local.InterfaceLuid = tunLuid;
-    local.Address.si_family = AF_INET6;
-    if (inet_pton(AF_INET6, "fd33:0:0:2::1", &local.Address.Ipv6.sin6_addr) != 1) {
-        return false;
-    }
-    local.OnLinkPrefixLength = 128;
-    local.ValidLifetime = 0xffffffff;
-    local.PreferredLifetime = 0xffffffff;
-    local.DadState = IpDadStatePreferred;
-    if (const auto status = CreateUnicastIpAddressEntry(&local); status != NO_ERROR) {
-        qWarning() << "Failed to assign IPv6 address to Wintun" << status;
-        return false;
-    }
-    m_xrayIpv6Address = local;
-
-    bool addressReady = false;
-    for (int attempt = 0; attempt < 40; ++attempt) {
-        auto assigned = local;
-        if (GetUnicastIpAddressEntry(&assigned) == NO_ERROR && assigned.DadState == IpDadStatePreferred) {
-            addressReady = true;
-            break;
+    QList<QHostAddress> addresses { QHostAddress(QString::fromLatin1(amnezia::protocols::xray::defaultLocalAddr)) };
+    if (fullTunnel) {
+        if (!clampXrayTunMtus(tun)) {
+            return -1;
         }
-        QThread::msleep(50);
+        addresses.append(QHostAddress(QStringLiteral("fd33:0:0:2::1")));
     }
-    if (!addressReady) {
-        qWarning() << "Wintun IPv6 address did not reach preferred state";
-        return false;
+    for (const auto &address : std::as_const(addresses)) {
+        const auto local = XrayWindowsRoutes::unicast(tun, address);
+        if (const auto status = CreateUnicastIpAddressEntry(&local); status != NO_ERROR) {
+            qWarning() << "Failed to assign Wintun address" << local.Address.si_family << status;
+            return -1;
+        }
+        m_xrayAddresses.append(local);
+        if (!waitForAddress(local)) {
+            qWarning() << "Wintun address did not reach preferred state" << local.Address.si_family;
+            return -1;
+        }
     }
-
     rollback.dismiss();
-    return true;
+    return static_cast<int>(index);
 }
 
-bool RouterWin::enableXrayIpv6(qint64 token)
+bool RouterWin::enableXrayRoutes(qint64 token, const QList<QHostAddress> &resolvers)
 {
-    if (!m_xrayIpv6Address || !blockXrayIpv6(token)) {
+    if (m_xrayAddresses.size() != 2 || !blockXrayIpv6(token)) {
         return false;
     }
-    if (m_xrayIpv6Enabled) {
-        return ensureXrayRoutes(m_xrayIpv6Routes, XrayIpv6RoutePolicy::tunnelPrefixes.size());
+    const auto prefixes = amnezia::protocols::xray::fullTunnelIpv4Routes(resolvers) + XrayIpv6RoutePolicy::tunnelPrefixes;
+    if (!m_xrayRoutes.isEmpty()) {
+        return XrayWindowsRoutes::ensure(m_xrayRoutes, prefixes.size());
     }
-
-    auto rollback = qScopeGuard([this, token] { disableXrayIpv6(token); });
-    for (const auto &subnet : XrayIpv6RoutePolicy::tunnelPrefixes) {
-        const auto route = ipv6Route(m_xrayIpv6Address->InterfaceLuid, subnet);
+    auto rollback = qScopeGuard([this, token] { disableXrayRoutes(token); });
+    for (const auto &subnet : prefixes) {
+        const auto route = XrayWindowsRoutes::route(m_xrayAddresses.constFirst().InterfaceLuid, subnet);
         if (const auto status = CreateIpForwardEntry2(&route); status != NO_ERROR) {
-            qWarning() << "Failed to install Wintun IPv6 route" << subnet << status;
+            qWarning() << "Failed to install Wintun route" << route.NextHop.si_family << status;
             return false;
         }
-        m_xrayIpv6Routes.append(route);
+        m_xrayRoutes.append(route);
     }
-
-    m_xrayIpv6Enabled = true;
     rollback.dismiss();
     return true;
 }
 
-bool RouterWin::disableXrayIpv6(qint64 token)
+bool RouterWin::disableXrayRoutes(qint64 token)
 {
-    if (!XrayIpv6RoutePolicy::owns(token, m_xrayIpv6Token)) {
+    if (!XrayIpv6RoutePolicy::owns(token, m_xrayToken)) {
         return true;
     }
-    m_xrayIpv6Enabled = false;
-    if (!removeXrayRoutes(m_xrayIpv6Routes)) {
+    if ((!m_xrayRoutes.isEmpty() && !blockXrayIpv6(token)) || !XrayWindowsRoutes::remove(m_xrayRoutes)) {
         return false;
     }
-    if (m_xrayIpv6Address) {
-        const auto status = DeleteUnicastIpAddressEntry(&*m_xrayIpv6Address);
-        if (!alreadyRemoved(status, m_xrayIpv6Address->InterfaceLuid)) {
-            return false;
-        }
-        m_xrayIpv6Address.reset();
-    }
-    return true;
+    return XrayIpv6RoutePolicy::removeOwnedRows(m_xrayAddresses, [](const MIB_UNICASTIPADDRESS_ROW &address) {
+        return XrayWindowsRoutes::alreadyRemoved(DeleteUnicastIpAddressEntry(&address), address.InterfaceLuid);
+    });
 }
 
-bool RouterWin::releaseXrayIpv6(qint64 token, qint64 nextTunnelToken)
+bool RouterWin::releaseXrayGuard(qint64 token, qint64 nextTunnelToken)
 {
-    if (!XrayIpv6RoutePolicy::owns(token, m_xrayIpv6Token)) {
+    if (!XrayIpv6RoutePolicy::owns(token, m_xrayToken)) {
         return true;
     }
-    if (!disableXrayIpv6(token) || !restoreXrayTunMtus()) {
+    if (!disableXrayRoutes(token) || !restoreXrayTunMtus()) {
         return false;
     }
     if (XrayIpv6RoutePolicy::canTransferGuard(token, nextTunnelToken, m_xrayIpv6Blockers.size())) {
         if (!blockXrayIpv6(token)) {
             return false;
         }
-        m_xrayIpv6Token = nextTunnelToken;
+        m_xrayToken = nextTunnelToken;
         return true;
     }
-    if (!removeXrayRoutes(m_xrayIpv6Blockers)) {
+    if (!XrayWindowsRoutes::remove(m_xrayIpv6Blockers)) {
         return false;
     }
-    m_xrayIpv6Token = 0;
+    m_xrayToken = 0;
     return true;
 }
 
@@ -829,7 +722,7 @@ bool RouterWin::StartRoutingIpv6()
 {
     qDebug() << "RouterWin::StartRoutingIpv6";
 
-    if (m_xrayIpv6Token != 0) {
+    if (m_xrayToken != 0) {
         return false;
     }
 

@@ -1452,6 +1452,7 @@ jobs:
 
       - name: Run tests
         env:
+          AMNEZIA_TEST_RUNNER: ${{ runner.environment }}
           AMNEZIA_TEST_API_KEY: ${{ secrets.AMNEZIA_TEST_API_KEY }}
         shell: cmd
         run: |

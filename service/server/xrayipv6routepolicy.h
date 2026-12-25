@@ -59,7 +59,7 @@ namespace XrayIpv6RoutePolicy
         return true;
     }
 
-    template<typename Row, typename Remove> bool removeRoutes(QList<Row> &routes, Remove remove)
+    template<typename Row, typename Remove> bool removeOwnedRows(QList<Row> &routes, Remove remove)
     {
         while (!routes.isEmpty()) {
             if (!remove(routes.constLast())) {

@@ -9,7 +9,6 @@
 #include <QSettings>
 #include <QString>
 #include <QTimer>
-#include <optional>
 
 #include "../client/platforms/windows/daemon/dnsutilswindows.h"
 
@@ -47,10 +46,10 @@ public:
     bool StartRoutingIpv6();
     bool StopRoutingIpv6();
     bool blockXrayIpv6(qint64 token);
-    bool prepareXrayIpv6(qint64 token, int tunIndex);
-    bool enableXrayIpv6(qint64 token);
-    bool disableXrayIpv6(qint64 token);
-    bool releaseXrayIpv6(qint64 token, qint64 nextTunnelToken = 0);
+    int prepareXrayTun(qint64 token, int uplink, bool fullTunnel);
+    bool enableXrayRoutes(qint64 token, const QList<QHostAddress> &resolvers);
+    bool disableXrayRoutes(qint64 token);
+    bool releaseXrayGuard(qint64 token, qint64 nextTunnelToken = 0);
 
     bool createTun(const QString &dev, const QString &subnet);
     void suspendWcmSvc(bool suspend);
@@ -74,11 +73,10 @@ private:
 private:
     RouterWin() {m_dnsUtil = new DnsUtilsWindows(this);}
     QMultiMap<QString, MIB_IPFORWARDROW> m_ipForwardRows;
-    qint64 m_xrayIpv6Token = 0;
-    bool m_xrayIpv6Enabled = false;
-    QList<MIB_IPFORWARD_ROW2> m_xrayIpv6Routes;
+    qint64 m_xrayToken = 0;
+    QList<MIB_IPFORWARD_ROW2> m_xrayRoutes;
     QList<MIB_IPFORWARD_ROW2> m_xrayIpv6Blockers;
-    std::optional<MIB_UNICASTIPADDRESS_ROW> m_xrayIpv6Address;
+    QList<MIB_UNICASTIPADDRESS_ROW> m_xrayAddresses;
     NET_LUID m_xrayMtuInterface {};
     QList<QPair<ADDRESS_FAMILY, ULONG>> m_previousXrayMtus;
     bool m_suspended = false;

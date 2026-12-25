@@ -1,4 +1,12 @@
+#include "../core/protocols/xrayRoutes.h"
 #include "xrayipv6routepolicy.h"
+
+#ifdef Q_OS_WIN
+    #include "xraywindowsroutes.h"
+    #include <QNetworkInterface>
+    #include <QRandomGenerator>
+    #include <QScopeGuard>
+#endif
 
 #include <QtTest>
 
@@ -9,6 +17,76 @@ class XrayIpv6RoutePolicyTest : public QObject
     Q_OBJECT
 
 private slots:
+    void fullTunnelOwnsOnlyItsIpv4DnsRoutes()
+    {
+        using namespace amnezia::protocols::xray;
+        const QHostAddress dns(QStringLiteral("192.0.2.53"));
+        const auto prefixes =
+                fullTunnelIpv4Routes({ dns, dns, QHostAddress::AnyIPv4, QHostAddress::LocalHost,
+                                       QHostAddress::Broadcast, QHostAddress(QStringLiteral("2001:db8::53")),
+                                       QHostAddress(QStringLiteral("224.0.0.1")), QHostAddress() });
+        QCOMPARE(prefixes.size(), 9);
+        QCOMPARE(prefixes.last(), QStringLiteral("192.0.2.53/32"));
+        for (quint32 high = 0; high <= 255; ++high) {
+            const QHostAddress ip(high << 24);
+            const auto matches = std::count_if(prefixes.cbegin(), prefixes.cend(), [&](const auto &prefix) {
+                return ip.isInSubnet(QHostAddress::parseSubnet(prefix));
+            });
+            QCOMPARE(matches, high == 0 ? 0 : 1);
+        }
+    }
+
+#ifdef Q_OS_WIN
+    void nativeLoopbackRouteLifecycle()
+    {
+        if (qgetenv("AMNEZIA_TEST_RUNNER") != "github-hosted" || qgetenv("GITHUB_ACTIONS") != "true") {
+            QSKIP("Requires the disposable Windows routing job");
+        }
+        NET_LUID loopback {};
+        for (const auto &iface : QNetworkInterface::allInterfaces()) {
+            if (iface.flags().testFlag(QNetworkInterface::IsLoopBack)) {
+                QCOMPARE(ConvertInterfaceIndexToLuid(iface.index(), &loopback), DWORD(NO_ERROR));
+                break;
+            }
+        }
+        QVERIFY(loopback.Value != 0);
+        auto bytes = QHostAddress(QStringLiteral("2001:db8::")).toIPv6Address();
+        for (int i = 4; i < 15; ++i) {
+            bytes[i] = static_cast<quint8>(QRandomGenerator::system()->generate());
+        }
+        const auto guard = XrayWindowsRoutes::route(loopback, QHostAddress(bytes).toString() + QStringLiteral("/127"));
+        bytes[15] = 1;
+        const auto target = XrayWindowsRoutes::route(loopback, QHostAddress(bytes).toString() + QStringLiteral("/128"));
+        const auto missing = [](MIB_IPFORWARD_ROW2 row) {
+            const auto status = GetIpForwardEntry2(&row);
+            return status == ERROR_NOT_FOUND || status == ERROR_FILE_NOT_FOUND;
+        };
+        QVERIFY(missing(guard));
+        QVERIFY(missing(target));
+        QList<MIB_IPFORWARD_ROW2> owned;
+        const auto cleanup = qScopeGuard([&] {
+            if (!XrayWindowsRoutes::remove(owned)) {
+                QTest::qFail("Failed to clean up test-owned loopback routes", __FILE__, __LINE__);
+            }
+        });
+        QCOMPARE(CreateIpForwardEntry2(&guard), DWORD(NO_ERROR));
+        owned.append(guard);
+        QCOMPARE(CreateIpForwardEntry2(&target), DWORD(NO_ERROR));
+        owned.append(target);
+        const auto duplicate = CreateIpForwardEntry2(&target);
+        QVERIFY(duplicate == ERROR_OBJECT_ALREADY_EXISTS || duplicate == ERROR_ALREADY_EXISTS);
+        QCOMPARE(DeleteIpForwardEntry2(&target), DWORD(NO_ERROR));
+        QVERIFY(missing(target));
+        QVERIFY(!missing(guard));
+        QVERIFY(XrayWindowsRoutes::ensure(owned, 2));
+        QVERIFY(XrayWindowsRoutes::ensure(owned, 2));
+        QVERIFY(!missing(target));
+        QVERIFY(XrayWindowsRoutes::remove(owned));
+        QVERIFY(missing(guard));
+        QVERIFY(missing(target));
+    }
+#endif
+
     void tunnelCoversBlockedRangesWithoutWidening()
     {
         using namespace XrayIpv6RoutePolicy;
@@ -88,10 +166,10 @@ private slots:
         QVERIFY(!ensureRoutes(owned.mid(1), blockedPrefixes.size(), present, install));
 
         const auto remove = [&](const Route &row) { return table.removeOne(row); };
-        QVERIFY(!removeRoutes(owned, [&](const Route &row) { return row != missing && remove(row); }));
+        QVERIFY(!removeOwnedRows(owned, [&](const Route &row) { return row != missing && remove(row); }));
         QCOMPARE(owned.size(), 2);
         QCOMPARE(owned.constLast(), missing);
-        QVERIFY(removeRoutes(owned, remove));
+        QVERIFY(removeOwnedRows(owned, remove));
         QVERIFY(owned.isEmpty());
         QCOMPARE(table, QList<Route> { other });
     }

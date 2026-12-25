@@ -143,6 +143,11 @@ void VpnConnection::onConnectionStateChanged(Vpn::ConnectionState state)
                 else
                     qWarning() << "VpnConnection::onConnectionStateChanged: Failed to flush DNS";
 
+#ifdef Q_OS_WIN
+                if (m_vpnProtocol && m_vpnProtocol->managesTunnelRoutes()) {
+                    break;
+                }
+#endif
                 if (!ContainerUtils::isAwgContainer(container) && container != DockerContainer::WireGuard) {
                     QString dns1 = m_vpnConfiguration.value(configKey::dns1).toString();
                     QString dns2 = m_vpnConfiguration.value(configKey::dns2).toString();
@@ -182,6 +187,11 @@ void VpnConnection::onConnectionStateChanged(Vpn::ConnectionState state)
                 else
                     qWarning() << "VpnConnection::onConnectionStateChanged: Failed to flush DNS";
 
+#ifdef Q_OS_WIN
+                if (m_vpnProtocol && m_vpnProtocol->managesTunnelRoutes()) {
+                    break;
+                }
+#endif
                 auto clearSavedRoutes = iface->clearSavedRoutes();
                 if (clearSavedRoutes.waitForFinished() && clearSavedRoutes.returnValue())
                     qDebug() << "VpnConnection::onConnectionStateChanged: Successfully cleared saved routes";

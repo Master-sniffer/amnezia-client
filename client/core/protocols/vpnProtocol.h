@@ -58,6 +58,12 @@ public:
 
     virtual bool isConnected() const;
     virtual bool isDisconnected() const;
+#ifdef Q_OS_WIN
+    virtual bool managesTunnelRoutes() const
+    {
+        return false;
+    }
+#endif
     virtual ErrorCode start() = 0;
     virtual void stop() = 0;
 

@@ -242,7 +242,7 @@ bool Xray::stopWindowsEngine(qint64 nextTunnelToken)
 
     const auto ownerToken = m_currentToken;
     if (!WindowsDaemon::instance()->releaseXraySplitTunnel(ownerToken)
-        || !RouterWin::Instance().disableXrayIpv6(ownerToken)) {
+        || !RouterWin::Instance().disableXrayRoutes(ownerToken)) {
         return false;
     }
     if (!stopXray()) {
@@ -256,7 +256,7 @@ bool Xray::stopWindowsEngine(qint64 nextTunnelToken)
         return false;
     }
     m_tunnelKillSwitch = false;
-    if (!RouterWin::Instance().releaseXrayIpv6(ownerToken, nextTunnelToken)) {
+    if (!RouterWin::Instance().releaseXrayGuard(ownerToken, nextTunnelToken)) {
         return false;
     }
     m_tunnelPeer.clear();
@@ -345,31 +345,22 @@ int Xray::tunnelUplink(qint64 token, const QHostAddress &peer) const
     return m_defaultIfaceIdx;
 }
 
-bool Xray::prepareFullTunnelIpv6(qint64 token, int tunIndex)
+int Xray::prepareTunnel(qint64 token, bool fullTunnel)
 {
-    if (tunnelUplink(token, m_tunnelPeer) <= 0 || tunIndex == m_defaultIfaceIdx
-        || !XrayIpv6RoutePolicy::canPrepareMode(m_windowsTunnelMode, XrayIpv6RoutePolicy::TunnelMode::Full)) {
-        return false;
+    using namespace XrayIpv6RoutePolicy;
+    const auto mode = fullTunnel ? TunnelMode::Full : TunnelMode::Legacy;
+    const auto uplink = tunnelUplink(token, m_tunnelPeer);
+    if (uplink <= 0 || !canPrepareMode(m_windowsTunnelMode, mode)) {
+        return -1;
     }
-    m_windowsTunnelMode = XrayIpv6RoutePolicy::TunnelMode::Full;
-    return RouterWin::Instance().prepareXrayIpv6(token, tunIndex);
+    m_windowsTunnelMode = mode;
+    return RouterWin::Instance().prepareXrayTun(token, uplink, fullTunnel);
 }
 
-bool Xray::enableFullTunnelIpv6(qint64 token)
+bool Xray::enableFullTunnelRoutes(qint64 token, const QList<QHostAddress> &resolvers)
 {
-    return XrayIpv6RoutePolicy::canConfigure(token, m_currentToken, !m_appIncludeReservation.isEmpty())
-            && m_windowsTunnelMode == XrayIpv6RoutePolicy::TunnelMode::Full
-            && RouterWin::Instance().enableXrayIpv6(token);
-}
-
-bool Xray::prepareLegacyTunnelIpv6(qint64 token)
-{
-    if (!XrayIpv6RoutePolicy::canConfigure(token, m_currentToken, !m_appIncludeReservation.isEmpty())
-        || !XrayIpv6RoutePolicy::canPrepareMode(m_windowsTunnelMode, XrayIpv6RoutePolicy::TunnelMode::Legacy)) {
-        return false;
-    }
-    m_windowsTunnelMode = XrayIpv6RoutePolicy::TunnelMode::Legacy;
-    return RouterWin::Instance().blockXrayIpv6(token);
+    return tunnelUplink(token, m_tunnelPeer) > 0 && m_windowsTunnelMode == XrayIpv6RoutePolicy::TunnelMode::Full
+            && RouterWin::Instance().enableXrayRoutes(token, resolvers);
 }
 
 bool Xray::configureTunnelDns(qint64 token, const QList<QHostAddress> &resolvers)

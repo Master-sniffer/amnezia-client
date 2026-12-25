@@ -20,6 +20,12 @@ public:
 
     ErrorCode start() override;
     void stop() override;
+#ifdef Q_OS_WIN
+    bool managesTunnelRoutes() const override
+    {
+        return m_routeMode == amnezia::RouteMode::VpnAllSites;
+    }
+#endif
 
 private:
     ErrorCode setupRouting();

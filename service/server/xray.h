@@ -31,9 +31,8 @@ public:
 #ifdef Q_OS_WIN
     qint64 startTunnel(const QString &config, const QHostAddress &peer);
     int tunnelUplink(qint64 token, const QHostAddress &peer) const;
-    bool prepareFullTunnelIpv6(qint64 token, int tunIndex);
-    bool enableFullTunnelIpv6(qint64 token);
-    bool prepareLegacyTunnelIpv6(qint64 token);
+    int prepareTunnel(qint64 token, bool fullTunnel);
+    bool enableFullTunnelRoutes(qint64 token, const QList<QHostAddress> &resolvers);
     bool configureTunnelDns(qint64 token, const QList<QHostAddress> &resolvers);
     bool ownTunnelKillSwitch(qint64 token);
     bool reserveForAppInclude(quint16 port, const QString &username, const QString &password, bool renew = false);
