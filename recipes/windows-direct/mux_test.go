@@ -20,7 +20,9 @@ func TestFlowBinding(t *testing.T) {
 	second := Identity{PID: 1, SocketCreated: 2}
 	owner, selected := first, true
 	p := &policy{resolve: func(Flow) (Identity, bool) { return owner, selected }}
-	s := session{policy: p, ctx: context.Background(), flows: make(map[Flow]binding)}
+	mux := &Mux{}
+	s := session{mux: mux, policy: p, ctx: context.Background(), flows: make(map[Flow]binding)}
+	mux.active.Store(&s)
 	flow := Flow{Source: netip.MustParseAddrPort("192.0.2.1:40000"),
 		Destination: netip.MustParseAddrPort("192.0.2.2:443"), Protocol: tcpProtocol}
 	assertRoute := func(syn, wantDirect, wantDrop bool) {
@@ -58,6 +60,15 @@ func TestFlowBinding(t *testing.T) {
 	assertRoute(true, false, false)
 	selected = true
 	assertRoute(true, false, false)
+
+	flow.Protocol = udpProtocol
+	owner, selected = first, false
+	assertRoute(false, false, false)
+	owner, selected = second, true
+	assertRoute(false, true, false)
+	if identity, ok := s.claim(flow); !ok || identity != second {
+		t.Fatal("UDP port reuse retained an unselected socket's routing decision")
+	}
 }
 
 func TestPacketFlow(t *testing.T) {

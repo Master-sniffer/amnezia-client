@@ -114,7 +114,11 @@ func (m *Mux) deactivate(s *session) {
 	m.lifecycle.Lock()
 	defer m.lifecycle.Unlock()
 	m.write.Lock()
-	detached := s != nil && m.active.CompareAndSwap(s, nil)
+	detached := s != nil && m.active.Load() == s
+	if detached {
+		s.cancel()
+		m.active.Store(nil)
+	}
 	m.write.Unlock()
 	if detached {
 		s.stop()
@@ -239,7 +243,9 @@ func (s *session) route(flow Flow, syn bool) (direct, drop bool) {
 		return false, false
 	}
 	identity, selected := s.policy.resolve(flow)
-	s.flows[flow] = binding{owner: identity, direct: selected, expires: now.Add(flowIdle)}
+	if selected || flow.Protocol == tcpProtocol {
+		s.flows[flow] = binding{owner: identity, direct: selected, expires: now.Add(flowIdle)}
+	}
 	return selected, false
 }
 
@@ -251,7 +257,8 @@ func (s *session) claim(flow Flow) (Identity, bool) {
 
 func (s *session) claimLocked(flow Flow) (Identity, bool) {
 	entry, exists := s.flows[flow]
-	if !exists || !entry.direct || entry.retired || s.ctx.Err() != nil || !time.Now().Before(entry.expires) {
+	if !exists || !entry.direct || entry.retired || s.mux.active.Load() != s ||
+		s.ctx.Err() != nil || !time.Now().Before(entry.expires) {
 		return Identity{}, false
 	}
 	return entry.owner, true

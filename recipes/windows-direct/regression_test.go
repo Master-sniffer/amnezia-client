@@ -49,6 +49,9 @@ func TestDirectReplyRejectsGrantRevokedDuringResolution(t *testing.T) {
 				s.retire(flow, owner)
 			} else {
 				mux.active.CompareAndSwap(s, nil)
+				if _, ok := s.claim(flow); ok {
+					t.Error("a detached session could still open a relay")
+				}
 				cancel()
 			}
 			resume <- struct{}{}
