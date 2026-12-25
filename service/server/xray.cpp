@@ -264,15 +264,15 @@ bool Xray::stopWindowsEngine(qint64 nextTunnelToken)
         return true;
     }
 
+    if (nextTunnelToken > 0 && !m_tunnelPeer.isNull()
+        && (m_tunnelKillSwitch || KillSwitch::instance()->isStrictKillSwitchEnabled()) && !guardTransition(true)) {
+        return false;
+    }
     if (!m_tunnelPeer.isNull()) {
         m_tunnelWatchdog.start(5000);
     }
     const auto ownerToken = m_currentToken;
     if (!WindowsDaemon::instance()->releaseXraySplitTunnel(ownerToken)) {
-        return false;
-    }
-    if (nextTunnelToken > 0 && !m_tunnelPeer.isNull()
-        && (m_tunnelKillSwitch || KillSwitch::instance()->isStrictKillSwitchEnabled()) && !guardTransition(true)) {
         return false;
     }
     if (!RouterWin::Instance().disableXrayRoutes(ownerToken)) {

@@ -23,6 +23,7 @@
 #include <windows.h>
 
 #include <QApplication>
+#include <QDir>
 #include <QFileInfo>
 #include <QHostAddress>
 #include <QNetworkInterface>
@@ -58,6 +59,33 @@ constexpr uint8_t LOW_WEIGHT = 0;
 constexpr uint8_t MED_WEIGHT = 7;
 constexpr uint8_t HIGH_WEIGHT = 13;
 constexpr uint8_t MAX_WEIGHT = 15;
+
+template<typename Install> bool withSystemUplink(const QString &program, quint64 uplink, Install install)
+{
+    FWP_BYTE_BLOB *app = nullptr;
+    if (FwpmGetAppIdFromFileName0(reinterpret_cast<LPCWSTR>(program.utf16()), &app) != ERROR_SUCCESS) {
+        return false;
+    }
+    const auto freeApp = qScopeGuard([&] { FwpmFreeMemory0(reinterpret_cast<void **>(&app)); });
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    ULONG size = 0;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;0x1;;;SY)", SDDL_REVISION_1, &descriptor, &size)) {
+        return false;
+    }
+    const auto freeDescriptor = qScopeGuard([&] { LocalFree(descriptor); });
+    FWP_BYTE_BLOB system { size, static_cast<UINT8 *>(descriptor) };
+    FWPM_FILTER_CONDITION0 conditions[4] {};
+    conditions[0].fieldKey = FWPM_CONDITION_ALE_APP_ID;
+    conditions[0].conditionValue.type = FWP_BYTE_BLOB_TYPE;
+    conditions[0].conditionValue.byteBlob = app;
+    conditions[1].fieldKey = FWPM_CONDITION_ALE_USER_ID;
+    conditions[1].conditionValue.type = FWP_SECURITY_DESCRIPTOR_TYPE;
+    conditions[1].conditionValue.sd = &system;
+    conditions[2].fieldKey = FWPM_CONDITION_IP_LOCAL_INTERFACE;
+    conditions[2].conditionValue.type = FWP_UINT64;
+    conditions[2].conditionValue.uint64 = &uplink;
+    return install(conditions);
+}
 
 template<typename Install> bool startDynamicFilters(HANDLE &handle, Install install)
 {
@@ -352,8 +380,32 @@ bool WindowsFirewall::allowTrafficRange(const QStringList& ranges) {
   return true;
 }
 
+bool WindowsFirewall::allowXrayPeer(const QHostAddress &address, int uplinkIndex, const QString &peer)
+{
+    NET_LUID uplink {};
+    if (address.isNull() || uplinkIndex <= 0 || ConvertInterfaceIndexToLuid(uplinkIndex, &uplink) != NO_ERROR) {
+        return false;
+    }
+    const auto program = QDir::toNativeSeparators(QCoreApplication::applicationFilePath());
+    return withSystemUplink(program, uplink.Value, [&](auto &conditions) {
+        QByteArray bytes;
+        conditions[3].fieldKey = FWPM_CONDITION_IP_REMOTE_ADDRESS;
+        importAddress(address, conditions[3].conditionValue, &bytes);
+        FWPM_FILTER0 filter {};
+        filter.layerKey = address.protocol() == QAbstractSocket::IPv6Protocol ? FWPM_LAYER_ALE_AUTH_CONNECT_V6
+                                                                              : FWPM_LAYER_ALE_AUTH_CONNECT_V4;
+        filter.action.type = FWP_ACTION_PERMIT;
+        filter.weight.type = FWP_UINT8;
+        filter.weight.uint8 = HIGH_WEIGHT;
+        filter.subLayerKey = ST_FW_WINFW_BASELINE_SUBLAYER_KEY;
+        filter.numFilterConditions = std::size(conditions);
+        filter.filterCondition = conditions;
+        return enableFilter(&filter, QStringLiteral("Allow Xray peer"), QStringLiteral("AmneziaVPN service"), peer);
+    });
+}
 
-bool WindowsFirewall::enablePeerTraffic(const InterfaceConfig& config) {
+bool WindowsFirewall::enablePeerTraffic(const InterfaceConfig &config, int uplinkIndex)
+{
   // Start the firewall transaction
   auto result = FwpmTransactionBegin(m_sessionHandle, NULL);
   if (result != ERROR_SUCCESS) {
@@ -414,6 +466,10 @@ bool WindowsFirewall::enablePeerTraffic(const InterfaceConfig& config) {
     }
   }
 
+    if (config.m_xrayFullTunnel
+        && !allowXrayPeer(QHostAddress(config.m_serverIpv4AddrIn), uplinkIndex, config.m_serverPublicKey)) {
+        return false;
+    }
   if (!config.m_excludedAddresses.empty()) {
     for (const QString& i : config.m_excludedAddresses) {
       logger.debug() << "excludedAddresses range: " << i;
@@ -716,51 +772,31 @@ bool WindowsFirewall::allowDirectRelay(const QString &program, quint64 uplink)
     if (m_directSession || !uplink || KillSwitch::instance()->isStrictKillSwitchEnabled()) {
         return false;
     }
-    FWP_BYTE_BLOB *app = nullptr;
-    if (FwpmGetAppIdFromFileName0(reinterpret_cast<LPCWSTR>(program.utf16()), &app) != ERROR_SUCCESS) {
-        return false;
-    }
-    const auto freeApp = qScopeGuard([&] { FwpmFreeMemory0(reinterpret_cast<void **>(&app)); });
-    PSECURITY_DESCRIPTOR descriptor = nullptr;
-    ULONG size = 0;
-    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;0x1;;;SY)", SDDL_REVISION_1, &descriptor, &size)) {
-        return false;
-    }
-    const auto freeDescriptor = qScopeGuard([&] { LocalFree(descriptor); });
-    FWP_BYTE_BLOB system { size, static_cast<UINT8 *>(descriptor) };
-    FWPM_FILTER_CONDITION0 conditions[4] {};
-    conditions[0].fieldKey = FWPM_CONDITION_ALE_APP_ID;
-    conditions[0].conditionValue.type = FWP_BYTE_BLOB_TYPE;
-    conditions[0].conditionValue.byteBlob = app;
-    conditions[1].fieldKey = FWPM_CONDITION_ALE_USER_ID;
-    conditions[1].conditionValue.type = FWP_SECURITY_DESCRIPTOR_TYPE;
-    conditions[1].conditionValue.sd = &system;
-    conditions[2].fieldKey = FWPM_CONDITION_IP_LOCAL_INTERFACE;
-    conditions[2].conditionValue.type = FWP_UINT64;
-    conditions[2].conditionValue.uint64 = &uplink;
-    conditions[3].fieldKey = FWPM_CONDITION_IP_PROTOCOL;
-    conditions[3].conditionValue.type = FWP_UINT8;
+    return withSystemUplink(program, uplink, [&](auto &conditions) {
+        conditions[3].fieldKey = FWPM_CONDITION_IP_PROTOCOL;
+        conditions[3].conditionValue.type = FWP_UINT8;
 
-    return startDynamicFilters(m_directSession, [&](HANDLE engine) {
-        wchar_t name[] = L"AmneziaVPN Directly";
-        FWPM_FILTER0 filter {};
-        filter.displayData.name = name;
-        filter.action.type = FWP_ACTION_PERMIT;
-        filter.subLayerKey = ST_FW_WINFW_BASELINE_SUBLAYER_KEY;
-        filter.weight.type = FWP_UINT8;
-        filter.weight.uint8 = LOW_WEIGHT + 1;
-        filter.numFilterConditions = std::size(conditions);
-        filter.filterCondition = conditions;
-        for (const auto &layer : { FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWPM_LAYER_ALE_AUTH_CONNECT_V6 }) {
-            filter.layerKey = layer;
-            for (const auto protocol : { IPPROTO_TCP, IPPROTO_UDP }) {
-                conditions[3].conditionValue.uint8 = static_cast<UINT8>(protocol);
-                if (FwpmFilterAdd0(engine, &filter, nullptr, nullptr) != ERROR_SUCCESS) {
-                    return false;
+        return startDynamicFilters(m_directSession, [&](HANDLE engine) {
+            wchar_t name[] = L"AmneziaVPN Directly";
+            FWPM_FILTER0 filter {};
+            filter.displayData.name = name;
+            filter.action.type = FWP_ACTION_PERMIT;
+            filter.subLayerKey = ST_FW_WINFW_BASELINE_SUBLAYER_KEY;
+            filter.weight.type = FWP_UINT8;
+            filter.weight.uint8 = LOW_WEIGHT + 1;
+            filter.numFilterConditions = std::size(conditions);
+            filter.filterCondition = conditions;
+            for (const auto &layer : { FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWPM_LAYER_ALE_AUTH_CONNECT_V6 }) {
+                filter.layerKey = layer;
+                for (const auto protocol : { IPPROTO_TCP, IPPROTO_UDP }) {
+                    conditions[3].conditionValue.uint8 = static_cast<UINT8>(protocol);
+                    if (FwpmFilterAdd0(engine, &filter, nullptr, nullptr) != ERROR_SUCCESS) {
+                        return false;
+                    }
                 }
             }
-        }
-        return true;
+            return true;
+        });
     });
 }
 

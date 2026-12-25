@@ -279,7 +279,10 @@ bool KillSwitch::enablePeerTraffic(const QJsonObject &configStr) {
         }
     }
 
-    config.m_excludedAddresses.append(configStr.value("vpnServer").toString());
+    config.m_xrayFullTunnel = config.m_xrayOwnerToken > 0 && splitTunnelType == amnezia::RouteMode::VpnAllSites;
+    if (!config.m_xrayFullTunnel) {
+        config.m_excludedAddresses.append(config.m_serverIpv4AddrIn);
+    }
     if (splitTunnelType == 2) {
         for (auto v : splitTunnelSites) {
             QString ipRange = v.toString();
@@ -311,7 +314,6 @@ bool KillSwitch::enablePeerTraffic(const QJsonObject &configStr) {
             return false;
         }
         config.m_serverIpv4Gateway = QString::fromLatin1(amnezia::protocols::xray::defaultLocalAddr);
-        config.m_xrayFullTunnel = splitTunnelType == amnezia::RouteMode::VpnAllSites;
         vpnAdapterIndex = xray.prepareTunnel(config.m_xrayOwnerToken, config.m_xrayFullTunnel);
         if (vpnAdapterIndex <= 0 || (config.m_killSwitchEnabled && !enableKillSwitch(configStr, vpnAdapterIndex))) {
             qCritical() << "Failed to prepare Windows Xray tunnel";
@@ -328,7 +330,7 @@ bool KillSwitch::enablePeerTraffic(const QJsonObject &configStr) {
     }
 
     if (config.m_killSwitchEnabled) {
-        const bool enabled = WindowsFirewall::create(this)->enablePeerTraffic(config);
+        const bool enabled = WindowsFirewall::create(this)->enablePeerTraffic(config, inetAdapterIndex);
         if (config.m_xrayOwnerToken > 0 && !enabled) {
             return false;
         }

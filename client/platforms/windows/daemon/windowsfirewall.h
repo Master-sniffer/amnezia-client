@@ -46,7 +46,7 @@ class WindowsFirewall final : public QObject {
   void startGatewayDiscovery(int adapterIndex, const QString &peer);
   void stopGatewayDiscovery();
   bool enableLanBypass(const QList<IPAddress>& ranges);
-  bool enablePeerTraffic(const InterfaceConfig& config);
+  bool enablePeerTraffic(const InterfaceConfig &config, int uplinkIndex = 0);
   bool disablePeerTraffic(const QString& pubkey);
   bool disableKillSwitch();
   bool allowAllTraffic();
@@ -69,6 +69,7 @@ class WindowsFirewall final : public QObject {
   QList<uint64_t> m_activeRules;
   QMultiMap<QString, uint64_t> m_peerRules;
 
+  bool allowXrayPeer(const QHostAddress &address, int uplinkIndex, const QString &peer);
   bool allowTrafficForAppOnAll(const QString& exePath, int weight,
                                const QString& title);
   bool blockTrafficTo(const QList<IPAddress>& range, uint8_t weight,
