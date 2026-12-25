@@ -301,6 +301,13 @@ func TestNativeWintunDirectly(t *testing.T) {
 	if _, err := nativePS("minimum-mtu", primaryName, primaryIndex); err != nil {
 		t.Fatal(err)
 	}
+	for _, family := range [...]uint16{windows.AF_INET, windows.AF_INET6} {
+		row := windows.MibIpInterfaceRow{Family: family, InterfaceLuid: primary.LUID()}
+		if err := windows.GetIpInterfaceEntry(&row); err != nil || row.InterfaceIndex != primaryIndex || row.NlMtu != 1280 {
+			t.Fatalf("primary family %d: index=%d MTU=%d want index=%d MTU=1280, err=%v",
+				family, row.InterfaceIndex, row.NlMtu, primaryIndex, err)
+		}
+	}
 	primary.ForceMTU(1280)
 	if mtu, err := mux.MTU(); err != nil || mtu != 1280 {
 		t.Fatalf("unexpected primary MTU: %d, %v", mtu, err)

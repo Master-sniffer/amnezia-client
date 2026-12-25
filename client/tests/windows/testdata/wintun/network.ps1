@@ -71,8 +71,6 @@ if ($mode -in @('add','add-uplink')) {
 } elseif ($mode -eq 'minimum-mtu') {
     foreach ($family in @('IPv4','IPv6')) {
         Set-NetIPInterface -InterfaceIndex $index -AddressFamily $family -NlMtuBytes 1280 -PolicyStore ActiveStore
-        $ip = Get-NetIPInterface -InterfaceIndex $index -AddressFamily $family -PolicyStore ActiveStore
-        if ($ip.NlMtuBytes -ne 1280) { throw "Failed to set the test adapter's $family MTU" }
     }
 } elseif ($mode -ne 'verify-primary') {
     throw 'Unknown operation'
