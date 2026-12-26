@@ -2,7 +2,9 @@ package direct
 
 import (
 	"context"
+	"net"
 	"net/netip"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -106,17 +108,31 @@ func TestDirectIdleAndLostUplink(t *testing.T) {
 		if direct, drop := s.route(udp, false); !direct || drop {
 			t.Fatal("UDP was not selected")
 		}
-		s.retire(udp, firstTestOwner)
+		dialed := false
+		s.policy.dial = func(context.Context, Flow) (net.Conn, error) {
+			dialed = true
+			return nil, syscall.Errno(10049)
+		}
+		tr := newTransport(s.ctx, s.policy, s.claim, s.retire)
+		app, endpoint := net.Pipe()
+		tr.HandleUDP(testUDPEndpoint{endpoint, makeEndpointID(udp)})
+		tr.done.Wait()
+		tr.close()
+		app.Close()
+		if !dialed {
+			t.Fatal("UDP relay did not attempt the uplink")
+		}
 		if _, ok := s.claim(udp); ok {
 			t.Fatal("closed relay retained its UDP grant")
 		}
 		selected = false
-		if direct, drop := s.route(udp, false); direct || !drop {
-			t.Error("lookup miss after UDP dial failure reached the ordinary VPN")
-		}
-		identity = Identity{}
-		if direct, drop := s.route(udp, false); direct || !drop {
-			t.Error("an unknown replacement socket escaped to the ordinary VPN")
+		for _, identity = range []Identity{firstTestOwner, {}} {
+			retired := s.retired[udp]
+			retired.expires = time.Now().Add(time.Second)
+			s.retired[udp] = retired
+			if direct, drop := s.route(udp, false); direct || !drop || !s.retired[udp].expires.After(retired.expires) {
+				t.Error("unverified UDP retries lost protection against VPN fallback after a failed dial")
+			}
 		}
 		identity, selected = firstTestOwner, true
 		if direct, drop := s.route(udp, false); !direct || drop {

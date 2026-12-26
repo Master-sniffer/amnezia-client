@@ -280,11 +280,11 @@ func (s *session) route(flow Flow, syn bool) (direct, drop bool) {
 	}
 	previous, retired := s.retired[flow]
 	retired = retired && now.Before(previous.expires)
+	if retired {
+		previous.expires = now.Add(flowIdle)
+		s.retired[flow] = previous
+	}
 	if flow.Protocol == tcpProtocol && !syn {
-		if retired {
-			previous.expires = now.Add(flowIdle)
-			s.retired[flow] = previous
-		}
 		return false, retired
 	}
 	identity, selected := s.policy.resolve(flow)

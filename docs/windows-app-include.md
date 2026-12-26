@@ -45,9 +45,9 @@ excluded app for each destination family routed by the physical uplink.
 With only link-local IPv6 on that uplink, confirm direct IPv4 and use a
 profile with tunnel IPv6 for the control. The mux keeps unclassified
 packets on the tunnel path and drops invalidated direct flows. After an
-uplink failure it remembers a retired UDP socket for two minutes. A retry
-needs a verified owner before it can resume. Open fresh sockets after
-changing selections or reconnecting.
+uplink failure it remembers a retired UDP socket until two minutes
+pass without a retry. A retry needs a verified owner before it can resume.
+Open fresh sockets after changing selections or reconnecting.
 
 The legacy driver still handles Xray with site split tunneling and other
 connections outside the Wintun relay conditions. Strict Kill Switch
