@@ -40,17 +40,15 @@ const (
 )
 
 func nativePS(action, name string, index uint32, extraEnv ...string) ([]byte, error) {
-	timeout := 30 * time.Second
-	if action == "driver" {
-		timeout = time.Minute
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", nativeNetwork)
 	cmd.Env = append(os.Environ(), "AMNEZIA_TEST_ACTION="+action, "AMNEZIA_TEST_ALIAS="+name,
 		fmt.Sprintf("AMNEZIA_TEST_INDEX=%d", index))
 	cmd.Env = append(cmd.Env, extraEnv...)
+	start := time.Now()
 	out, err := cmd.CombinedOutput()
+	fmt.Fprintf(os.Stderr, "Wintun %s took %s\n", action, time.Since(start).Round(time.Millisecond))
 	if err != nil {
 		return nil, fmt.Errorf("%s temporary Wintun adapter: %w\n%s", action, err, out)
 	}

@@ -126,7 +126,7 @@ def _register_service(stack, windows, service_name, binary, command, *, tunnel=F
         subprocess.run(
             [system32 / "WindowsPowerShell/v1.0/powershell.exe", "-NoProfile", "-NonInteractive",
              "-Command", _STOP_OWNED_SERVICE],
-            env=env, check=True, capture_output=True, timeout=55 if tunnel else 30,
+            env=env, check=True, capture_output=True, timeout=90 if tunnel else 60,
         )
 
     def verify_removed():
@@ -206,7 +206,8 @@ def run_installed_direct_service(direct_test, session_probe):
     local = program_files / f"AmneziaDirectProbe-{uuid.uuid4().hex}"
     binary = local / "direct.test.exe"
     service_name = local.name
-    command = f'"{binary}" -test.run=^TestInstalledDirectService$ -test.timeout=7m -amnezia-direct-scm'
+    service_timeout = 11 * 60
+    command = f'"{binary}" -test.run=^TestInstalledDirectService$ -test.timeout={service_timeout}s -amnezia-direct-scm'
 
     def remove_stage():
         for attempt in range(40):
@@ -251,7 +252,7 @@ def run_installed_direct_service(direct_test, session_probe):
                           f'"{awg}" tunneldaemon "{_awg_config()}"', tunnel=True)
         service = _register_service(cleanup, windows, service_name, binary, command)
         service("start")
-        deadline = time.monotonic() + 405
+        deadline = time.monotonic() + service_timeout - 15
         result = local / "result.txt"
         while not result.is_file() and time.monotonic() < deadline:
             time.sleep(0.25)

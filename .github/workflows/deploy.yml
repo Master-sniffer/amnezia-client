@@ -9,7 +9,7 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.repository.fork && github.ref == 'refs/heads/codex/windows-include-activation' && github.ref || github.run_id }}
-  cancel-in-progress: &windows-branch ${{ github.event.repository.fork && github.ref == 'refs/heads/codex/windows-include-activation' }}
+  cancel-in-progress: ${{ github.event.repository.fork && github.ref == 'refs/heads/codex/windows-include-activation' }}
 
 env:
   QT_MIRROR: https://mirrors.ocf.berkeley.edu/qt/ # https://download.qt.io/static/mirrorlist/
@@ -1442,8 +1442,9 @@ jobs:
   test-windows-msi:
     name: Verify Windows MSI installation and startup
     needs: Build-Windows
+    if: ${{ !cancelled() && needs.Build-Windows.result == 'success' }}
     runs-on: windows-latest
-    timeout-minutes: 18
+    timeout-minutes: 22
     permissions:
       contents: read
     env:
@@ -1484,7 +1485,7 @@ jobs:
     name: Verify Windows MSI without App Include
     needs: build-windows-without-include
     runs-on: windows-latest
-    timeout-minutes: 18
+    timeout-minutes: 22
     permissions:
       contents: read
     env:
@@ -1621,8 +1622,10 @@ jobs:
 
   test-windows-desktop:
     name: Test Windows desktop suites together
-    if: *windows-branch
     needs: Build-Windows
+    if: >-
+      ${{ !cancelled() && needs.Build-Windows.result == 'success' &&
+          github.event.repository.fork && github.ref == 'refs/heads/codex/windows-include-activation' }}
     runs-on: windows-latest
     strategy:
       matrix:

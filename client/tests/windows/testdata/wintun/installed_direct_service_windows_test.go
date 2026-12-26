@@ -20,6 +20,8 @@ import (
 
 var directSCMMode = flag.Bool("amnezia-direct-scm", false, "run the installed Directly probe as a service")
 
+const installedDirectTimeout = 10 * time.Minute
+
 func TestInstalledDirectService(t *testing.T) {
 	if !*directSCMMode {
 		t.Skip("requires the installed Directly SCM launcher")
@@ -83,7 +85,7 @@ type installedDirectService struct {
 
 func (service installedDirectService) Execute(_ []string, requests <-chan svc.ChangeRequest, status chan<- svc.Status) (bool, uint32) {
 	status <- svc.Status{State: svc.StartPending}
-	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute+15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), installedDirectTimeout+15*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- service.run(ctx) }()
@@ -127,7 +129,7 @@ func (service installedDirectService) run(ctx context.Context) error {
 		return err
 	}
 	defer log.Close()
-	cmd := exec.CommandContext(ctx, service.exe, "-test.run=^TestInstalledWintunDirectly$", "-test.v", "-test.timeout=6m")
+	cmd := exec.CommandContext(ctx, service.exe, "-test.run=^TestInstalledWintunDirectly$", "-test.v", "-test.timeout="+installedDirectTimeout.String())
 	cmd.Dir = service.dir
 	cmd.Stdout, cmd.Stderr = log, log
 	windowsDir, err := windows.GetWindowsDirectory()

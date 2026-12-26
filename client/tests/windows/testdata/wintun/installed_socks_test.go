@@ -8,13 +8,63 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/xjasonlyu/tun2socks/v2/proxy"
 	"github.com/xjasonlyu/tun2socks/v2/transport/socks5"
 )
+
+var errUnexpectedDatagram = errors.New("unexpected UDP datagram")
+
+func TestNativeSOCKSBackgroundBroadcast(t *testing.T) {
+	failures := make(chan error, 1)
+	endpoint, count := newNativeSOCKS(t, failures)
+	client, err := proxy.NewSocks5(strings.TrimPrefix(endpoint, "socks5://"), "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := client.DialUDP(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	send := func(target netip.AddrPort, payload []byte) {
+		t.Helper()
+		if _, err := conn.WriteTo(payload, net.UDPAddrFromAddrPort(target)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send(netip.MustParseAddrPort("169.254.255.255:137"), make([]byte, 68))
+	target := netip.AddrPortFrom(nativeTargets[0], nativePort)
+	want := []byte("wintun-test-0-0")
+	send(target, want)
+	var reply [128]byte
+	n, source, err := conn.ReadFrom(reply[:])
+	if err != nil || source.String() != target.String() || !bytes.Equal(reply[:n], want) || count.Load() != 1 {
+		t.Fatalf("expected one ordinary echo, got %d bytes from %v, count=%d err=%v", n, source, count.Load(), err)
+	}
+	select {
+	case err := <-failures:
+		t.Fatal(err)
+	default:
+	}
+	send(target, make([]byte, 1200))
+	select {
+	case err := <-failures:
+		if !errors.Is(err, errUnexpectedDatagram) || count.Load() != 1 {
+			t.Fatalf("unexpected rejection: count=%d err=%v", count.Load(), err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("unexpected traffic to the test target was not reported")
+	}
+}
 
 func newNativeSOCKS(t *testing.T, failures chan<- error) (string, *atomic.Int32) {
 	t.Helper()
@@ -104,10 +154,15 @@ func nativeSOCKSAssociation(control *net.TCPConn, loopback netip.Addr, allowed m
 	if err := control.SetDeadline(time.Time{}); err != nil {
 		return err
 	}
+	apipaBroadcast := net.UDPAddrFromAddrPort(netip.MustParseAddrPort("169.254.255.255:137"))
+	netbiosHeader, err := socks5.EncodeUDPPacket(socks5.ParseAddr(apipaBroadcast), nil)
+	if err != nil {
+		return err
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		var packet [64]byte
+		var packet [65535]byte
 		var sender netip.AddrPort
 		for {
 			n, source, err := relay.ReadFromUDPAddrPort(packet[:])
@@ -115,9 +170,15 @@ func nativeSOCKSAssociation(control *net.TCPConn, loopback netip.Addr, allowed m
 				report(err)
 				return
 			}
-			if _, ok := allowed[string(packet[:n])]; !ok || source.Addr() != loopback ||
-				(sender.IsValid() && source != sender) {
-				report(errors.New("unexpected UDP datagram"))
+			if source.Addr() != loopback || (sender.IsValid() && source != sender) {
+				report(errUnexpectedDatagram)
+				continue
+			}
+			if bytes.HasPrefix(packet[:n], netbiosHeader) {
+				continue
+			}
+			if _, ok := allowed[string(packet[:n])]; !ok {
+				report(errUnexpectedDatagram)
 				continue
 			}
 			sender = source
