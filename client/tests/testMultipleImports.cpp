@@ -160,8 +160,9 @@ private slots:
         
         const auto remainingDescription = serverDescriptionAt(m_coreController->m_serversRepository, 0);
         QVERIFY2(remainingDescription.has_value(), "Server config should exist");
-        if (*remainingDescription == "Xray Server") qWarning() << "Remaining server should be Xray Server";
-        
+        QVERIFY2(*remainingDescription == *description1,
+                 "Removing the AWG server changed the remaining Xray server description");
+
         if (m_coreController->m_serversModel) {
             QVERIFY2(m_coreController->m_serversModel->rowCount() == 1, "After removing first server, model row count should be 1");
             QString modelDesc = m_coreController->m_serversModel->data(m_coreController->m_serversModel->index(0, 0), ServersModel::NameRole).toString();

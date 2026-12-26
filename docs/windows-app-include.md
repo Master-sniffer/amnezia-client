@@ -912,6 +912,10 @@ switch transitions, public uplinks and complete ON/OFF behavior.
 
 ## Regression checks
 
+- On forks, desktop import and server model jobs use
+  [synthetic profiles](../client/tests/prepareDesktopImports.py) for
+  missing test data. They preserve configured profiles. The generated
+  data is limited to offline tests and cannot verify a VPN connection.
 - Check the individual method results in `ConnectionTest`. A successful
   suite can include a skipped `testConnect` when no profiles are configured.
   Run that method separately with the GUI closed and the installed service

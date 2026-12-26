@@ -1272,6 +1272,13 @@ jobs:
           submodules: 'true'
           fetch-depth: 10
 
+      - &desktop-import-fixtures
+        name: Prepare missing offline import profiles on forks
+        if: >-
+          github.event.repository.fork &&
+          contains(fromJSON('["MultipleImportsTest","ServerEditTest","DefaultServerChangeTest","ServerEdgeCasesTest","SignalOrderTest","ServersModelSyncTest","ServerRenameTest"]'), matrix.filter)
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} client/tests/prepareDesktopImports.py
+
       - name: Prepare desktop backup fixture
         if: matrix.filter == 'BackupExportImportTest'
         env:
@@ -1542,6 +1549,8 @@ jobs:
           submodules: 'true'
           fetch-depth: 10
 
+      - *desktop-import-fixtures
+
       - name: Prepare desktop backup fixture
         if: matrix.filter == 'BackupExportImportTest'
         env:
@@ -1660,6 +1669,8 @@ jobs:
         with:
           submodules: 'true'
           fetch-depth: 10
+
+      - *desktop-import-fixtures
 
       - name: Prepare desktop backup fixture
         if: matrix.filter == 'BackupExportImportTest'
