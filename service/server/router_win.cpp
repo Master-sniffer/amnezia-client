@@ -674,7 +674,8 @@ bool RouterWin::enableXrayRoutes(qint64 token, const QList<QHostAddress> &resolv
                           [luid](const auto &row, const auto &prefix) {
                               return XrayWindowsRoutes::sameRoute(row, XrayWindowsRoutes::route(luid, prefix));
                           })
-                && XrayWindowsRoutes::ensure(m_xrayRoutes, prefixes.size());
+                && XrayWindowsRoutes::ensure(m_xrayRoutes, prefixes.size())
+                && XrayWindowsRoutes::resolverRoutesUseTunnel(m_xrayRoutes);
     }
     auto rollback = qScopeGuard([this, token] { disableXrayRoutes(token); });
     for (const auto &subnet : prefixes) {
@@ -684,6 +685,9 @@ bool RouterWin::enableXrayRoutes(qint64 token, const QList<QHostAddress> &resolv
             return false;
         }
         m_xrayRoutes.append(route);
+    }
+    if (!XrayWindowsRoutes::resolverRoutesUseTunnel(m_xrayRoutes)) {
+        return false;
     }
     rollback.dismiss();
     return true;

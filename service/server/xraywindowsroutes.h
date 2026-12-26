@@ -58,6 +58,25 @@ namespace XrayWindowsRoutes
         return row;
     }
 
+    inline bool resolverRoutesUseTunnel(const QList<MIB_IPFORWARD_ROW2> &routes)
+    {
+        for (const auto &row : routes) {
+            auto destination = row.DestinationPrefix.Prefix;
+            if (row.DestinationPrefix.PrefixLength != (destination.si_family == AF_INET ? 32 : 128)) {
+                continue;
+            }
+            DWORD index = 0;
+            NET_LUID selected {};
+            if (GetBestInterfaceEx(reinterpret_cast<sockaddr *>(&destination), &index) != NO_ERROR
+                || ConvertInterfaceIndexToLuid(index, &selected) != NO_ERROR
+                || selected.Value != row.InterfaceLuid.Value) {
+                qWarning() << "Xray resolver route does not select Wintun" << destination.si_family;
+                return false;
+            }
+        }
+        return true;
+    }
+
     inline bool alreadyRemoved(DWORD status, const NET_LUID &interfaceLuid)
     {
         if (status == NO_ERROR || status == ERROR_NOT_FOUND || status == ERROR_FILE_NOT_FOUND) {

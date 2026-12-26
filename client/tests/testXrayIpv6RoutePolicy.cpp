@@ -306,6 +306,10 @@ private slots:
         QCOMPARE(GetBestRoute(destination, 0, &redirected), DWORD(NO_ERROR));
         QCOMPARE(redirected.dwForwardMask, DWORD(0xffffffffU));
         QCOMPARE(redirected.dwForwardIfIndex, loopbackIndex);
+        QVERIFY(XrayWindowsRoutes::resolverRoutesUseTunnel(owned));
+        auto expected = row;
+        expected.InterfaceLuid = uplink;
+        QVERIFY(!XrayWindowsRoutes::resolverRoutesUseTunnel({ expected }));
         const auto covered = WindowsXrayPeer::coveredUplink(peer);
         QCOMPARE(covered.index, int(baseline.dwForwardIfIndex));
         QCOMPARE(covered.luid, uplink.Value);
@@ -314,6 +318,7 @@ private slots:
         QCOMPARE(GetBestRoute(destination, 0, &restored), DWORD(NO_ERROR));
         QCOMPARE(restored.dwForwardIfIndex, baseline.dwForwardIfIndex);
         QCOMPARE(restored.dwForwardMask, baseline.dwForwardMask);
+        QVERIFY(!XrayWindowsRoutes::resolverRoutesUseTunnel({ row }));
     }
 
     void nativeGuardRecoveryAfterServiceExit()
@@ -435,6 +440,10 @@ private slots:
         QVERIFY(XrayWindowsRoutes::ensure(owned, 2));
         QVERIFY(XrayWindowsRoutes::ensure(owned, 2));
         QVERIFY(!missing(target));
+        QVERIFY(XrayWindowsRoutes::resolverRoutesUseTunnel(owned));
+        auto other = target;
+        other.InterfaceLuid = {};
+        QVERIFY(!XrayWindowsRoutes::resolverRoutesUseTunnel({ guard, other }));
         QVERIFY(XrayWindowsRoutes::remove(owned));
         QVERIFY(missing(guard));
         QVERIFY(missing(target));

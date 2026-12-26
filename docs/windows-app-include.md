@@ -112,7 +112,10 @@ The primary and secondary resolver permits use the tunnel interface.
 The service pins IPv4 resolvers with `/32` routes and unscoped IPv6
 resolvers in the tunnel ranges with `/128` routes before configuring DNS.
 This keeps a more specific LAN prefix from winning for those resolvers.
-The service restores DNS before removing the routes.
+If Windows still selects another interface for a pinned resolver, the
+service rolls back tunnel activation before applying DNS. Check this with
+a competing host route of lower total metric. The service restores DNS
+before removing the routes.
 Check user-defined DNS exceptions separately. Refreshing the API address
 allowlist under Strict Kill Switch must preserve the active tunnel rules.
 Normal disconnect removes the tunnel routes before releasing the guard.
