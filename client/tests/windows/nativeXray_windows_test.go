@@ -24,6 +24,7 @@ import (
 	"amnezia.local/windows-probes/testsupport/http3probe"
 	"github.com/quic-go/quic-go/http3"
 	"golang.org/x/net/dns/dnsmessage"
+	"golang.org/x/sys/windows"
 )
 
 type child struct {
@@ -415,6 +416,40 @@ func TestWindowsNativeXrayIPv6(t *testing.T) {
 	t.Run("IPv6Peer", func(t *testing.T) { testXrayTunnel(t, "::1") })
 }
 
+func checkCompetingResolverRoute(t *testing.T, alias, loopback string, destination netip.Addr, checkDNS func(bool)) {
+	t.Helper()
+	tunnel, err := net.InterfaceByName(alias)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := destination.String() + "/128"
+	competitor := fmt.Sprintf(`Get-NetRoute -AddressFamily IPv6 -PolicyStore ActiveStore |
+        Where-Object { $_.DestinationPrefix -eq '%s' -and $_.InterfaceIndex -eq %s -and $_.NextHop -eq '::' -and $_.RouteMetric -in 1,8192 }`, prefix, loopback)
+	defer func() {
+		if out, err := powershell(competitor + " | Remove-NetRoute -Confirm:$false"); err != nil {
+			t.Errorf("competing route cleanup failed: %v (%s)", err, strings.TrimSpace(string(out)))
+		}
+	}()
+	ps(t, fmt.Sprintf("New-NetRoute -DestinationPrefix '%s' -InterfaceIndex %s -PolicyStore ActiveStore -NextHop '::' -RouteMetric 1 | Out-Null", prefix, loopback))
+	verify := func(wantIndex string, receipt bool) {
+		t.Helper()
+		ps(t, fmt.Sprintf(`
+            $rows = @(Get-NetRoute -DestinationPrefix '%s' -PolicyStore ActiveStore)
+            if ($rows.Count -ne 2 -or %s -notin $rows.InterfaceIndex -or %s -notin $rows.InterfaceIndex) {
+                throw 'Expected both IPv6 host routes to be present'
+            }`, prefix, loopback, fmt.Sprint(tunnel.Index)))
+		var index uint32
+		if err := windows.GetBestInterfaceEx(&windows.SockaddrInet6{Addr: destination.As16()}, &index); err != nil || fmt.Sprint(index) != wantIndex {
+			t.Fatalf("competing /128 routes: selected index=%d, want %s, err=%v", index, wantIndex, err)
+		}
+		checkDNS(receipt)
+	}
+	verify(loopback, false)
+	ps(t, competitor+" | Set-NetRoute -RouteMetric 8192 -Confirm:$false")
+	verify(fmt.Sprint(tunnel.Index), true)
+	t.Log("equal /128 routes: IPv6 DNS receipts followed the winning interface before and after a metric change")
+}
+
 func testXrayTunnel(t *testing.T, peer string) {
 	directory := t.TempDir()
 	xray := input(t, "XRAY_BIN")
@@ -509,7 +544,7 @@ func testXrayTunnel(t *testing.T, peer string) {
 	})
 	ps(t, fmt.Sprintf(`
         $adapter = Get-NetAdapter -Name '%s'
-        Set-NetIPInterface -InterfaceIndex $adapter.ifIndex -AddressFamily IPv6 -NlMtuBytes 1420 -PolicyStore ActiveStore
+        Set-NetIPInterface -InterfaceIndex $adapter.ifIndex -AddressFamily IPv6 -NlMtuBytes 1420 -InterfaceMetric 4096 -PolicyStore ActiveStore
         New-NetIPAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv6 -IPAddress '%s' -PrefixLength 128 -PolicyStore ActiveStore | Out-Null
         for ($attempt = 0; $attempt -lt 30; $attempt++) {
             if ((Get-NetIPAddress -InterfaceIndex $adapter.ifIndex -IPAddress '%s').AddressState -eq 'Preferred') { return }
@@ -551,6 +586,7 @@ func testXrayTunnel(t *testing.T, peer string) {
 		t.Fatalf("unexpected receiver totals: TLS/TCP=%d HTTP/3=%d", tcpHits.Load(), udpHits.Load())
 	}
 	t.Log("IPv6 TLS/TCP and HTTP/3 passed through Wintun, tun2socks, authenticated SOCKS5 and local VLESS Xray")
+	checkCompetingResolverRoute(t, alias, loopback, destination, checkDNS)
 	ps(t, fmt.Sprintf(`
         $adapter = Get-NetAdapter -Name '%s'
         if ([Guid]$adapter.InterfaceGuid -ne [Guid]'%s') { throw 'Wintun alias identity changed' }

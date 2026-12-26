@@ -871,6 +871,10 @@ With a more specific Wintun `/128`, all three probes must reach IPv6
 loopback through tun2socks and local VLESS without Vision. Removing
 the tunnel route must stop all three. The DNS probe sends an AAAA
 query to UDP/53 and verifies the reply without changing system DNS.
+The probe also installs a second `/128` on loopback. It checks both
+route entries and the interface chosen by IP Helper. The receiver must
+get no query while loopback wins and exactly one after increasing the
+loopback route metric. Only the test adapter's interface metric changes.
 
 The [MSI checks](../client/tests/windows/testWindowsMsi.ps1) use a fresh
 Windows x64 runner per package and verify the artifact ID and SHA-256
