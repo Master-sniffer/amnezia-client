@@ -29,15 +29,20 @@ namespace
                 && IsWellKnownSid(reinterpret_cast<const TOKEN_USER *>(data.constData())->User.Sid, WinLocalSystemSid);
     }
 
-    QString installedTun2Socks()
+    QString installedRelay(const QString &mode)
     {
+        if (mode != QStringLiteral("tun2socks") && mode != QStringLiteral("awg")) {
+            return {};
+        }
         PWSTR programFiles = nullptr;
         if (FAILED(SHGetKnownFolderPath(FOLDERID_ProgramFilesX64, KF_FLAG_DEFAULT, nullptr, &programFiles))) {
             return {};
         }
         const auto free = qScopeGuard([programFiles] { CoTaskMemFree(programFiles); });
         const QDir directory(QDir::fromNativeSeparators(QString::fromWCharArray(programFiles)));
-        const auto expected = directory.filePath(QStringLiteral("AmneziaVPN/tun2socks.exe"));
+        const auto expected =
+                directory.filePath(mode == QStringLiteral("awg") ? QStringLiteral("AmneziaVPN/AmneziaVPN-service.exe")
+                                                                 : QStringLiteral("AmneziaVPN/tun2socks.exe"));
         const auto canonical = QFileInfo(expected).canonicalFilePath();
         return canonical.compare(expected, Qt::CaseInsensitive) == 0 ? canonical : QString();
     }
@@ -53,17 +58,17 @@ int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
     const auto args = app.arguments();
-    if (args.size() != 4 || qEnvironmentVariable("GITHUB_ACTIONS") != QStringLiteral("true")
+    if (args.size() != 5 || qEnvironmentVariable("GITHUB_ACTIONS") != QStringLiteral("true")
         || qEnvironmentVariable("AMNEZIA_TEST_RUNNER") != QStringLiteral("github-hosted")
         || qEnvironmentVariable("RUNNER_OS") != QStringLiteral("Windows")
         || qEnvironmentVariable("RUNNER_ARCH") != QStringLiteral("X64") || !localSystem()) {
-        return fail("Expected hosted Windows runner, LocalSystem and three arguments.");
+        return fail("Expected hosted Windows runner, LocalSystem and four arguments.");
     }
 
     const auto primary = args.at(1).toULongLong();
     const auto uplink = args.at(2).toULongLong();
     const auto pid = args.at(3).toULong();
-    const auto installed = installedTun2Socks();
+    const auto installed = installedRelay(args.at(4));
     const auto selected = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("selected.test.exe"));
     const auto selectedPath = QFileInfo(selected).canonicalFilePath();
     if (!primary || !uplink || primary == uplink || !pid || installed.isEmpty()

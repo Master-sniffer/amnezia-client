@@ -117,11 +117,24 @@ func minimumNativeMTU(t *testing.T, primaryName string, primaryIndex uint32, pri
 	if _, err := nativePS("minimum-mtu", primaryName, primaryIndex); err != nil {
 		t.Fatal(err)
 	}
+	requireNativeMTU(t, primaryIndex, primaryLUID)
+}
+
+func requireNativeMTU(t *testing.T, primaryIndex uint32, primaryLUID uint64) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
 	for _, family := range [...]uint16{windows.AF_INET, windows.AF_INET6} {
-		row := windows.MibIpInterfaceRow{Family: family, InterfaceLuid: primaryLUID}
-		if err := windows.GetIpInterfaceEntry(&row); err != nil || row.InterfaceIndex != primaryIndex || row.NlMtu != 1280 {
-			t.Fatalf("primary family %d: index=%d MTU=%d want index=%d MTU=1280, err=%v",
-				family, row.InterfaceIndex, row.NlMtu, primaryIndex, err)
+		for {
+			row := windows.MibIpInterfaceRow{Family: family, InterfaceLuid: primaryLUID}
+			err := windows.GetIpInterfaceEntry(&row)
+			if err == nil && row.InterfaceIndex == primaryIndex && row.NlMtu == 1280 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("primary family %d: index=%d MTU=%d want index=%d MTU=1280, err=%v",
+					family, row.InterfaceIndex, row.NlMtu, primaryIndex, err)
+			}
+			time.Sleep(200 * time.Millisecond)
 		}
 	}
 }

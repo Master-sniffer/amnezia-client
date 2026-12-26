@@ -8,7 +8,8 @@ if ($mode -eq 'driver') {
 }
 $index = [uint32]$env:AMNEZIA_TEST_INDEX
 $name = $env:AMNEZIA_TEST_ALIAS
-if ($name -notmatch '^AmneziaDirectCI-[0-9]{1,10}-[0-9]{1,19}$') { throw 'Test adapter name required' }
+$inspectAWG = $mode -eq 'verify-primary' -and $name -ceq 'AmneziaVPN'
+if (!$inspectAWG -and $name -notmatch '^AmneziaDirectCI-[0-9]{1,10}-[0-9]{1,19}$') { throw 'Test adapter name required' }
 if ($mode -eq 'remove-device') {
     $adapter = Get-NetAdapter -IncludeHidden | Where-Object Name -eq $name
     if ($adapter) {
@@ -42,6 +43,16 @@ $prefixes = @('198.51.100.10/32','2001:db8:2::10/128')
 if ($uplink) {
     $addresses = @('198.51.100.11','2001:db8:2::11')
     $prefixes = @('198.51.100.10/31','2001:db8:2::10/127')
+}
+if ($inspectAWG) {
+    $deadline = [DateTime]::UtcNow.AddSeconds(12)
+    do {
+        $ready = @(Get-NetIPAddress -InterfaceIndex $index -ErrorAction SilentlyContinue |
+            Where-Object { $_.IPAddress -in $addresses -and $_.AddressState -eq 'Preferred' })
+        if ($ready.Count -eq 2) { break }
+        Start-Sleep -Milliseconds 200
+    } while ([DateTime]::UtcNow -lt $deadline)
+    if ($ready.Count -ne 2) { throw 'AWG addresses did not become ready' }
 }
 if ($mode -eq 'withdraw-uplink-v6') {
     $addresses = @()

@@ -888,7 +888,15 @@ on a second adapter. At MTU 1280 the selected executable must reach the
 local UDP and HTTP/3 receivers in both address orders. A different
 executable must use the local SOCKS5 echo server. The selected executable
 must also use SOCKS5 before activation and after the stop acknowledgement.
-This tests the control pipe independently of GUI selection and WFP activation.
+The next probe runs the installed `AmneziaVPN-service.exe tunneldaemon`
+with `tunnel.dll` in a separate temporary service. Its profile contains
+only host routes to the two test receivers. The test checks the adapter
+GUID, both MTUs and the owner of each direct socket. The selected executable
+must receive UDP and HTTP/3 replies on both families while Directly is active.
+There is no remote peer endpoint. The unselected executable and the
+inactive controls must receive no reply. Check the encrypted Awg and Awg2
+paths with a separate peer. Both probes exercise the control pipe
+independently of GUI selection and the client's Kill Switch.
 
 `XrayIpv6RoutePolicyTest` exercises route creation, repair and removal
 on the hosted Windows runner. A child process exits with an active
