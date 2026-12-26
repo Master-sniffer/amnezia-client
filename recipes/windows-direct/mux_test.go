@@ -179,14 +179,17 @@ func (m *memoryTun) Write(bufs [][]byte, offset int) (int, error) {
 	return 1, nil
 }
 
-type minimumMTUTun struct{ *memoryTun }
+type variableMTUTun struct {
+	*memoryTun
+	mtu int
+}
 
-func (minimumMTUTun) MTU() (int, error) { return 1280, nil }
+func (m *variableMTUTun) MTU() (int, error) { return m.mtu, nil }
 
 func TestDirectQUICReplyOnSmallTunnel(t *testing.T) {
 	for _, family := range []string{"IPv4", "IPv6"} {
 		t.Run(family, func(t *testing.T) {
-			device := minimumMTUTun{&memoryTun{output: make(chan []byte, 2), done: make(chan struct{})}}
+			device := &variableMTUTun{&memoryTun{output: make(chan []byte, 2), done: make(chan struct{})}, 1280}
 			mux := &Mux{device: device}
 			defer mux.Close()
 			app, peer := net.Pipe()
@@ -200,8 +203,8 @@ func TestDirectQUICReplyOnSmallTunnel(t *testing.T) {
 			}
 			defer disable()
 			s := mux.active.Load()
-			if mtu, err := mux.MTU(); err != nil || mtu != 1280 || s.mtu != 1280 {
-				t.Fatalf("changed tunnel MTU: device=%d ingress=%d error=%v", mtu, s.mtu, err)
+			if mtu, err := mux.MTU(); err != nil || mtu != 1280 {
+				t.Fatalf("changed tunnel MTU: device=%d error=%v", mtu, err)
 			}
 			request := udpPacket(family == "IPv6", 443)
 			if !s.handle(request) {
@@ -225,21 +228,33 @@ func TestDirectQUICReplyOnSmallTunnel(t *testing.T) {
 			case <-time.After(2 * time.Second):
 				t.Fatal("missing 1280-byte UDP/443 reply")
 			}
+			device.mtu = 1420
+			if !s.handle(udpDatagram(family == "IPv6", 443, want)) {
+				t.Fatal("larger UDP/443 request went to the VPN after the MTU increased")
+			}
+			got := make([]byte, len(want))
+			if _, err := io.ReadFull(peer, got); err != nil || !bytes.Equal(got, want) {
+				t.Fatalf("missing or truncated UDP/443 request after the MTU increased: %v", err)
+			}
 		})
 	}
 }
 
 func udpPacket(ipv6 bool, port uint16) []byte {
+	return udpDatagram(ipv6, port, []byte{'x'})
+}
+
+func udpDatagram(ipv6 bool, port uint16, data []byte) []byte {
 	offset := 20
 	if ipv6 {
 		offset = 40
 	}
-	packet := make([]byte, offset+9)
+	packet := make([]byte, offset+8+len(data))
 	payload := packet[offset:]
 	binary.BigEndian.PutUint16(payload, 53000)
 	binary.BigEndian.PutUint16(payload[2:], port)
 	binary.BigEndian.PutUint16(payload[4:], uint16(len(payload)))
-	payload[8] = 'x'
+	copy(payload[8:], data)
 	if ipv6 {
 		packet[0] = 0x60
 		packet[6], packet[7] = 17, 64

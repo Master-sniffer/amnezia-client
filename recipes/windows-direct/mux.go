@@ -71,7 +71,7 @@ type session struct {
 	stack     *stack.Stack
 	endpoint  *directLink
 	input     sync.Mutex
-	mtu       int
+	relayMTU  int
 
 	mu        sync.Mutex
 	flows     map[Flow]binding
@@ -106,9 +106,9 @@ func (m *Mux) activate(p *policy) (func(), error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &session{mux: m, policy: p, ctx: ctx, cancel: cancel,
-		mtu: mtu, flows: make(map[Flow]binding)}
+		relayMTU: max(mtu, minimumRelayMTU), flows: make(map[Flow]binding)}
 	s.transport = newTransport(ctx, p, s.claim, s.retire)
-	s.endpoint = &directLink{Endpoint: channel.New(0, uint32(max(mtu, minimumRelayMTU)), ""), session: s}
+	s.endpoint = &directLink{Endpoint: channel.New(0, uint32(s.relayMTU), ""), session: s}
 	s.stack, err = core.CreateStack(&core.Config{LinkEndpoint: s.endpoint, TransportHandler: s.transport})
 	if err != nil {
 		s.stop()
@@ -205,7 +205,7 @@ func (s *session) handle(packet []byte) bool {
 		return false
 	}
 	direct, drop := s.route(flow, syn)
-	if direct && len(packet) <= s.mtu {
+	if direct && len(packet) <= s.relayMTU {
 		s.input.Lock()
 		if s.ctx.Err() == nil {
 			s.inject(packet)
