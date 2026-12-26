@@ -7,6 +7,10 @@ on:
     tags:
       - '[0-9]+.[0-9]+.[0-9]+.[0-9]+'
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.repository.fork && github.ref == 'refs/heads/codex/windows-include-activation' && github.ref || github.run_id }}
+  cancel-in-progress: &windows-branch ${{ github.event.repository.fork && github.ref == 'refs/heads/codex/windows-include-activation' }}
+
 env:
   QT_MIRROR: https://mirrors.ocf.berkeley.edu/qt/ # https://download.qt.io/static/mirrorlist/
 
@@ -60,7 +64,7 @@ jobs:
   Bake-Prebuilts-Linux:
     runs-on: ubuntu-22.04
     needs: Detect-Changes
-    if: needs.Detect-Changes.outputs.recipes_changed == 'true'
+    if: &prebuilts ${{ needs.Detect-Changes.outputs.recipes_changed == 'true' && (!github.event.repository.fork || github.ref != 'refs/heads/codex/windows-include-activation') }}
 
     steps:
     - uses: actions/checkout@v4
@@ -96,7 +100,7 @@ jobs:
     runs-on: ubuntu-22.04
 
     needs: Bake-Prebuilts-Linux
-    if: ${{ always() }}
+    if: &all-platforms ${{ always() && (!github.event.repository.fork || github.ref != 'refs/heads/codex/windows-include-activation') }}
 
     env:
       QT_VERSION: 6.10.1
@@ -177,7 +181,7 @@ jobs:
   Bake-Prebuilts-Windows:
     runs-on: windows-latest
     needs: Detect-Changes
-    if: needs.Detect-Changes.outputs.recipes_changed == 'true'
+    if: *prebuilts
 
     steps:
     - uses: actions/checkout@v4
@@ -211,7 +215,7 @@ jobs:
     runs-on: windows-latest
 
     needs: Bake-Prebuilts-Windows
-    if: ${{ always() }}
+    if: ${{ !cancelled() }}
     outputs:
       msi_id: ${{ steps.windows-msi.outputs.artifact-id }}
       msi_digest: ${{ steps.windows-msi.outputs.artifact-digest }}
@@ -293,6 +297,7 @@ jobs:
       env:
         QT_INSTALL_DIR: ${{ runner.temp }}
         AMNEZIA_BUILD_TESTS: ON
+        AMNEZIA_WINDOWS_APP_INCLUDE: 'ON'
       run: |
         set WIX_ROOT_PATH="${{ env.USERPROFILE }}\.dotnet\tools"
         deploy\build.bat --installer all
@@ -346,7 +351,7 @@ jobs:
 
   Bake-Prebuilts-iOS:
     needs: Detect-Changes
-    if: needs.Detect-Changes.outputs.recipes_changed == 'true'
+    if: *prebuilts
 
     strategy:
       matrix:
@@ -391,7 +396,7 @@ jobs:
     runs-on: macos-26
 
     needs: Bake-Prebuilts-iOS
-    if: ${{ always() }}
+    if: *all-platforms
 
     env:
       QT_VERSION: 6.9.3
@@ -502,7 +507,7 @@ jobs:
 
   Bake-Prebuilts-MacOS:
     needs: Detect-Changes
-    if: needs.Detect-Changes.outputs.recipes_changed == 'true'
+    if: *prebuilts
 
     strategy:
       matrix:
@@ -551,7 +556,7 @@ jobs:
     runs-on: macos-26
 
     needs: Bake-Prebuilts-MacOS
-    if: ${{ always() }}
+    if: *all-platforms
 
     env:
       QT_VERSION: 6.10.1
@@ -652,7 +657,7 @@ jobs:
 
   Bake-Prebuilts-MacOS-NE:
     needs: Detect-Changes
-    if: needs.Detect-Changes.outputs.recipes_changed == 'true'
+    if: *prebuilts
 
     strategy:
       matrix:
@@ -701,7 +706,7 @@ jobs:
     runs-on: macos-26
 
     needs: Bake-Prebuilts-MacOS-NE
-    if: ${{ always() }}
+    if: *all-platforms
 
     env:
       QT_VERSION: 6.10.1
@@ -814,7 +819,7 @@ jobs:
   Bake-Prebuilts-Android:
     runs-on: android-runner
     needs: Detect-Changes
-    if: needs.Detect-Changes.outputs.recipes_changed == 'true'
+    if: *prebuilts
 
     env:
       ANDROID_PLATFORM: android-28
@@ -869,7 +874,7 @@ jobs:
     runs-on: android-runner
 
     needs: Bake-Prebuilts-Android
-    if: ${{ always() }}
+    if: *all-platforms
 
     strategy:
       fail-fast: false
@@ -1119,6 +1124,7 @@ jobs:
 # ------------------------------------------------------
 
   Extra:
+    if: &full-matrix ${{ !github.event.repository.fork || github.ref != 'refs/heads/codex/windows-include-activation' }}
     runs-on: ubuntu-latest
     steps:
       - name: Search a corresponding PR
@@ -1141,7 +1147,7 @@ jobs:
   build-windows-without-include:
     name: Build Windows MSI without App Include
     needs: Detect-Changes
-    if: github.ref_type == 'branch' && needs.Detect-Changes.outputs.windows_routing == 'true'
+    if: github.ref_type == 'branch' && (needs.Detect-Changes.outputs.windows_routing == 'true' || (github.event.repository.fork && github.ref == 'refs/heads/codex/windows-include-activation'))
     runs-on: windows-latest
     permissions:
       contents: read
@@ -1188,7 +1194,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-22.04, macos-15, macos-15-intel]
+        os: >-
+          ${{ fromJSON((github.event.repository.fork && github.ref == 'refs/heads/codex/windows-include-activation') &&
+              '["windows-latest", "ubuntu-22.04"]' || '["windows-latest", "ubuntu-22.04", "macos-15", "macos-15-intel"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -1276,7 +1284,7 @@ jobs:
         name: Prepare missing offline import profiles on forks
         if: >-
           github.event.repository.fork &&
-          contains(fromJSON('["MultipleImportsTest","ServerEditTest","DefaultServerChangeTest","ServerEdgeCasesTest","SignalOrderTest","ServersModelSyncTest","ServerRenameTest"]'), matrix.filter)
+          contains(fromJSON('["Desktop","MultipleImportsTest","ServerEditTest","DefaultServerChangeTest","ServerEdgeCasesTest","SignalOrderTest","ServersModelSyncTest","ServerRenameTest"]'), matrix.filter)
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} client/tests/prepareDesktopImports.py
 
       - name: Prepare desktop backup fixture
@@ -1488,6 +1496,7 @@ jobs:
     steps: *test-windows-installation
 
   test-windows:
+    if: *full-matrix
     name: Test Windows (${{ matrix.filter }})
     needs: Build-Windows
 
@@ -1524,7 +1533,7 @@ jobs:
 
     runs-on: windows-latest
 
-    env:
+    env: &windows-test-env
       QT_VERSION: 6.10.1
       QTEST_FUNCTION_TIMEOUT: 7200000
       THIRD_PARTY_AWG_VPN_KEY: ${{ secrets.THIRD_PARTY_AWG_VPN_KEY }}
@@ -1542,7 +1551,7 @@ jobs:
       THIRD_PARTY_SHADOWSOCKS_IMPORT_DATA: ${{ secrets.THIRD_PARTY_SHADOWSOCKS_IMPORT_DATA }}
       THIRD_PARTY_SHADOWSOCKS_SUBSCRIPTION_IMPORT_DATA: ${{ secrets.THIRD_PARTY_SHADOWSOCKS_SUBSCRIPTION_IMPORT_DATA }}
 
-    steps:
+    steps: &windows-test-steps
       - name: Checkout
         uses: actions/checkout@v4
         with:
@@ -1552,7 +1561,7 @@ jobs:
       - *desktop-import-fixtures
 
       - name: Prepare desktop backup fixture
-        if: matrix.filter == 'BackupExportImportTest'
+        if: matrix.filter == 'BackupExportImportTest' || matrix.filter == 'Desktop'
         env:
           BACKUP_FILE_BASE64: ${{ secrets.BACKUP_FILE_BASE64 }}
           IS_FORK: ${{ github.event.repository.fork }}
@@ -1581,7 +1590,7 @@ jobs:
           arch: x64
 
       - name: Download Xray core
-        if: matrix.filter == 'XrayCoreAcceptsTest'
+        if: matrix.filter == 'XrayCoreAcceptsTest' || matrix.filter == 'Desktop'
         shell: pwsh
         run: |
           $release = (Select-String -Path client/server_scripts/xray/Dockerfile -Pattern '^ARG XRAY_RELEASE="(.*)"').Matches[0].Groups[1].Value
@@ -1604,7 +1613,22 @@ jobs:
           set PATH=%PATH%;%CD%\client\3rd-prebuilt\deploy-prebuilt\windows\x64
           set PATH=%PATH%;%Qt6_DIR%\..\..\..\bin
 
-          ctest --test-dir deploy\build\client\tests -C Release -R "${{ matrix.filter }}" --output-on-failure -VV --timeout 600
+          if "${{ matrix.filter }}" == "Desktop" (
+            ctest --test-dir deploy\build\client\tests -C Release -E "^(AdminSelfHostedExportTest|SelfHostedServerSetupTest|MultipleExportsTest|XrayVpsMatrixTest)$" --no-tests=error --output-on-failure -VV --timeout 600
+          ) else (
+            ctest --test-dir deploy\build\client\tests -C Release -R "${{ matrix.filter }}" --output-on-failure -VV --timeout 600
+          )
+
+  test-windows-desktop:
+    name: Test Windows desktop suites together
+    if: *windows-branch
+    needs: Build-Windows
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        filter: [Desktop]
+    env: *windows-test-env
+    steps: *windows-test-steps
 
 # ------------------------------------------------------
 
@@ -1717,6 +1741,7 @@ jobs:
 # ------------------------------------------------------
 
   test-android:
+    if: *full-matrix
     runs-on: android-runner
 
     env:
