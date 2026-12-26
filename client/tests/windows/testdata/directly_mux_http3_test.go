@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -145,15 +146,23 @@ func TestDirectlyMuxHTTP3(t *testing.T) {
 	server4 := http3probe.Loopback(t, "udp4", certificate).String()
 	server6 := http3probe.Loopback(t, "udp6", certificate).String()
 	endpoints := map[netip.AddrPort]string{virtual4: server4, virtual6: server6}
-	t.Run("IPv4ThenIPv6", func(t *testing.T) {
-		checkMuxHTTP3(t, roots, endpoints, virtual4, virtual6)
-	})
-	t.Run("IPv6ThenIPv4", func(t *testing.T) {
-		checkMuxHTTP3(t, roots, endpoints, virtual6, virtual4)
-	})
+	for _, order := range []struct {
+		name          string
+		first, second netip.AddrPort
+	}{
+		{"IPv4ThenIPv6", virtual4, virtual6},
+		{"IPv6ThenIPv4", virtual6, virtual4},
+	} {
+		t.Run(order.name, func(t *testing.T) {
+			checkMuxHTTP3(t, roots, endpoints, false, order.first, order.second)
+		})
+		t.Run(order.name+"After10049", func(t *testing.T) {
+			checkMuxHTTP3(t, roots, endpoints, true, order.first, order.second)
+		})
+	}
 }
 
-func checkMuxHTTP3(t *testing.T, roots *x509.CertPool, endpoints map[netip.AddrPort]string, peers ...netip.AddrPort) {
+func checkMuxHTTP3(t *testing.T, roots *x509.CertPool, endpoints map[netip.AddrPort]string, failFirstDial bool, peers ...netip.AddrPort) {
 	t.Helper()
 	listener, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
@@ -172,11 +181,18 @@ func checkMuxHTTP3(t *testing.T, roots *x509.CertPool, endpoints map[netip.AddrP
 	mux := &Mux{device: device}
 	defer mux.Close()
 	var mu sync.Mutex
-	dials := map[netip.AddrPort]int{}
+	dials := map[Flow]int{}
+	missedOwner := map[Flow]bool{}
 	disable, err := mux.activate(&policy{
 		resolve: func(flow Flow) (Identity, bool) {
 			_, known := endpoints[flow.Destination]
 			if !known || flow.Protocol != udpProtocol || flow.Source != socket.source(flow.Destination.Addr(), directQUICPort) {
+				return Identity{}, false
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if failFirstDial && dials[flow] == 1 && !missedOwner[flow] {
+				missedOwner[flow] = true
 				return Identity{}, false
 			}
 			return Identity{PID: 21, Created: 5, SocketCreated: 10, NativePath: `\Device\Volume\test.exe`}, true
@@ -187,8 +203,12 @@ func checkMuxHTTP3(t *testing.T, roots *x509.CertPool, endpoints map[netip.AddrP
 				return nil, fmt.Errorf("unrecognized flow reached Directly")
 			}
 			mu.Lock()
-			dials[flow.Destination]++
+			dials[flow]++
+			fail := failFirstDial && dials[flow] == 1
 			mu.Unlock()
+			if fail {
+				return nil, syscall.Errno(10049)
+			}
 			network := "udp6"
 			if flow.Destination.Addr().Is4() {
 				network = "udp4"
@@ -223,30 +243,37 @@ func checkMuxHTTP3(t *testing.T, roots *x509.CertPool, endpoints map[netip.AddrP
 		<-loopDone
 	}()
 
-	unknown := quicUDPFrame(socket.source(peers[0].Addr(), directQUICPort+1), peers[0], []byte("unattributed control"))
-	device.input <- unknown
-	select {
-	case got := <-tunnel:
-		if !bytes.Equal(got, unknown) {
-			t.Fatal("unattributed UDP packet changed on the VPN path")
+	checkControl := func(peer netip.AddrPort) {
+		t.Helper()
+		unknown := quicUDPFrame(socket.source(peer.Addr(), directQUICPort+1), peer, []byte("unattributed control"))
+		device.input <- unknown
+		select {
+		case got := <-tunnel:
+			if !bytes.Equal(got, unknown) {
+				t.Fatal("unexpected UDP packet reached the VPN path")
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("unattributed UDP packet did not reach the VPN path")
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("unattributed UDP packet did not reach the VPN path")
 	}
+	checkControl(peers[0])
 
 	client, closeClient := http3probe.Client(socket, roots, false)
 	defer closeClient()
 	for _, peer := range peers {
 		http3probe.Request(t, client, peer)
 	}
-	select {
-	case <-tunnel:
-		t.Fatal("an attributed HTTP/3 packet reached the VPN path")
-	default:
-	}
+	checkControl(peers[1])
 	mu.Lock()
 	defer mu.Unlock()
-	if len(dials) != len(peers) || dials[peers[0]] != 1 || dials[peers[1]] != 1 {
-		t.Fatalf("got %d Directly destinations; expected one relay per address family", len(dials))
+	wantDials := 1
+	if failFirstDial {
+		wantDials++
+	}
+	for _, peer := range peers {
+		flow := Flow{Source: socket.source(peer.Addr(), directQUICPort), Destination: peer, Protocol: udpProtocol}
+		if len(dials) != len(peers) || dials[flow] != wantDials || missedOwner[flow] != failFirstDial {
+			t.Fatalf("unexpected relay history for %v: dials=%v missed owner=%v", flow, dials, missedOwner)
+		}
 	}
 }

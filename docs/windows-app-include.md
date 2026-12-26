@@ -40,8 +40,9 @@ The relay opens a separate socket on the physical uplink for each
 authorized flow. Match each request to its receiver record and use the
 relay's source port in the physical adapter capture.
 
-The control app stays on the VPN. Expect direct receipts from the
-excluded app for each destination family routed by the physical uplink.
+Use destinations routed through the VPN for the control app. On Awg and
+Awg2 with site split tunneling, check the site routes first. Expect direct
+receipts from the excluded app for each family routed by the physical uplink.
 With only link-local IPv6 on that uplink, confirm direct IPv4 and use a
 profile with tunnel IPv6 for the control. The mux keeps unclassified
 packets on the tunnel path and drops invalidated direct flows. After an
@@ -51,8 +52,9 @@ Open fresh sockets after changing selections or reconnecting.
 
 The legacy driver still handles Xray with site split tunneling and other
 connections outside the Wintun relay conditions. Strict Kill Switch
-revokes an active relay before the strict setting takes effect. An
-eligible relay startup failure reports a split-tunnel error. The older
+revokes an active relay before the strict setting takes effect. If the
+relay fails to start, the service signals a split-tunnel error. Check the
+client log for Awg and Awg2. Xray may show a generic internal error. The older
 driver results below are identified by their build revisions.
 
 ## Check both paths at the receiver
@@ -846,8 +848,13 @@ The [Directly CI job](../.github/workflows/deploy.yml) runs the Go tests
 in `recipes/windows-direct` and `client/tests/windows` on Windows,
 Linux and macOS. They cover flow ownership and relay lifetime,
 mixed-family traffic on a shared UDP socket, and HTTP/3 through the
-in-memory Directly mux. Windows-specific cases also check the native
-socket owner tables and control pipe.
+in-memory Directly mux. In both destination orders, a recovery test
+injects error 10049 on the first dial per family and withholds the socket
+owner for one lookup. The same socket must complete both HTTP/3 requests
+without sending a retry through the ordinary VPN. A separate test raises
+the simulated tunnel MTU from 1280 to 1420 during a UDP flow.
+Windows-specific cases also check the native socket owner tables and
+control pipe.
 
 On disposable GitHub-hosted Windows x64, the
 [native probe runner](../client/tests/windows/runNativeWindowsTests.py)
