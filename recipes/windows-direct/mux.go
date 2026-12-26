@@ -50,10 +50,11 @@ type Mux struct {
 }
 
 type binding struct {
-	owner   Identity
-	expires time.Time
-	direct  bool
-	retired bool
+	owner    Identity
+	expires  time.Time
+	direct   bool
+	retired  bool
+	reserved bool
 }
 
 type retiredSocket struct {
@@ -233,7 +234,10 @@ func (s *session) retireLocked(flow Flow, entry binding, now time.Time) {
 }
 
 func (s *session) expireLocked(flow Flow, entry binding, now time.Time) {
-	if entry.direct && !entry.retired {
+	if entry.reserved {
+		entry.retired = true
+		s.flows[flow] = entry
+	} else if entry.direct {
 		s.retireLocked(flow, entry, now)
 	} else {
 		delete(s.flows, flow)
@@ -307,16 +311,19 @@ func (s *session) route(flow Flow, syn bool) (direct, drop bool) {
 func (s *session) claim(flow Flow) (Identity, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if entry := s.flows[flow]; flow.Protocol == udpProtocol && entry.direct && !entry.reserved {
+		entry.reserved = true
+		s.flows[flow] = entry
+	}
 	return s.claimLocked(flow)
 }
 
 func (s *session) claimLocked(flow Flow) (Identity, bool) {
 	entry, exists := s.flows[flow]
-	if !exists || !entry.direct || entry.retired || s.mux.active.Load() != s ||
-		s.ctx.Err() != nil || !time.Now().Before(entry.expires) {
+	if !exists || !entry.direct || s.mux.active.Load() != s || s.ctx.Err() != nil {
 		return Identity{}, false
 	}
-	return entry.owner, true
+	return entry.owner, !entry.retired && time.Now().Before(entry.expires)
 }
 
 func (s *session) retire(flow Flow, owner Identity) {
@@ -365,7 +372,9 @@ func (s *session) Write(packet []byte) (int, error) {
 		return len(packet), nil
 	}
 	flow := Flow{Source: reply.Destination, Destination: reply.Source, Protocol: reply.Protocol}
-	owner, granted := s.claim(flow)
+	s.mu.Lock()
+	owner, granted := s.claimLocked(flow)
+	s.mu.Unlock()
 	if !granted {
 		return len(packet), nil
 	}

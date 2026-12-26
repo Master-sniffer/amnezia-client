@@ -184,7 +184,8 @@ func TestDirectUDPRejectsReplyAfterSocketReuse(t *testing.T) {
 func TestDirectUDPRejectedEndpoint(t *testing.T) {
 	flow := testFlow(true, udpProtocol)
 	owner := firstTestOwner
-	p := &policy{resolve: func(Flow) (Identity, bool) { return owner, true }}
+	visible := true
+	p := &policy{resolve: func(Flow) (Identity, bool) { return owner, visible }}
 	s := &session{mux: &Mux{}, ctx: context.Background(), policy: p, flows: make(map[Flow]binding)}
 	s.mux.active.Store(s)
 	tr := newTransport(s.ctx, p, s.claim, s.retire)
@@ -213,10 +214,64 @@ func TestDirectUDPRejectedEndpoint(t *testing.T) {
 	if direct, drop := s.route(flow, false); !direct || drop {
 		t.Fatal("a rejected relay blocked a new UDP socket after capacity recovered")
 	}
+	visible = false
+	if direct, drop := s.route(flow, false); direct || !drop {
+		t.Fatal("missing owner did not revoke the pending UDP grant")
+	}
+	reject()
+	visible = true
+	if direct, drop := s.route(flow, false); !direct || drop {
+		t.Fatal("closed unclaimed UDP endpoint kept blocking a verified retry")
+	}
 	tr.active[flow] = struct{}{}
 	reject()
 	if grant, ok := s.claim(flow); !ok || grant != owner {
 		t.Fatal("duplicate endpoint revoked the new socket's active relay")
+	}
+}
+
+func TestDirectUDPExpiryDuringDial(t *testing.T) {
+	flow := testFlow(true, udpProtocol)
+	dialing, resume := make(chan struct{}), make(chan struct{})
+	p := &policy{
+		resolve: func(Flow) (Identity, bool) { return firstTestOwner, true },
+		dial: func(ctx context.Context, _ Flow) (net.Conn, error) {
+			close(dialing)
+			select {
+			case <-resume:
+				return nil, net.ErrClosed
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		},
+	}
+	s := &session{mux: &Mux{}, ctx: context.Background(), policy: p, flows: make(map[Flow]binding)}
+	s.mux.active.Store(s)
+	tr := newTransport(s.ctx, p, s.claim, s.retire)
+	defer tr.close()
+	if direct, drop := s.route(flow, false); !direct || drop {
+		t.Fatal("initial UDP datagram was not selected")
+	}
+	app, endpoint := net.Pipe()
+	defer app.Close()
+	tr.HandleUDP(testUDPEndpoint{endpoint, makeEndpointID(flow)})
+	select {
+	case <-dialing:
+	case <-time.After(time.Second):
+		t.Fatal("UDP dial did not start")
+	}
+	s.mu.Lock()
+	entry := s.flows[flow]
+	entry.expires = time.Now().Add(-time.Second)
+	s.flows[flow] = entry
+	s.mu.Unlock()
+	if direct, drop := s.route(flow, false); direct || !drop || tr.current(flow, firstTestOwner) {
+		t.Error("a retry revived the expired relay before its endpoint closed")
+	}
+	close(resume)
+	tr.done.Wait()
+	if direct, drop := s.route(flow, false); !direct || drop {
+		t.Fatal("verified UDP retry blocked after relay cleanup")
 	}
 }
 

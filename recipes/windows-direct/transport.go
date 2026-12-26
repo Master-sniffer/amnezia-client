@@ -95,12 +95,17 @@ func (t *transport) accept(app net.Conn, flow Flow) {
 	if accepted {
 		t.active[flow] = struct{}{}
 		t.done.Add(1)
-	} else if granted && !duplicate && flow.Protocol == udpProtocol {
-		t.retire(flow, identity)
 	}
 	t.mu.Unlock()
 	if !accepted {
 		app.Close()
+		if !duplicate && flow.Protocol == udpProtocol && (granted || identity.PID != 0) {
+			t.mu.Lock()
+			if _, active := t.active[flow]; !active {
+				t.retire(flow, identity)
+			}
+			t.mu.Unlock()
+		}
 		return
 	}
 	go func() {
