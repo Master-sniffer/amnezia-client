@@ -4,31 +4,27 @@ param([switch]$WithoutInclude)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-if ($env:GITHUB_ACTIONS -ne 'true' -or $env:AMNEZIA_TEST_RUNNER -ne 'github-hosted' -or
-    $env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64' -or ![Environment]::Is64BitProcess) {
-    throw 'Requires a disposable GitHub-hosted Windows x64 runner.'
-}
 
-$msi = @(Get-ChildItem -LiteralPath package -Filter 'AmneziaVPN_*_windows_x64.msi' -File)
-$digest = $env:AMNEZIA_MSI_DIGEST -replace '^sha256:', ''
-if ($msi.Count -ne 1 -or $digest -notmatch '^[0-9a-f]{64}$' -or (Get-FileHash -LiteralPath $msi[0].FullName).Hash -ne $digest) {
-    throw 'Expected the exact Windows MSI produced by this build.'
-}
+function Write-MsiFeedback {
+    if ($env:GITHUB_ACTIONS -ne 'true') { return }
 
-Add-Type -TypeDefinition @'
-using System.Runtime.InteropServices;
-
-public static class AmneziaMsiProbe
-{
-    [DllImport("kernel32.dll", EntryPoint = "WaitNamedPipeW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
-    private static extern bool WaitNamedPipe(string name, uint timeout);
-
-    public static int PipeStatus(string name)
-    {
-        return WaitNamedPipe(name, 1) ? 0 : Marshal.GetLastWin32Error();
+    $mode = if ($WithoutInclude) { 'OFF' } else { 'ON' }
+    $title = "Windows MSI (App Include $mode)"
+    $rows = foreach ($check in $checks.GetEnumerator()) {
+        if ($check.Value -eq 'Failed') {
+            Write-Host "::error title=${title}::$($check.Key) failed."
+        }
+        "| $($check.Key) | $($check.Value) |"
+    }
+    if ($env:GITHUB_STEP_SUMMARY) {
+        try {
+            @("### $title", '', "MSI SHA-256 $verifiedDigest", '', '| Check | Result |', '| --- | --- |') + $rows |
+                Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+        } catch {
+            Write-Warning 'Could not append the MSI check results to the GitHub job summary.'
+        }
     }
 }
-'@
 
 function Test-IncludePipe {
     $status = [AmneziaMsiProbe]::PipeStatus('\\.\pipe\amnezia-windows-app-include-v4')
@@ -94,26 +90,78 @@ function Remove-TestInstallation {
     }
 }
 
-$installed = Join-Path $env:ProgramFiles AmneziaVPN
-$servicePath = Join-Path $installed 'AmneziaVPN-service.exe'
-$clientPath = Join-Path $installed 'AmneziaVPN.exe'
-$mullvadDriver = Get-CimInstance Win32_SystemDriver -Filter "Name='MullvadSplitTunnel'"
-if ((Test-IncludePipe) -or
-    (Test-Path -LiteralPath $installed) -or (Get-TestService) -or (Get-TestDriver) -or
-    $mullvadDriver -or (Get-OptionalDrivers) -or (Get-Service MullvadVPN -ErrorAction SilentlyContinue) -or
-    (Get-Process -Name AmneziaVPN -ErrorAction SilentlyContinue) -or
-    (Test-Path 'HKCU:\Software\AmneziaVPN.ORG') -or (Test-Path 'HKLM:\Software\AmneziaVPN.ORG')) {
-    throw 'The runner already has a conflicting installation, service, driver, profile or process.'
+function Close-TestClient {
+    try {
+        if ($client -and !$client.HasExited) {
+            $client.Kill()
+            if (!$client.WaitForExit(10000)) { Write-Warning 'The test client did not exit before uninstall.' }
+        }
+    } catch {
+        Write-Warning "Could not close the test client: $_"
+    } finally {
+        if ($client) { $client.Dispose() }
+    }
+    $foreignClient = Get-Process -Name AmneziaVPN -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -ne $clientPath }
+    if ($foreignClient) { throw 'MSI cleanup would close an unrelated AmneziaVPN process.' }
 }
 
-$sdk = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Windows Kits\10\bin'
-$signTool = Get-ChildItem -Path (Join-Path $sdk '*\x64\signtool.exe') |
-    Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
-if (!$signTool) { throw 'The Windows SDK x64 SignTool is required.' }
-
+$checks = [ordered]@{}
+$verifiedDigest = 'unverified'
 $client = $null
 $testFailure = $null
+$installAttempted = $false
 try {
+    $stage = 'Runner and MSI digest'
+    if ($env:GITHUB_ACTIONS -ne 'true' -or $env:AMNEZIA_TEST_RUNNER -ne 'github-hosted' -or
+        $env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64' -or ![Environment]::Is64BitProcess) {
+        throw 'Requires a disposable GitHub-hosted Windows x64 runner.'
+    }
+
+    $msi = @(Get-ChildItem -LiteralPath package -Filter 'AmneziaVPN_*_windows_x64.msi' -File)
+    $digest = $env:AMNEZIA_MSI_DIGEST -replace '^sha256:', ''
+    if ($msi.Count -ne 1 -or $digest -notmatch '^[0-9a-f]{64}$' -or (Get-FileHash -LiteralPath $msi[0].FullName).Hash -ne $digest) {
+        throw 'Expected the exact Windows MSI produced by this build.'
+    }
+    $verifiedDigest = $digest.ToLowerInvariant()
+    $checks[$stage] = 'Passed'
+
+    $stage = 'Clean machine and Windows SDK'
+    Add-Type -TypeDefinition @'
+using System.Runtime.InteropServices;
+
+public static class AmneziaMsiProbe
+{
+    [DllImport("kernel32.dll", EntryPoint = "WaitNamedPipeW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern bool WaitNamedPipe(string name, uint timeout);
+
+    public static int PipeStatus(string name)
+    {
+        return WaitNamedPipe(name, 1) ? 0 : Marshal.GetLastWin32Error();
+    }
+}
+'@
+
+    $installed = Join-Path $env:ProgramFiles AmneziaVPN
+    $servicePath = Join-Path $installed 'AmneziaVPN-service.exe'
+    $clientPath = Join-Path $installed 'AmneziaVPN.exe'
+    $mullvadDriver = Get-CimInstance Win32_SystemDriver -Filter "Name='MullvadSplitTunnel'"
+    if ((Test-IncludePipe) -or
+        (Test-Path -LiteralPath $installed) -or (Get-TestService) -or (Get-TestDriver) -or
+        $mullvadDriver -or (Get-OptionalDrivers) -or (Get-Service MullvadVPN -ErrorAction SilentlyContinue) -or
+        (Get-Process -Name AmneziaVPN -ErrorAction SilentlyContinue) -or
+        (Test-Path 'HKCU:\Software\AmneziaVPN.ORG') -or (Test-Path 'HKLM:\Software\AmneziaVPN.ORG')) {
+        throw 'The runner already has a conflicting installation, service, driver, profile or process.'
+    }
+
+    $sdk = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Windows Kits\10\bin'
+    $signTool = Get-ChildItem -Path (Join-Path $sdk '*\x64\signtool.exe') |
+        Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+    if (!$signTool) { throw 'The Windows SDK x64 SignTool is required.' }
+    $checks[$stage] = 'Passed'
+
+    $stage = 'Installation and service identity'
+    $installAttempted = $true
     $status = Invoke-Installer 'i' $msi[0].FullName
     if ($status -ne 0) { throw "msiexec /i exited with $status." }
     Wait-Check 'the installed service' {
@@ -125,7 +173,9 @@ try {
     if ($service.StartName -ne 'LocalSystem' -or (Get-Process -Id $serviceId).Path -ne $servicePath) {
         throw 'Unexpected service identity or executable path.'
     }
+    $checks[$stage] = 'Passed'
 
+    $stage = 'App Include assets and pipe'
     $helper = Join-Path $installed 'amnezia-include-box.exe'
     $proton = Join-Path $installed 'proton-wfp-callout'
     if ($WithoutInclude) {
@@ -141,7 +191,9 @@ try {
             Invoke-CheckedProgram $signTool $arguments "Via VPN catalog verification for $file"
         }
     }
+    $checks[$stage] = 'Passed'
 
+    $stage = 'Directly driver, Wintun and installed binaries'
     $directDriver = Join-Path $installed 'mullvad-split-tunnel.sys'
     $directCatalog = Join-Path $installed 'mullvad-split-tunnel.cat'
     $arguments = @('verify', '/kp', '/c', ('"{0}"' -f $directCatalog), ('"{0}"' -f $directDriver))
@@ -160,7 +212,9 @@ try {
     if ($driverPath.StartsWith('\??\')) { $driverPath = $driverPath.Substring(4) }
     if ($driverPath.Replace('/', '\') -ne $directDriver) { throw 'The running Directly driver uses a different image from the MSI.' }
     Write-Host 'Verified the installed service, expected App Include mode and driver signatures.'
+    $checks[$stage] = 'Passed'
 
+    $stage = 'GUI startup and service stability'
     $client = Start-Process -FilePath $clientPath -WorkingDirectory $installed -PassThru
     Wait-Check 'an AmneziaVPN window' {
         $client.Refresh()
@@ -181,31 +235,30 @@ try {
     }
     if (Get-OptionalDrivers) { throw 'The no-profile test unexpectedly registered an optional driver.' }
     Write-Host 'Verified GUI startup and window close without a VPN profile.'
+    $checks[$stage] = 'Passed'
+
+    $stage = 'Xray IPv6 and Directly probes'
     python (Join-Path $PSScriptRoot 'runNativeWindowsTests.py') --installed
     if ($LASTEXITCODE -ne 0) { throw 'The installed Xray IPv6 or Directly probe failed.' }
     if ((Get-TestService).ProcessId -ne $serviceId) { throw 'The service restarted during the tunnel probe.' }
+    $checks[$stage] = 'Passed'
 } catch {
+    $checks[$stage] = 'Failed'
     $testFailure = $_
     throw
 } finally {
     try {
-        if ($client -and !$client.HasExited) {
-            $client.Kill()
-            if (!$client.WaitForExit(10000)) { Write-Warning 'The test client did not exit before uninstall.' }
+        if ($installAttempted) {
+            $checks['Removal'] = 'Failed'
+            Close-TestClient
+            Remove-TestInstallation
+            $checks['Removal'] = 'Passed'
+            Write-Host 'Verified MSI removal.'
         }
-    } catch {
-        Write-Warning "Could not close the test client: $_"
-    } finally {
-        if ($client) { $client.Dispose() }
-    }
-    try {
-        $foreignClient = Get-Process -Name AmneziaVPN -ErrorAction SilentlyContinue |
-            Where-Object { $_.Path -ne $clientPath }
-        if ($foreignClient) { throw 'MSI cleanup would close an unrelated AmneziaVPN process.' }
-        Remove-TestInstallation
-        Write-Host 'Verified MSI removal.'
     } catch {
         if ($testFailure) { throw "MSI smoke failed: $testFailure Cleanup also failed: $_" }
         throw
+    } finally {
+        Write-MsiFeedback
     }
 }

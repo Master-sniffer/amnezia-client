@@ -1194,13 +1194,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: >-
-          ${{ fromJSON((github.event.repository.fork && github.ref == 'refs/heads/codex/windows-include-activation') &&
-              '["windows-latest", "ubuntu-22.04"]' || '["windows-latest", "ubuntu-22.04", "macos-15", "macos-15-intel"]') }}
+        os: [windows-latest, ubuntu-22.04, macos-15, macos-15-intel]
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Test desktop reports and Windows runner safeguards
+        if: runner.os == 'Linux'
+        run: |
+          python3 -B client/tests/testDesktopReport.py
+          python3 -B client/tests/windows/testWindowsRunner.py
+          pwsh -NoProfile -NonInteractive -File client/tests/windows/testWindowsMsiFeedback.ps1
       - uses: actions/setup-go@v6
         with:
           go-version-file: client/tests/windows/go.mod
@@ -1602,6 +1606,7 @@ jobs:
           "XRAY_BIN=$(Join-Path $dir 'xray.exe')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Run tests
+        id: desktop-ctest
         env:
           AMNEZIA_TEST_RUNNER: ${{ runner.environment }}
           AMNEZIA_TEST_API_KEY: ${{ secrets.AMNEZIA_TEST_API_KEY }}
@@ -1615,10 +1620,15 @@ jobs:
           set PATH=%PATH%;%Qt6_DIR%\..\..\..\bin
 
           if "${{ matrix.filter }}" == "Desktop" (
-            ctest --test-dir deploy\build\client\tests -C Release -E "^(AdminSelfHostedExportTest|SelfHostedServerSetupTest|MultipleExportsTest|XrayVpsMatrixTest)$" --no-tests=error --output-on-failure -VV --timeout 600
+            ctest --test-dir deploy\build\client\tests -C Release -E "^(AdminSelfHostedExportTest|SelfHostedServerSetupTest|MultipleExportsTest|XrayVpsMatrixTest)$" --no-tests=error --output-on-failure -VV --timeout 600 --test-output-size-passed 1048576 --output-junit "%RUNNER_TEMP%\desktop.xml"
           ) else (
             ctest --test-dir deploy\build\client\tests -C Release -R "${{ matrix.filter }}" --output-on-failure -VV --timeout 600
           )
+
+      - name: Check Windows routing results and summarize Qt tests
+        if: ${{ !cancelled() && matrix.filter == 'Desktop' && steps.desktop-ctest.outcome != 'skipped' }}
+        shell: pwsh
+        run: python -B client/tests/reportDesktopTests.py "$env:RUNNER_TEMP\desktop.xml" --require-windows-routing
 
   test-windows-desktop:
     name: Test Windows desktop suites together
