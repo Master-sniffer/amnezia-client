@@ -42,6 +42,7 @@
     #include "xrayipv6routepolicy.h"
 #endif
 #ifdef Q_OS_LINUX
+    #include "router.h"
     #include "xray_defs.h"
     #include <sys/socket.h>
 #endif
@@ -175,7 +176,7 @@ qint64 Xray::start(const QString &cfg)
 #endif
     if (m_currentToken != 0) {
         qDebug() << "Xray::start() engine is busy (token" << m_currentToken << "), stopping it for the new owner";
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
         if (!stopAny()) {
             return 0;
         }
@@ -216,6 +217,12 @@ bool Xray::stopAny()
 {
 #ifdef Q_OS_WIN
     return stopWindowsEngine(0);
+#elif defined(Q_OS_LINUX)
+    if (m_currentToken != 0 && !stopXray()) {
+        return false;
+    }
+    m_currentToken = 0;
+    return Router::StartRoutingIpv6();
 #else
     if (m_currentToken == 0) {
         return true;

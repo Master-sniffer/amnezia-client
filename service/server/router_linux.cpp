@@ -287,74 +287,14 @@ bool RouterLinux::restoreResolvers() {
 
 bool RouterLinux::StartRoutingIpv6()
 {
-    QProcess process;
-    QStringList commands;
-
-    commands << "sysctl" << "-w" << "net.ipv6.conf.all.disable_ipv6=0";
-    process.start("sudo", commands);
-    if (!process.waitForStarted(1000))
-    {
-        qDebug().noquote() << "Could not start activate ipv6\n";
-        return false;
-    }
-    else if (!process.waitForFinished(2000))
-    {
-        qDebug().noquote() << "Could not activate ipv6\n";
-        return false;
-    }
-    commands.clear();
-
-    commands << "sysctl" << "-w" << "net.ipv6.conf.default.disable_ipv6=0";
-    process.start("sudo", commands);
-    if (!process.waitForStarted(1000))
-    {
-        qDebug().noquote() << "Could not start activate ipv6\n";
-        return false;
-    }
-    else if (!process.waitForFinished(2000))
-    {
-        qDebug().noquote() << "Could not activate ipv6\n";
-        return false;
-    }
-    commands.clear();
-
-    qDebug().noquote() << "StartRoutingIpv6 OK";
-    return true;
+    return m_ipv6Guard.disable();
 }
 
 bool RouterLinux::StopRoutingIpv6()
 {
-    QProcess process;
-    QStringList commands;
-
-    commands << "sysctl" << "-w" << "net.ipv6.conf.all.disable_ipv6=1";
-    process.start("sudo", commands);
-    if (!process.waitForStarted(1000))
-    {
-        qDebug().noquote() << "Could not start disable ipv6\n";
+    if (!m_ipv6Guard.enable()) {
+        qErrnoWarning("Cannot install Xray IPv6 rules");
         return false;
     }
-    else if (!process.waitForFinished(2000))
-    {
-        qDebug().noquote() << "Could not disable ipv6\n";
-        return false;
-    }
-    commands.clear();
-
-    commands << "sysctl" << "-w" << "net.ipv6.conf.default.disable_ipv6=1";
-    process.start("sudo", commands);
-    if (!process.waitForStarted(1000))
-    {
-        qDebug().noquote() << "Could not start disable ipv6\n";
-        return false;
-    }
-    else if (!process.waitForFinished(2000))
-    {
-        qDebug().noquote() << "Could not disable ipv6\n";
-        return false;
-    }
-    commands.clear();
-
-    qDebug().noquote() << "StopRoutingIpv6 OK";
     return true;
 }

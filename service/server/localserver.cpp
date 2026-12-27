@@ -48,6 +48,9 @@ LocalServer::LocalServer(QObject *parent)
 #else
             auto &channel = m_standard;
 #endif
+#ifdef Q_OS_LINUX
+            channel.server.watchLinuxClient(socket);
+#endif
             channel.node.addHostSideConnection(socket);
             if (!channel.enabled) {
                 channel.enabled = channel.node.enableRemoting(&channel.server);

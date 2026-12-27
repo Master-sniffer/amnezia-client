@@ -22,6 +22,9 @@ public:
     };
     explicit IpcServer(QObject *parent = nullptr, Client client = Client::Standard);
     virtual int createPrivilegedProcess() override;
+#ifdef Q_OS_LINUX
+    void watchLinuxClient(QLocalSocket *socket);
+#endif
 
     virtual int routeAddList(const QString &gw, const QStringList &ips) override;
     virtual bool clearSavedRoutes() override;
@@ -74,6 +77,11 @@ private:
     };
 
     QMap<int, ProcessDescriptor> m_processes;
+#ifdef Q_OS_LINUX
+    void stopLinuxTunnel();
+    qint64 m_linuxTunnelOwner = 0;
+    int m_linuxClients = 0;
+#endif
     PingHelper m_pingHelper;
 };
 

@@ -1,6 +1,11 @@
 #include "ipcserverprocess.h"
 #include "ipc.h"
 #include <QProcess>
+#ifdef Q_OS_LINUX
+    #include <csignal>
+    #include <sys/prctl.h>
+    #include <unistd.h>
+#endif
 
 #ifndef Q_OS_IOS
 
@@ -27,6 +32,13 @@ IpcServerProcess::~IpcServerProcess()
     qDebug() << "IpcServerProcess::~IpcServerProcess";
 }
 
+    #ifdef Q_OS_LINUX
+bool IpcServerProcess::isRunningTun2Socks() const
+{
+    return m_program == amnezia::PermittedProcess::Tun2Socks && m_process->state() != QProcess::NotRunning;
+}
+    #endif
+
 void IpcServerProcess::start()
 {
     if (m_process->program().isEmpty()) {
@@ -34,6 +46,15 @@ void IpcServerProcess::start()
     }
 
     Utils::killProcessByName(m_process->program());
+    #ifdef Q_OS_LINUX
+    if (m_program == amnezia::PermittedProcess::Tun2Socks) {
+        m_process->setChildProcessModifier([parent = getpid()] {
+            if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != parent) {
+                _exit(1);
+            }
+        });
+    }
+    #endif
     m_process->start();
     qDebug() << "IpcServerProcess started, " << m_process->program();
 

@@ -152,6 +152,8 @@ ErrorCode XrayProtocol::startSession(qint64 previousOwner)
             return ErrorCode::ServerCheckFailed;
         }
     }
+#elif defined(Q_OS_LINUX)
+    const auto stillCurrent = [this] { return !m_stopped; };
 #endif
 
     return IpcClient::withInterface(
@@ -186,7 +188,7 @@ ErrorCode XrayProtocol::startSession(qint64 previousOwner)
                     return ErrorCode::XrayExecutableCrashed;
                 }
                 const auto owner = xrayStart.returnValue();
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
                 if (!stillCurrent()) {
                     auto stopAccepted = iface->xrayStopOwned(owner);
                     stopAccepted.waitForFinished();
@@ -194,6 +196,21 @@ ErrorCode XrayProtocol::startSession(qint64 previousOwner)
                 }
 #endif
                 m_xrayToken = owner;
+#ifdef Q_OS_LINUX
+                disconnect(m_serviceState);
+                m_serviceState = connect(iface.data(), &QRemoteObjectReplica::stateChanged, this,
+                                         [this, owner](QRemoteObjectReplica::State state) {
+                                             if (state == QRemoteObjectReplica::Valid || m_xrayToken != owner) {
+                                                 return;
+                                             }
+                                             m_xrayToken = 0;
+                                             if (guardStop()) {
+                                                 return;
+                                             }
+                                             m_tun2socksProcess.reset();
+                                             setLastError(ErrorCode::AmneziaServiceConnectionFailed);
+                                         });
+#endif
                 m_xrayConfig = xrayConfig;
                 m_remoteAddress = remoteAddress;
                 m_socksUser = creds.username;
@@ -210,7 +227,7 @@ ErrorCode XrayProtocol::startSession(qint64 previousOwner)
                 }
 #endif
                 const auto result = startTun2Socks();
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
                 if (result != ErrorCode::NoError && m_xrayToken == owner && !m_stopped) {
                     stop();
                 }
@@ -275,7 +292,21 @@ void XrayProtocol::stop()
         return;
     }
 #else
-    IpcClient::withInterface([this](QSharedPointer<IpcInterfaceReplica> iface) {
+    const auto stopTunnel = [this](QSharedPointer<IpcInterfaceReplica> iface) {
+    #ifdef Q_OS_LINUX
+        if (!m_xrayToken) {
+            return;
+        }
+        auto owner = iface->xrayCurrentToken();
+        if (!owner.waitForFinished(1500) || owner.error() != QRemoteObjectPendingCall::NoError) {
+            qWarning() << "Failed to check Xray tunnel ownership";
+            return;
+        }
+        if (!m_xrayToken || owner.returnValue() != m_xrayToken) {
+            m_xrayToken = 0;
+            return;
+        }
+    #endif
         auto disableKillSwitch = iface->disableKillSwitch();
         if (!disableKillSwitch.waitForFinished() || !disableKillSwitch.returnValue()) {
             qWarning() << "Failed to disable killswitch";
@@ -299,7 +330,20 @@ void XrayProtocol::stop()
             return;
         }
         m_xrayToken = 0;
-    });
+    };
+    IpcClient::withInterface(stopTunnel);
+    #ifdef Q_OS_LINUX
+    if (m_xrayToken) {
+        IpcClient::withInterface(stopTunnel);
+        if (m_xrayToken) {
+            m_tun2socksProcess.reset();
+            resetStopGuard();
+            setLastError(ErrorCode::AmneziaServiceConnectionFailed);
+            return;
+        }
+    }
+    disconnect(m_serviceState);
+    #endif
 
     if (m_tun2socksProcess) {
         m_tun2socksProcess->blockSignals(true);
@@ -326,6 +370,8 @@ ErrorCode XrayProtocol::startTun2Socks()
     const auto isCurrent = [this, generation] {
         return generation == m_tun2socksGeneration && generation != m_handoffGeneration;
     };
+#elif defined(Q_OS_LINUX)
+    const auto isCurrent = [this, owner = m_xrayToken] { return !m_stopped && owner && owner == m_xrayToken; };
 #else
     const auto isCurrent = [] { return true; };
 #endif
@@ -445,7 +491,7 @@ ErrorCode XrayProtocol::startTun2Socks()
             },
             Qt::QueuedConnection);
 
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
     connect(
             m_tun2socksProcess.data(), &IpcProcessInterfaceReplica::errorOccurred, this,
             [this, isCurrent](QProcess::ProcessError error) {

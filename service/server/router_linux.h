@@ -9,6 +9,7 @@
 #include <QObject>
 
 #include "../client/platforms/linux/daemon/dnsutilslinux.h"
+#include "xrayipv6guard_linux.h"
 
 /**
  * @brief The Router class - General class for handling ip routing
@@ -47,6 +48,7 @@ private:
     bool isServiceActive(const QString &serviceName);
     QList<Route> m_addedRoutes;
     DnsUtilsLinux *m_dnsUtil;
+    XrayIpv6Guard m_ipv6Guard;
 };
 
 #endif // ROUTERLINUX_H

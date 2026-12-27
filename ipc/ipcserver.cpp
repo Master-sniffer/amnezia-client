@@ -31,6 +31,27 @@ IpcServer::IpcServer(QObject *parent, Client client) : IpcInterfaceSource(parent
     connect(&m_pingHelper, &PingHelper::connectionLose, this, &IpcServer::connectionLose);
 }
 
+#ifdef Q_OS_LINUX
+void IpcServer::watchLinuxClient(QLocalSocket *socket)
+{
+    ++m_linuxClients;
+    connect(socket, &QLocalSocket::disconnected, this, [this] {
+        if (--m_linuxClients == 0) {
+            stopLinuxTunnel();
+        }
+    });
+}
+
+void IpcServer::stopLinuxTunnel()
+{
+    if (m_linuxTunnelOwner && !Xray::getInstance().stop(m_linuxTunnelOwner)) {
+        qWarning() << "Failed to stop Xray after losing the tunnel client";
+        return;
+    }
+    m_linuxTunnelOwner = 0;
+}
+#endif
+
 int IpcServer::createPrivilegedProcess()
 {
 #ifdef MZ_DEBUG
@@ -49,10 +70,25 @@ int IpcServer::createPrivilegedProcess()
     }
 
     // Make sure any connections are handed to QtRO
-    QObject::connect(pd.localServer.data(), &QLocalServer::newConnection, this, [pd]() {
+    QObject::connect(pd.localServer.data(), &QLocalServer::newConnection, this, [this, pd]() {
         qDebug() << "IpcServer new connection";
         if (pd.serverNode) {
-            pd.serverNode->addHostSideConnection(pd.localServer->nextPendingConnection());
+            auto *socket = pd.localServer->nextPendingConnection();
+#ifdef Q_OS_LINUX
+            if (m_linuxTunnelOwner && m_linuxTunnelOwner == Xray::getInstance().currentToken()) {
+                connect(socket, &QLocalSocket::disconnected, this,
+                        [this, process = pd.ipcProcess, owner = m_linuxTunnelOwner] {
+                            if (!process->isRunningTun2Socks()) {
+                                return;
+                            }
+                            process->kill();
+                            if (m_linuxTunnelOwner == owner) {
+                                stopLinuxTunnel();
+                            }
+                        });
+            }
+#endif
+            pd.serverNode->addHostSideConnection(socket);
             pd.serverNode->enableRemoting(pd.ipcProcess.data());
         }
     });
@@ -198,7 +234,11 @@ bool IpcServer::StartRoutingIpv6()
 #ifdef MZ_DEBUG
     qDebug() << "IpcServer::StartRoutingIpv6";
 #endif
-
+#ifdef Q_OS_LINUX
+    if (Xray::getInstance().currentToken() != 0) {
+        return true;
+    }
+#endif
     return Router::StartRoutingIpv6();
 }
 
@@ -207,7 +247,11 @@ bool IpcServer::StopRoutingIpv6()
 #ifdef MZ_DEBUG
     qDebug() << "IpcServer::StopRoutingIpv6";
 #endif
-
+#ifdef Q_OS_LINUX
+    if (!m_linuxTunnelOwner || m_linuxTunnelOwner != Xray::getInstance().currentToken()) {
+        return false;
+    }
+#endif
     return Router::StopRoutingIpv6();
 }
 
@@ -352,7 +396,13 @@ qint64 IpcServer::xrayStartTunnel(const QString &cfg, const QString &peer, qint6
 #else
     Q_UNUSED(peer)
     Q_UNUSED(previousToken)
-    return xrayStartOwned(cfg);
+    const auto owner = xrayStartOwned(cfg);
+    #ifdef Q_OS_LINUX
+    if (owner > 0) {
+        m_linuxTunnelOwner = owner;
+    }
+    #endif
+    return owner;
 #endif
 }
 

@@ -38,3 +38,9 @@ use `profiles()` from `client/tests/prepareDesktopImports.py`, the public
 `client/tests/data/windows-app-routing.backup` as `BACKUP_PATH` and the
 matching Xray executable for `XRAY_BIN`. Distinguish synthetic fixtures,
 live services and tests requiring a separate VPS. List skipped checks.
+
+For Linux Xray IPv6 changes run
+`python3 -B client/tests/linux/testXrayIpv6Guard.py` as a regular user. It needs
+g++, iproute2, unshare and a kernel with nftables table ownership. It creates
+its own network namespaces. Keep the isolation checks enabled. Verify the
+client disconnect and reconnect separately with a disposable Xray profile.

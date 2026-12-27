@@ -52,6 +52,8 @@ private:
     quint64 m_tun2socksGeneration = 0;
     quint64 m_handoffGeneration = 0;
     bool m_routingStarted = false;
+#elif defined(Q_OS_LINUX)
+    QMetaObject::Connection m_serviceState;
 #endif
     static constexpr int maxTun2SocksRetries = 5;
     static constexpr int tun2socksRetryDelayMs = 400;
