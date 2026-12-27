@@ -4,6 +4,7 @@
 #include "vpnProtocol.h"
 #include "core/utils/commonStructs.h"
 
+#include <QRemoteObjectReplica>
 #include <QTimer>
 
 #include <memory>
@@ -62,6 +63,12 @@ public:
     static QStringList applicationPaths(const QVector<amnezia::InstalledAppInfo> &applications);
     static bool isAvailable();
     static bool supports(DockerContainer container);
+
+    static bool waitForCapabilitySource(QRemoteObjectReplica &source)
+    {
+        constexpr int timeout = 3000;
+        return source.isReplicaValid() || source.waitForSource(timeout);
+    }
 
     ErrorCode start() override;
     void resume();

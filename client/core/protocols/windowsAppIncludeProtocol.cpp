@@ -15,6 +15,7 @@
 #include <QDataStream>
 #include <QDeadlineTimer>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFutureWatcher>
 #include <QHostInfo>
 #include <QJsonArray>
@@ -161,11 +162,6 @@ namespace
         QLocalSocket socket;
         QRemoteObjectNode node;
         std::unique_ptr<Replica> replica;
-
-        bool open(const QString &name, DWORD expectedPid)
-        {
-            return attach(name, expectedPid, true) && waitForSource();
-        }
 
         bool attach(const QString &name, DWORD expectedPid, bool waitForConnection)
         {
@@ -1303,15 +1299,29 @@ QStringList WindowsAppIncludeProtocol::applicationPaths(const QVector<amnezia::I
 bool WindowsAppIncludeProtocol::isAvailable()
 {
     ServicePipe<WindowsAppIncludeInterfaceReplica> session;
-    if (!session.open(windowsinclude::pipeName, runningServicePid())) {
+    if (!session.attach(windowsinclude::pipeName, runningServicePid(), true)) {
+        qWarning("Application include capability channel unavailable");
         return false;
+    }
+    QElapsedTimer timer;
+    timer.start();
+    if (!waitForCapabilitySource(*session.replica) || !session.ready()) {
+        qWarning("Application include capability source unavailable after %lld ms", timer.elapsed());
+        return false;
+    }
+    if (const auto elapsed = timer.elapsed(); elapsed >= connectionTimeout) {
+        qInfo("Application include capability source ready after %lld ms", elapsed);
     }
     auto answer = session.replica->isAvailable();
     if (!answer.waitForFinished(requestTimeout) || answer.error() != QRemoteObjectPendingCall::NoError) {
         qWarning("Application include service capability check did not complete");
         return false;
     }
-    return answer.returnValue();
+    if (!answer.returnValue()) {
+        qWarning("Application include capability rejected by service");
+        return false;
+    }
+    return true;
 }
 
 bool WindowsAppIncludeProtocol::supports(DockerContainer container)

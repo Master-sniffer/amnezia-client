@@ -14,6 +14,7 @@ WINDOWS_QT_CLASSES = {
 }
 WINDOWS_ROUTING = {
     "UiAppSTModelAndControllerTest": {
+        "testWindowsWaitsForCapabilitySource()",
         "testWindowsRestoreKeepsIncludedApps(same-platform)",
         "testWindowsRestoreKeepsIncludedApps(other-platform)",
         "testWindowsRejectsIncludeBeforeStarting(empty-selection)",

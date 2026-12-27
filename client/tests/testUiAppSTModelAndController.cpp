@@ -16,6 +16,15 @@
 #include "secureQSettings.h"
 #include "vpnConnection.h"
 
+#ifdef Q_OS_WIN
+    #include "core/protocols/windowsAppIncludeProtocol.h"
+
+    #include <QRemoteObjectDynamicReplica>
+    #include <QRemoteObjectHost>
+    #include <QScopedPointer>
+    #include <QTimer>
+#endif
+
 using namespace amnezia;
 
 class TestUiAppSTModelAndController : public QObject
@@ -162,6 +171,23 @@ private slots:
         QVERIFY(!filter.match(QStringLiteral("R:/Fixture (+)/[2]/flowprobe.exe")).hasMatch());
         QVERIFY(!filter.match(QStringLiteral("R:/Fixture (+)/[1]/flowprobeZexe")).hasMatch());
     }
+
+#ifdef Q_OS_WIN
+    void testWindowsWaitsForCapabilitySource()
+    {
+        const QUrl address(QStringLiteral("local:") + QUuid::createUuid().toString(QUuid::Id128));
+        const QString name = QStringLiteral("capability");
+        QObject source;
+        QRemoteObjectHost host(address);
+        QRemoteObjectNode node;
+        QVERIFY(node.connectToNode(address));
+        QScopedPointer<QRemoteObjectDynamicReplica> replica(node.acquireDynamic(name));
+        QVERIFY(replica && !replica->isReplicaValid());
+        QTimer::singleShot(1850, Qt::PreciseTimer, &host, [&] { QVERIFY(host.enableRemoting(&source, name)); });
+        QVERIFY(WindowsAppIncludeProtocol::waitForCapabilitySource(*replica));
+        QVERIFY(replica->isReplicaValid());
+    }
+#endif
 
     void testWindowsRestoreKeepsIncludedApps_data()
     {
