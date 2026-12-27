@@ -1,5 +1,5 @@
 from conan import ConanFile
-from conan.tools.files import get, copy, collect_libs, chdir, rename
+from conan.tools.files import get, copy, collect_libs, chdir, rename, patch, unzip, load
 from conan.tools.layout import basic_layout
 from conan.errors import ConanInvalidConfiguration
 from conan.tools.gnu import Autotools, AutotoolsToolchain
@@ -7,13 +7,17 @@ from conan.tools.apple import XCRun, is_apple_os
 from conan.tools.apple.apple import _to_apple_arch
 from conan.tools.env import Environment
 
+import io
+import json
 import os
 import shlex
+import shutil
 
 
 class AmneziaXrayBindings(ConanFile):
     name = "amnezia-xray-bindings"
     version = "1.5.0"
+    exports_sources = "patches/socks-udp-port.patch"
     settings = "os", "arch", "compiler"
 
     _arch_map = {
@@ -92,8 +96,28 @@ class AmneziaXrayBindings(ConanFile):
         self._cflags = tc.cflags
         tc.generate(env)
 
+    def _stage_xray_core(self):
+        shutil.copyfile("go.mod", "linux.mod")
+        shutil.copyfile("go.sum", "linux.sum")
+        sums = load(self, "go.sum").splitlines()
+        output = io.StringIO()
+        self.run("go mod download -modfile=linux.mod -json github.com/xtls/xray-core", stdout=output)
+        module = json.loads(output.getvalue())
+        path, version = module["Path"], module["Version"]
+        if (path != "github.com/amnezia-vpn/amnezia-xray-core" or version != "v1.260728.0"
+                or f"{path} {version} {module['Sum']}" not in sums
+                or f"{path} {version}/go.mod {module['GoModSum']}" not in sums):
+            raise ConanInvalidConfiguration("Unexpected Xray core dependency")
+
+        unzip(self, module["Zip"], destination=self.source_folder)
+        core = f"{path}@{version}"
+        patch(self, base_path=os.path.join(self.source_folder, core), patch_file="patches/socks-udp-port.patch", strip=1)
+        self.run(f"go mod edit -modfile=linux.mod -replace=github.com/xtls/xray-core=./{core}")
+
     def build(self):
         with chdir(self, self.source_folder):
+            if self._goos == "linux":
+                self._stage_xray_core()
             for arch in self._archs:
                 build_dir = os.path.join(self.build_folder, arch) if self._is_multiarch else self.build_folder
                 goarch = self._arch_map.get(arch)
@@ -106,6 +130,8 @@ class AmneziaXrayBindings(ConanFile):
 
                 env = Environment()
                 env.define("ARCH", goarch)
+                if self._goos == "linux":
+                    env.append("GOFLAGS", "-mod=readonly -modfile=linux.mod")
                 env.define("CGO_CFLAGS", " ".join(cflags))
                 env.define("CGO_LDFLAGS", " ".join(ldflags))
                 with env.vars(self).apply():

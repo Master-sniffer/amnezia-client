@@ -1,0 +1,32 @@
+--- a/transport/internet/system_listener.go
++++ b/transport/internet/system_listener.go
+@@ -23 +23 @@
+-func getControlFunc(ctx context.Context, sockopt *SocketConfig, controllers []func(network, address string, c syscall.RawConn) error) func(network, address string, c syscall.RawConn) error {
++func getControlFunc(ctx context.Context, sockopt *SocketConfig, controllers []func(network, address string, c syscall.RawConn) error, reusePort bool) func(network, address string, c syscall.RawConn) error {
+@@ -38 +38,3 @@
+-			setReusePort(fd)
++			if reusePort {
++				setReusePort(fd)
++			}
+@@ -89 +91 @@
+-		lc.Control = getControlFunc(ctx, sockopt, dl.controllers)
++		lc.Control = getControlFunc(ctx, sockopt, dl.controllers, true)
+@@ -176 +178,9 @@
+-func (dl *DefaultListener) ListenPacket(ctx context.Context, addr net.Addr, sockopt *SocketConfig) (net.PacketConn, error) {
++func ListenDedicatedUDP(ctx context.Context, ip net.IP) (net.PacketConn, error) {
++	return effectiveListener.listenPacket(ctx, &net.UDPAddr{IP: ip}, nil, false)
++}
++
++func (dl *DefaultListener) ListenPacket(ctx context.Context, addr net.Addr, sockopt *SocketConfig) (net.PacketConn, error) {
++	return dl.listenPacket(ctx, addr, sockopt, true)
++}
++
++func (dl *DefaultListener) listenPacket(ctx context.Context, addr net.Addr, sockopt *SocketConfig, reusePort bool) (net.PacketConn, error) {
+@@ -179 +189 @@
+-	lc.Control = getControlFunc(ctx, sockopt, dl.controllers)
++	lc.Control = getControlFunc(ctx, sockopt, dl.controllers, reusePort)
+--- a/proxy/socks/protocol.go
++++ b/proxy/socks/protocol.go
+@@ -206 +206 @@
+-		udpHub, err := internet.ListenSystemPacket(context.Background(), &net.UDPAddr{IP: responseAddress.IP(), Port: 0}, nil)
++		udpHub, err := internet.ListenDedicatedUDP(context.Background(), responseAddress.IP())
