@@ -165,27 +165,19 @@ func writeConfig(t *testing.T, directory, filename string, config map[string]any
 	return path
 }
 
-func freePorts(t *testing.T, peer string) (int, int) {
+func xrayTCPPorts(t *testing.T, peer string) (int, int) {
 	t.Helper()
-	first, err := net.Listen("tcp", net.JoinHostPort(peer, "0"))
+	server, err := net.Listen("tcp", net.JoinHostPort(peer, "0"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer first.Close()
-	for attempt := 0; attempt < 64; attempt++ {
-		udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		second, err := net.Listen("tcp4", udp.LocalAddr().String())
-		udp.Close()
-		if err == nil {
-			second.Close()
-			return first.Addr().(*net.TCPAddr).Port, second.Addr().(*net.TCPAddr).Port
-		}
+	defer server.Close()
+	socks, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Fatal("could not reserve a shared local TCP/UDP port for SOCKS")
-	return 0, 0
+	defer socks.Close()
+	return server.Addr().(*net.TCPAddr).Port, socks.Addr().(*net.TCPAddr).Port
 }
 
 type endpoints struct {
@@ -481,7 +473,7 @@ func testXrayTunnel(t *testing.T, peer string) {
 	backend, tcpHits, udpHits := receiver(t, cert)
 	dns, checkDNS := dnsReceiver(t, destination)
 	backend.dns = dns
-	serverPort, socksPort := freePorts(t, peer)
+	serverPort, socksPort := xrayTCPPorts(t, peer)
 	username, password := uniqueHex(t, 8), uniqueHex(t, 16)
 	serverConfig, clientConfig := xrayConfigs(t, directory, peer, destination, backend, serverPort, socksPort, username, password)
 	server := launch(t, xray, directory, "run", "-config", serverConfig)
