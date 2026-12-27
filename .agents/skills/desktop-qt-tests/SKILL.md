@@ -24,7 +24,7 @@ status=0
 ctest --test-dir "$build/client/tests" -C Release --no-tests=error \
   -R '^(UiAppSTModelAndControllerTest|WindowsAppIncludeAwgTest|XrayIpv6RoutePolicyTest)$' \
   --test-output-size-passed 1048576 --output-junit "$report" --output-on-failure || status=$?
-python3 -B client/tests/reportDesktopTests.py "$report"
+python3 -B client/tests/reportDesktopTests.py "$report" --require-routing-suites
 exit "$status"
 )
 ```

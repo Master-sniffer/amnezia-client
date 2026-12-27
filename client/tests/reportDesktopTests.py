@@ -6,6 +6,12 @@ import sys
 import xml.etree.ElementTree as ET
 
 
+QT_LIFECYCLE = {"initTestCase()", "cleanupTestCase()"}
+WINDOWS_QT_CLASSES = {
+    "UiAppSTModelAndControllerTest": "TestUiAppSTModelAndController",
+    "WindowsAppIncludeAwgTest": "TestWindowsAppIncludeAwg",
+    "XrayIpv6RoutePolicyTest": "XrayIpv6RoutePolicyTest",
+}
 WINDOWS_ROUTING = {
     "UiAppSTModelAndControllerTest": {
         "testWindowsRestoreKeepsIncludedApps(same-platform)",
@@ -27,7 +33,7 @@ WINDOWS_ROUTING = {
 }
 
 
-def summarize(root, required):
+def summarize(root, required, required_suites=()):
     cases = root.findall("testcase")
     if root.tag != "testsuite" or not cases or root.get("tests") != str(len(cases)):
         raise ValueError("Empty or incomplete CTest report")
@@ -47,26 +53,36 @@ def summarize(root, required):
             continue
 
         output = case.findtext("system-out", "")
-        totals = re.findall(r"^Totals: +(\d+) passed, (\d+) failed, (\d+) skipped, (\d+) blacklisted\b",
-                            output, re.MULTILINE)
-        if len(totals) != 1:
+        totals = list(re.finditer(r"^Totals: +(\d+) passed, (\d+) failed, (\d+) skipped, (\d+) blacklisted"
+                                  r"(?:, \d+ms)?[ \t]*\r?$", output, re.MULTILINE))
+        if len(case.findall("system-out")) != 1 or len(totals) != 1:
             problems.append(f"{name} has missing or ambiguous Qt totals")
             continue
-        ok, bad, omit, blocked = map(int, totals[0])
+        ok, bad, omit, blocked = map(int, totals[0].groups())
         passed += ok
         failed += bad
         skipped += omit
         blacklisted += blocked
-        if not ok or bad or blocked:
+        results = output[:totals[0].start()]
+        rows = re.findall(r"^PASS +: +(\w+)::(\w+\([^\r\n]*\))[ \t]*\r?$", results, re.MULTILINE)
+        expected_owner = WINDOWS_QT_CLASSES.get(name) if name in required else None
+        successes = {method for owner, method in rows if not expected_owner or owner == expected_owner}
+        if bad or blocked or re.search(r"^FAIL! +:", output, re.MULTILINE):
             problems.append(f"{name} has unsuccessful Qt results")
+        elif not ok or (ok <= len(QT_LIFECYCLE) and successes <= QT_LIFECYCLE):
+            problems.append(f"{name} has no confirmed passing Qt test methods")
         if omit:
             skips.append(f"{name} ({omit})")
         if name in required:
-            successes = set(re.findall(r"^PASS +: +\w+::(\w+\([\w-]*\))\s*$", output, re.MULTILINE))
-            for missing in sorted(required[name] - successes):
-                problems.append(f"{name} did not pass {missing}")
+            successes.difference_update(re.findall(r"^SKIP +: +\w+::(\w+\([\w-]*\))", results, re.MULTILINE))
+            missing = required[name] - successes
+            for method in sorted(missing):
+                problems.append(f"{name} did not pass {method}")
+            if not missing and (len(rows) != ok or len(successes) != ok
+                                or re.search(r"^(?:PASS|SKIP) +:", output[totals[0].end():], re.MULTILINE)):
+                problems.append(f"{name} has inconsistent Qt test rows")
 
-    for missing in sorted(required.keys() - seen):
+    for missing in sorted((required.keys() | set(required_suites)) - seen):
         problems.append(f"Missing CTest suite {missing}")
     if any(root.get(attr, "0") != "0" for attr in ("failures", "errors", "skipped", "disabled")):
         problems.append("CTest reported failed, skipped or disabled suites")
@@ -82,12 +98,14 @@ def summarize(root, required):
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Check desktop CTest JUnit results without printing test logs")
     parser.add_argument("junit", type=Path)
+    parser.add_argument("--require-routing-suites", action="store_true")
     parser.add_argument("--require-windows-routing", action="store_true")
     args = parser.parse_args(argv)
     try:
         lines, problems = summarize(ET.parse(args.junit).getroot(),
-                                    WINDOWS_ROUTING if args.require_windows_routing else {})
-    except (OSError, ET.ParseError, ValueError):
+                                    WINDOWS_ROUTING if args.require_windows_routing else {},
+                                    WINDOWS_ROUTING if args.require_routing_suites else ())
+    except (OSError, ET.ParseError, ValueError, LookupError):
         lines, problems = [], ["Expected a complete, readable CTest JUnit report with unique suites"]
     text = "\n".join(f"- {line}" for line in lines + problems)
     print(text)

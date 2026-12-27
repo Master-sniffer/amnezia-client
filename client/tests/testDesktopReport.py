@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
-from reportDesktopTests import main, summarize
+from reportDesktopTests import WINDOWS_ROUTING, main, summarize
 
 
 def report(output, name="RoutingTest"):
@@ -22,7 +22,8 @@ class DesktopReportTest(unittest.TestCase):
     required = {"RoutingTest": {"route(IPv4)", "route(IPv6)"}}
 
     def test_reports_skips_without_test_data(self):
-        output = "PASS   : Test::route(IPv4)\nPASS   : Test::route(IPv6)\nSKIP   : Test::other() private data\n"
+        output = ("PASS   : Test::initTestCase()\nPASS   : Test::route(IPv4)\nPASS   : Test::route(IPv6)\n"
+                  "SKIP   : Test::other() private data\n")
         lines, problems = summarize(report(output + self.totals), self.required)
         self.assertEqual(problems, [])
         self.assertIn("RoutingTest (1)", " ".join(lines))
@@ -38,9 +39,44 @@ class DesktopReportTest(unittest.TestCase):
         self.assertEqual(summarize(root, {})[1], [])
         self.assertEqual(summarize(root, self.required)[1], ["Missing CTest suite RoutingTest"])
 
+    def test_portable_check_requires_each_routing_suite_without_windows_rows(self):
+        root = report(self.totals, "WindowsAppIncludeAwgTest")
+        _, problems = summarize(root, {}, WINDOWS_ROUTING)
+        self.assertEqual(problems, ["Missing CTest suite UiAppSTModelAndControllerTest",
+                                    "Missing CTest suite XrayIpv6RoutePolicyTest"])
+
+    def test_routing_checks_reject_inconsistent_results(self):
+        suite = "WindowsAppIncludeAwgTest"
+        methods = sorted(WINDOWS_ROUTING[suite])
+        rows = [f"PASS   : TestWindowsAppIncludeAwg::{method}\n" for method in methods]
+        output = "".join(rows)
+        required = {suite: WINDOWS_ROUTING[suite]}
+        totals = self.totals.replace("1 skipped", "0 skipped")
+        self.assertEqual(summarize(report(output + totals, suite), required)[1], [])
+        for text in (output.replace("TestWindowsAppIncludeAwg", "OtherTest") + totals,
+                     output + rows[0] + totals.replace("3 passed", "4 passed"),
+                     output + f"SKIP   : TestWindowsAppIncludeAwg::{methods[0]} private data\n" + self.totals,
+                     output + "FAIL!  : TestWindowsAppIncludeAwg::other() private data\n" + totals,
+                     output + totals.replace("3 passed", "1 passed"),
+                     output + totals + "\n" + rows[0]):
+            with self.subTest(text=text):
+                self.assertTrue(summarize(report(text, suite), required)[1])
+
+    def test_setup_and_cleanup_cannot_stand_in_for_skipped_methods(self):
+        totals = "Totals: 2 passed, 0 failed, 1 skipped, 0 blacklisted, 5ms"
+        output = "PASS   : Test::initTestCase()\nSKIP   : Test::route()\nPASS   : Test::cleanupTestCase()\n"
+        for text in (output + totals, totals, totals.replace("2 passed", "0 passed")):
+            _, problems = summarize(report(text), {})
+            self.assertEqual(problems, ["RoutingTest has no confirmed passing Qt test methods"])
+        real_pass = "PASS   : Test::initTestCase()\nPASS   : Test::route(v6 peer)\nSKIP   : Test::cleanupTestCase()\n"
+        self.assertEqual(summarize(report(real_pass + totals), {})[1], [])
+
     def test_incomplete_reports(self):
-        for output in ("", self.totals + "\n" + self.totals):
+        for output in ("", self.totals + "\n" + self.totals, self.totals + " invalid"):
             self.assertTrue(summarize(report(output), {})[1])
+        multiple_outputs = report(self.totals)
+        ET.SubElement(multiple_outputs[0], "system-out").text = self.totals
+        self.assertTrue(summarize(multiple_outputs, {})[1])
         duplicate = report(self.totals)
         duplicate.append(duplicate[0])
         duplicate.set("tests", "2")
@@ -65,8 +101,11 @@ class DesktopReportTest(unittest.TestCase):
             with patch.dict(os.environ, GITHUB_STEP_SUMMARY=str(summary)):
                 ET.ElementTree(report("private data\n" + self.totals)).write(xml)
                 self.assertEqual(main([str(xml)]), 0)
+                self.assertEqual(main([str(xml), "--require-routing-suites"]), 1)
                 self.assertEqual(main([str(xml), "--require-windows-routing"]), 1)
                 xml.write_text("<testsuite>", encoding="utf-8")
+                self.assertEqual(main([str(xml)]), 1)
+                xml.write_bytes(b'<?xml version="1.0" encoding="unknown-encoding"?><testsuite/>')
                 self.assertEqual(main([str(xml)]), 1)
             text = summary.read_text(encoding="utf-8")
             self.assertTrue(text.startswith("Earlier step\n"))

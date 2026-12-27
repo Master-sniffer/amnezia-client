@@ -21,7 +21,7 @@ the failed step and its annotation first. Keep the full logs private.
 
 ```sh
 run=$(gh run list -w deploy.yml --commit "$(git rev-parse HEAD)" -L 1 --json databaseId --jq '.[0].databaseId // empty')
-test -n "$run" && gh run view "$run" --json headSha,jobs --jq '.headSha, (.jobs[] | select(.conclusion != "skipped") | [.databaseId,.name,.status,.conclusion] | @tsv)'
+test -n "$run" && gh run view "$run" --json headSha,jobs --jq '.headSha, (.jobs[] | select(.conclusion != "skipped" or (.name | test("^(Detect-Changes|Directly |Build-Windows|Build Windows MSI|Verify Windows MSI|Test Windows desktop)"))) | [.databaseId,.name,.status,.conclusion] | @tsv)'
 ```
 
 Match both build jobs to their own MSI verification jobs. Treat missing or
