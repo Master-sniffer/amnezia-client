@@ -385,7 +385,7 @@ func TestNativeWintunDirectly(t *testing.T) {
 		return true
 	})
 	if replied != 20 || ordinary.Load() != 4 {
-		t.Fatalf("expected twenty distinct reply tuples on uplink and four ordinary packets, got %d and %d", replied, ordinary.Load())
+		t.Fatalf("expected replies on twenty distinct uplink sockets and four ordinary packets, got %d and %d", replied, ordinary.Load())
 	}
 	t.Logf("two real Wintun adapters: ordinary=%d missing-uplink=%d Directly UDP=10 HTTP/3=10 (dual-stack and IPv4-only uplink) uplink replies=%d",
 		ordinary.Load(), refused.Load(), replied)

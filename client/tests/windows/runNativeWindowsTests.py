@@ -159,7 +159,7 @@ def main():
         env.pop("AMNEZIA_XRAY_DLL", None)
         env["TUN2SOCKS_BIN"] = str(directory / "tun2socks.exe")
         direct_test = subprocess.run([directory / "direct.test.exe",
-                                      "-test.run=^(TestNativeWintunDirectly|TestNativeWireInstalledPID|TestNativeSOCKSBackgroundBroadcast)$",
+                                      "-test.run=^(TestNativeWintunDirectly|TestNativeWire(InstalledPID|ReusedPort)|TestNativeSOCKSBackgroundBroadcast)$",
                                       "-test.v", "-test.timeout=6m"], cwd=directory, env=env)
         result = xray_test(env)
         direct_test.check_returncode()

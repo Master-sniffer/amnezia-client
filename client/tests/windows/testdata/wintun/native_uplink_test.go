@@ -170,7 +170,7 @@ func (w *nativeWire) allow(conn net.Conn, dst netip.AddrPort) error {
 	if flow.Source.Addr() != nativeUplinkAddrs[family] || flow.Source.Port() == 0 {
 		return fmt.Errorf("socket bound to unexpected source %s for %s", flow.Source, dst)
 	}
-	w.grants.Store(flow, struct{}{})
+	w.grants.Store(flow, conn)
 	return nil
 }
 
@@ -180,6 +180,62 @@ func (w *nativeWire) checkInstalledFlow(flow Flow) bool {
 	}
 	owner, ok := lookupSocket(flow)
 	return ok && owner.pid == w.serverPID
+}
+
+func (w *nativeWire) observe(flow Flow) bool {
+	grant := any(flow)
+	if w.serverPID == 0 {
+		var ok bool
+		if grant, ok = w.grants.Load(flow); !ok {
+			return false
+		}
+	} else if !w.checkInstalledFlow(flow) {
+		return false
+	}
+	if previous, seen := w.seen.Swap(flow, grant); !seen || previous != grant {
+		family := nativeFamily(flow.Destination.Addr())
+		if flow.Destination.Port() == nativePort {
+			w.echo[family].Add(1)
+		} else {
+			w.http3[family].Add(1)
+		}
+	}
+	return true
+}
+
+type nativeTestSocket struct {
+	net.Conn
+	local *net.UDPAddr
+}
+
+func (s *nativeTestSocket) LocalAddr() net.Addr { return s.local }
+
+func TestNativeWireReusedPort(t *testing.T) {
+	var wire nativeWire
+	for family, target := range nativeTargets {
+		source := netip.AddrPortFrom(nativeUplinkAddrs[family], 51000)
+		for _, port := range []uint16{nativePort, nativeHTTP3Port} {
+			flow := Flow{source, netip.AddrPortFrom(target, port), udpProtocol}
+			if wire.observe(flow) {
+				t.Fatal("unapproved uplink socket accepted")
+			}
+			for range 2 {
+				socket := &nativeTestSocket{local: net.UDPAddrFromAddrPort(source)}
+				if err := wire.allow(socket, flow.Destination); err != nil {
+					t.Fatal(err)
+				}
+				if !wire.observe(flow) || !wire.observe(flow) {
+					t.Fatal("approved uplink socket rejected")
+				}
+				if grant, _ := wire.seen.Load(flow); grant != socket {
+					t.Fatal("reply would be attributed to the wrong socket")
+				}
+			}
+		}
+		if wire.echo[family].Load() != 2 || wire.http3[family].Load() != 2 {
+			t.Fatalf("expected two sockets per protocol for %s", target)
+		}
+	}
 }
 
 func (w *nativeWire) read() {
@@ -210,22 +266,9 @@ func (w *nativeWire) read() {
 			w.fail(fmt.Errorf("unexpected packet on uplink: %v", flow))
 			continue
 		}
-		var allowed bool
-		if w.serverPID == 0 {
-			_, allowed = w.grants.Load(flow)
-		} else {
-			allowed = w.checkInstalledFlow(flow)
-		}
-		if !allowed {
+		if !w.observe(flow) {
 			w.fail(fmt.Errorf("unexpected socket owner on uplink: %v", flow))
 			continue
-		}
-		if _, seen := w.seen.LoadOrStore(flow, struct{}{}); !seen {
-			if flow.Destination.Port() == nativePort {
-				w.echo[family].Add(1)
-			} else {
-				w.http3[family].Add(1)
-			}
 		}
 		pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(append([]byte(nil), packet...))})
 		w.endpoint.InjectInbound(nativeIPProtocol(flow.Destination.Addr()), pkt)
@@ -243,13 +286,13 @@ func (w *nativeWire) write() {
 		data := buf.Flatten()
 		flow, _, ok := packetFlow(data)
 		reverse := Flow{flow.Destination, flow.Source, flow.Protocol}
-		_, seen := w.seen.Load(reverse)
+		grant, seen := w.seen.Load(reverse)
 		if !ok || !seen || !nativeUDPChecksum(data, flow, false) {
 			w.fail(fmt.Errorf("unexpected reply from uplink receiver: %v", flow))
 		} else if n, err := w.device.Write([][]byte{data}, 0); err != nil || n != 1 {
 			w.fail(fmt.Errorf("inject uplink reply: %d packets, %v", n, err))
 		} else {
-			w.replied.Store(reverse, struct{}{})
+			w.replied.Store(grant, struct{}{})
 		}
 		buf.Release()
 		pkt.DecRef()
