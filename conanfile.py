@@ -31,7 +31,7 @@ class AmneziaVPN(ConanFile):
                     self.requires("amnezia-box/1.260910.0")
                     self.requires("proton-wfp-callout/5.1.10")
             else:
-                self.requires("awg-go/3.1.20260814")
+                self.requires("awg-go/3.1.20261221")
 
             self.requires("amnezia-xray-bindings/1.5.0")
             self.requires("tun2socks/2.6.0")
