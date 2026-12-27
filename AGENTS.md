@@ -73,6 +73,10 @@ ctest --test-dir build/client/tests --output-on-failure
 Qt 6.10 or later and Conan are required; native dependencies are built by Conan
 from `recipes/` on the first configure.
 
+For focused checks, use [desktop Qt tests](.agents/skills/desktop-qt-tests/SKILL.md)
+or [Windows App Include](.agents/skills/windows-app-include/SKILL.md). Follow
+the scoped guides in `client/tests/` and `.github/workflows/` when editing there.
+
 ## Repository Rules
 
 These three come first. Each one has been asked for repeatedly.
