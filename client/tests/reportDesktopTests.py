@@ -79,8 +79,12 @@ def summarize(root, required, required_suites=()):
             missing = required[name] - successes
             for method in sorted(missing):
                 problems.append(f"{name} did not pass {method}")
-            if not missing and (len(rows) != ok or len(successes) != ok
-                                or re.search(r"^(?:PASS|SKIP) +:", output[totals[0].end():], re.MULTILINE)):
+            if missing:
+                continue
+        if required or required_suites:
+            if (len(rows) != ok or len(re.findall(r"^SKIP +:", results, re.MULTILINE)) != omit
+                    or (name in required and len(successes) != ok)
+                    or re.search(r"^(?:PASS|SKIP) +:", output[totals[0].end():], re.MULTILINE)):
                 problems.append(f"{name} has inconsistent Qt test rows")
 
     for missing in sorted((required.keys() | set(required_suites)) - seen):

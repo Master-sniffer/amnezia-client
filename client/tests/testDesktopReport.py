@@ -40,10 +40,24 @@ class DesktopReportTest(unittest.TestCase):
         self.assertEqual(summarize(root, self.required)[1], ["Missing CTest suite RoutingTest"])
 
     def test_portable_check_requires_each_routing_suite_without_windows_rows(self):
-        root = report(self.totals, "WindowsAppIncludeAwgTest")
+        output = ("PASS   : Test::initTestCase()\nPASS   : Test::portable()\n"
+                  "SKIP   : Test::windows()\nPASS   : Test::cleanupTestCase()\n")
+        root = report(output + self.totals, "WindowsAppIncludeAwgTest")
         _, problems = summarize(root, {}, WINDOWS_ROUTING)
         self.assertEqual(problems, ["Missing CTest suite UiAppSTModelAndControllerTest",
                                     "Missing CTest suite XrayIpv6RoutePolicyTest"])
+
+    def test_routing_checks_match_pass_and_skip_counts(self):
+        passed = ("PASS   : Test::route(IPv4)\nPASS   : Test::route(IPv6)\n"
+                  "XFAIL  : Test::other() expected\nPASS   : Test::other()\n")
+        skipped = "SKIP   : Test::optional() private data\n"
+        for args in (({}, {"RoutingTest"}), (self.required,)):
+            self.assertEqual(summarize(report(passed + skipped + self.totals), *args)[1], [])
+            for text in (passed, passed + skipped * 2, passed * 2 + skipped):
+                with self.subTest(text=text, args=args):
+                    _, problems = summarize(report(text + self.totals), *args)
+                    self.assertEqual(problems, ["RoutingTest has inconsistent Qt test rows"])
+        self.assertTrue(summarize(report(self.totals), {}, {"RoutingTest"})[1])
 
     def test_routing_checks_reject_inconsistent_results(self):
         suite = "WindowsAppIncludeAwgTest"
