@@ -1,10 +1,13 @@
 from conan import ConanFile
 from conan.tools.layout import basic_layout
 from conan.errors import ConanInvalidConfiguration
-from conan.tools.files import get, copy, chdir, patch
+from conan.tools.files import get, copy, chdir, load, patch, unzip
 from conan.tools.gnu import AutotoolsToolchain
 
+import io
+import json
 import os
+import sys
 
 class AwgWindows(ConanFile):
     name = "awg-windows"
@@ -66,7 +69,7 @@ class AwgWindows(ConanFile):
         direct_destination = os.path.join(self.export_sources_folder, "windows-direct")
         copy(self, "*.go", direct_sources, direct_destination, excludes="*_test.go")
         copy(self, "go.*", direct_sources, direct_destination)
-        copy(self, "windows-direct.patch", os.path.join(self.recipe_folder, "patches"),
+        copy(self, "*.patch", os.path.join(self.recipe_folder, "patches"),
              os.path.join(self.export_sources_folder, "patches"))
 
     def source(self):
@@ -97,10 +100,33 @@ class AwgWindows(ConanFile):
         env.define("CGO_CFLAGS", tc.cflags)
         tc.generate(env)
 
+    def _stage_awg_go(self):
+        name = "github.com/amnezia-vpn/amneziawg-go/v3"
+        sums = load(self, "go.sum").splitlines()
+        output = io.StringIO()
+        self.run(f"go mod download -json {name}", stdout=output)
+        module = json.loads(output.getvalue())
+        version = module["Version"]
+        if (module["Path"] != name or version != f"v{self.version}"
+                or f"{name} {version} {module['Sum']}" not in sums
+                or f"{name} {version}/go.mod {module['GoModSum']}" not in sums):
+            raise ConanInvalidConfiguration("Unexpected AmneziaWG Go dependency")
+
+        unzip(self, module["Zip"], destination=self.source_folder)
+        os.rename(f"{name}@{version}", "awg-go")
+        patch(self, base_path="awg-go", patch_file="patches/transport-padding.patch", strip=1)
+        if self.settings_build.os == "Windows" and self.settings_build.arch == self.settings.arch:
+            with chdir(self, "awg-go"):
+                self.run('go test -v -mod=readonly -count=1 -timeout=2m '
+                         '-run "^TestFirstPacketUsesConfiguredTransportPadding$" ./device',
+                         stdout=sys.stderr)
+        self.run(f"go mod edit -replace={name}=./awg-go")
+
     def build(self):
         with chdir(self, self.source_folder):
             module_mode = ""
             if self._goarch == "amd64":
+                self._stage_awg_go()
                 patch(self, patch_file="patches/windows-direct.patch", strip=1)
                 self.run("go mod edit -require=amnezia.local/windows-direct@v0.0.0 "
                          "-replace=amnezia.local/windows-direct=./windows-direct")

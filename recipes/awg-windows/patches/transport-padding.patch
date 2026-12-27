@@ -1,0 +1,78 @@
+--- a/device/device_test.go
++++ b/device/device_test.go
+@@ -21 +21,2 @@
+-	"testing"
++	"testing"
++	"testing/synctest"
+@@ -225 +226,41 @@
+-}
++}
++
++func TestFirstPacketUsesConfiguredTransportPadding(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		configs, endpoints := genConfigs(t, "s4", "5")
++		binds := bindtest.NewChannelBinds()
++		tuns := [2]*tuntest.ChannelTUN{tuntest.NewChannelTUN(), tuntest.NewChannelTUN()}
++		var devices [2]*Device
++		for i := range devices {
++			devices[i] = NewDevice(tuns[i].TUN(), binds[i], NewLogger(LogLevelSilent, ""))
++			defer devices[i].Close()
++		}
++		synctest.Wait()
++
++		for i, dev := range devices {
++			if err := dev.IpcSet(configs[i]); err != nil {
++				t.Fatal(err)
++			}
++			if err := dev.Up(); err != nil {
++				t.Fatal(err)
++			}
++		}
++		for i, dev := range devices {
++			if err := dev.IpcSet(fmt.Sprintf(endpoints[i], devices[1-i].net.port)); err != nil {
++				t.Fatal(err)
++			}
++		}
++
++		packet := tuntest.Ping(netip.MustParseAddr("1.0.0.2"), netip.MustParseAddr("1.0.0.1"))
++		tuns[0].Outbound <- packet
++		synctest.Wait()
++		select {
++		case delivered := <-tuns[1].Inbound:
++			if !bytes.Equal(delivered, packet) {
++				t.Fatal("first packet changed in transit")
++			}
++		default:
++			t.Fatal("first packet did not reach the peer")
++		}
++	})
++}
+--- a/device/send.go
++++ b/device/send.go
+@@ -336,2 +336 @@
+-		padding := device.paddings.transport.Load()
+-		offset := MessageTransportHeaderSize + int(padding)
++		readOffset := MessageTransportHeaderSize + int(device.paddings.transport.Load())
+@@ -340 +339,3 @@
+-		count, readErr = device.tun.device.Read(bufs, sizes, offset)
++		count, readErr = device.tun.device.Read(bufs, sizes, readOffset)
++		padding := device.paddings.transport.Load()
++		offset := MessageTransportHeaderSize + int(padding)
+@@ -342 +343,2 @@
+-			if sizes[i] < 1 {
++			size := sizes[i]
++			if size < 1 {
+@@ -346,2 +348,11 @@
+-			elem := elems[i]
+-			elem.packet = bufs[i][offset : offset+sizes[i]]
++			buffer := bufs[i]
++			if offset != readOffset {
++				if size > len(buffer)-readOffset || size > len(buffer)-offset-chacha20poly1305.Overhead {
++					device.log.Verbosef("Transport padding change leaves insufficient buffer space")
++					continue
++				}
++				copy(buffer[offset:offset+size], buffer[readOffset:readOffset+size])
++			}
++
++			elem := elems[i]
++			elem.packet = buffer[offset : offset+size]
