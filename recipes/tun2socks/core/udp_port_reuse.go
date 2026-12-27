@@ -13,17 +13,19 @@ func portUnreachable(err error) bool {
 }
 
 func (c *udpConn) ReadFrom(buf []byte) (int, net.Addr, error) {
-	n, from, err := c.UDPConn.ReadFrom(buf)
-	if n == 0 && portUnreachable(err) {
-		return c.UDPConn.ReadFrom(buf)
+	for {
+		n, from, err := c.UDPConn.ReadFrom(buf)
+		if n != 0 || !portUnreachable(err) {
+			return n, from, err
+		}
 	}
-	return n, from, err
 }
 
 func (c *udpConn) WriteTo(buf []byte, to net.Addr) (int, error) {
-	n, err := c.UDPConn.WriteTo(buf, to)
-	if n == 0 && portUnreachable(err) {
-		return c.UDPConn.WriteTo(buf, to)
+	for {
+		n, err := c.UDPConn.WriteTo(buf, to)
+		if n != 0 || !portUnreachable(err) {
+			return n, err
+		}
 	}
-	return n, err
 }
