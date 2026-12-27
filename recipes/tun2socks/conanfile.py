@@ -78,6 +78,7 @@ class Tun2Socks(ConanFile):
             self.requires("wintun/[*]")
 
     def export_sources(self):
+        copy(self, "core/udp_port_reuse.go", self.recipe_folder, self.export_sources_folder)
         direct_sources = os.path.join(self.recipe_folder, "..", "windows-direct")
         direct_destination = os.path.join(self.export_sources_folder, "windows-direct")
         copy(self, "*.go", direct_sources, direct_destination, excludes="*_test.go")

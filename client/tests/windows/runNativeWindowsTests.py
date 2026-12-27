@@ -72,9 +72,12 @@ def build_tun2socks(directory):
     patch = recipes / "tun2socks/patches/windows-direct.patch"
     subprocess.run(["git", "apply", "--unidiff-zero", "-"], cwd=source, check=True,
                    input=patch.read_bytes().replace(b"\r\n", b"\n"))
+    for name in ("udp_port_reuse.go", "udp_port_reuse_test.go"):
+        shutil.copyfile(recipes / "tun2socks/core" / name, source / "core" / name)
     copy_direct(source / "windows-direct")
     subprocess.run(["go", "mod", "edit", "-require=amnezia.local/windows-direct@v0.0.0",
                     "-replace=amnezia.local/windows-direct=./windows-direct"], cwd=source, check=True)
+    subprocess.run(["go", "test", "-mod=mod", "-count=1", "-timeout=1m", "-v", "./core"], cwd=source, check=True)
     subprocess.run(["go", "build", "-mod=mod", "-trimpath", "-o", directory / "tun2socks.exe", "."],
                    cwd=source, check=True)
 
