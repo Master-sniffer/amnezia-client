@@ -55,8 +55,14 @@ func (d *quicTestDevice) Close() error {
 	return d.reply.Close()
 }
 
-type quicMuxSocket struct {
+type bufferedPacketConn interface {
 	net.PacketConn
+	SetReadBuffer(int) error
+	SetWriteBuffer(int) error
+}
+
+type quicMuxSocket struct {
+	bufferedPacketConn
 	device           *quicTestDevice
 	source4, source6 netip.Addr
 }
@@ -90,7 +96,7 @@ func (s *quicMuxSocket) WriteTo(payload []byte, peer net.Addr) (int, error) {
 
 func (s *quicMuxSocket) ReadFrom(payload []byte) (int, net.Addr, error) {
 	var packet [1500]byte
-	count, _, err := s.PacketConn.ReadFrom(packet[:])
+	count, _, err := s.bufferedPacketConn.ReadFrom(packet[:])
 	if err != nil {
 		return 0, nil, err
 	}
@@ -175,7 +181,7 @@ func checkMuxHTTP3(t *testing.T, roots *x509.CertPool, endpoints map[netip.AddrP
 	}
 	device := &quicTestDevice{input: make(chan []byte, 64), stop: make(chan struct{}), reply: inbound}
 	socket := &quicMuxSocket{
-		PacketConn: listener, device: device,
+		bufferedPacketConn: listener, device: device,
 		source4: netip.MustParseAddr("192.0.2.1"), source6: netip.MustParseAddr("2001:db8::1"),
 	}
 	mux := &Mux{device: device}
