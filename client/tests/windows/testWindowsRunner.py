@@ -10,6 +10,26 @@ import installedDirectService as service
 import runNativeWindowsTests as runner
 
 
+class DriverInventoryTest(unittest.TestCase):
+    @patch.object(runner.subprocess, "check_output")
+    def test_inventory_keeps_a_bounded_cold_start(self, query):
+        for output, present in ((b"0\r\n", False), (b"2\r\n", True)):
+            query.return_value = output
+            self.assertIs(runner.wintun_installed(), present)
+            self.assertIn("Get-WindowsDriver -Online -All", query.call_args.args[0][-1])
+            self.assertEqual(query.call_args.kwargs["timeout"], 120)
+
+    @patch.object(runner.subprocess, "check_output")
+    def test_incomplete_inventory_cannot_be_treated_as_an_absent_driver(self, query):
+        for output in (b"", b"-1", b"0\r\n1", b"invalid"):
+            query.return_value = output
+            with self.assertRaisesRegex(RuntimeError, "Invalid Wintun driver inventory"):
+                runner.wintun_installed()
+        query.side_effect = TimeoutExpired("powershell.exe", 120)
+        with self.assertRaisesRegex(RuntimeError, "Wintun driver inventory timed out after 120 seconds"):
+            runner.wintun_installed()
+
+
 class InstalledRunnerTest(unittest.TestCase):
     build = Path("build")
     installed = Path("Program Files/AmneziaVPN")
@@ -57,6 +77,13 @@ class InstalledRunnerTest(unittest.TestCase):
         self.wintun.assert_not_called()
         self.xray.assert_not_called()
         self.direct.assert_not_called()
+
+    def test_unavailable_inventory_prevents_adapter_changes(self):
+        self.wintun.side_effect = RuntimeError("Wintun driver inventory timed out")
+        with self.assertRaisesRegex(RuntimeError, "inventory timed out"):
+            runner.test_installed({}, self.build)
+        for action in (self.xray, self.direct, self.dll):
+            action.assert_not_called()
 
     def test_installed_binaries_and_temporary_driver(self):
         env = {}

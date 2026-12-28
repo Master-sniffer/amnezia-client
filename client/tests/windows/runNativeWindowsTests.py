@@ -102,8 +102,14 @@ def wintun_installed():
     command = "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; " \
               "@(Get-WindowsDriver -Online -All | Where-Object { " \
               "[IO.Path]::GetFileName($_.OriginalFileName) -ieq 'wintun.inf' }).Count"
-    count = subprocess.check_output(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command], timeout=60)
-    return int(count.strip()) > 0
+    try:
+        count = subprocess.check_output(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
+                                        timeout=120).strip()
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError(f"Wintun driver inventory timed out after {error.timeout} seconds") from None
+    if not count.isdigit():
+        raise RuntimeError("Invalid Wintun driver inventory")
+    return int(count) > 0
 
 
 def test_installed(env, directory):

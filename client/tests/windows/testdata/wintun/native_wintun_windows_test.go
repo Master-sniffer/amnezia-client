@@ -40,7 +40,11 @@ const (
 )
 
 func nativePS(action, name string, index uint32, extraEnv ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	timeout := time.Minute
+	if action == "driver" {
+		timeout = 2 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", nativeNetwork)
 	cmd.Env = append(os.Environ(), "AMNEZIA_TEST_ACTION="+action, "AMNEZIA_TEST_ALIAS="+name,
@@ -50,9 +54,25 @@ func nativePS(action, name string, index uint32, extraEnv ...string) ([]byte, er
 	out, err := cmd.CombinedOutput()
 	fmt.Fprintf(os.Stderr, "Wintun %s took %s\n", action, time.Since(start).Round(time.Millisecond))
 	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, fmt.Errorf("Wintun %s timed out after %s: %w", action, timeout, ctx.Err())
+		}
 		return nil, fmt.Errorf("%s temporary Wintun adapter: %w\n%s", action, err, out)
 	}
 	return out, nil
+}
+
+func nativeDriverCount() (uint64, error) {
+	out, err := nativePS("driver", "", 0)
+	if err != nil {
+		return 0, err
+	}
+	digits, found := bytes.CutPrefix(bytes.TrimSpace(out), []byte("wintun-packages="))
+	count, err := strconv.ParseUint(string(digits), 10, 32)
+	if !found || err != nil {
+		return 0, errors.New("invalid Wintun driver inventory")
+	}
+	return count, nil
 }
 
 func nativeAdapterName() string {
@@ -198,25 +218,28 @@ func TestNativeWintunDirectly(t *testing.T) {
 		os.Getenv("RUNNER_OS") != "Windows" || os.Getenv("RUNNER_ARCH") != "X64" {
 		t.Fatal("requires a GitHub-hosted Windows x64 runner")
 	}
-	before, err := nativePS("driver", "", 0)
+	baseline, err := nativeDriverCount()
 	if err != nil {
 		t.Fatal(err)
 	}
-	var baseline int
-	if n, err := fmt.Sscanf(string(bytes.TrimSpace(before)), "wintun-packages=%d", &baseline); n != 1 || err != nil {
-		t.Fatalf("could not determine Wintun driver package baseline: %q", before)
-	}
 	if baseline == 0 {
 		t.Cleanup(func() {
-			after, err := nativePS("driver", "", 0)
+			after, err := nativeDriverCount()
 			if err != nil {
 				t.Error(err)
-			} else if string(bytes.TrimSpace(after)) != "wintun-packages=0" {
-				if err := wintun.Uninstall(); err != nil {
-					t.Errorf("clean temporary Wintun driver: %v", err)
-				} else if remaining, err := nativePS("driver", "", 0); err != nil || string(bytes.TrimSpace(remaining)) != "wintun-packages=0" {
-					t.Errorf("temporary Wintun driver package remains: %q %v", remaining, err)
-				}
+				return
+			}
+			if after == 0 {
+				return
+			}
+			if err := wintun.Uninstall(); err != nil {
+				t.Errorf("clean temporary Wintun driver: %v", err)
+				return
+			}
+			if remaining, err := nativeDriverCount(); err != nil {
+				t.Error(err)
+			} else if remaining > 0 {
+				t.Errorf("%d temporary Wintun driver packages remain", remaining)
 			}
 		})
 	}
