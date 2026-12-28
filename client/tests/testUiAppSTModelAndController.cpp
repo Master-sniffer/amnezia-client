@@ -183,9 +183,14 @@ private slots:
         QVERIFY(node.connectToNode(address));
         QScopedPointer<QRemoteObjectDynamicReplica> replica(node.acquireDynamic(name));
         QVERIFY(replica && !replica->isReplicaValid());
-        QTimer::singleShot(1850, Qt::PreciseTimer, &host, [&] { QVERIFY(host.enableRemoting(&source, name)); });
+        QTimer::singleShot(3400, Qt::PreciseTimer, &host, [&] { QVERIFY(host.enableRemoting(&source, name)); });
         QVERIFY(WindowsAppIncludeProtocol::waitForCapabilitySource(*replica));
         QVERIFY(replica->isReplicaValid());
+
+        QScopedPointer<QRemoteObjectDynamicReplica> missing(node.acquireDynamic(QStringLiteral("missing")));
+        QVERIFY(missing);
+        QVERIFY(!WindowsAppIncludeProtocol::waitForCapabilitySource(*missing));
+        QVERIFY(!missing->isReplicaValid());
     }
 #endif
 

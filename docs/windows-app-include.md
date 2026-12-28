@@ -399,6 +399,14 @@ datagram sizes can change the number of replies.
 
 ### Check the list limit and service availability
 
+With the ON package, the client allows 10 seconds for the capability
+object to appear on a verified service connection. Discovery and the
+reply share an 18-second budget, with at most 15 seconds for the reply.
+When connecting in Via VPN, a missing object, an unanswered check or an
+explicit refusal must leave the client disconnected with error 105.
+The Windows desktop test delays publication by 3.4 seconds and also
+checks an unpublished object.
+
 On Xray, start with 255 valid paths. Add A through the file picker,
 try to add B, then repeat from 255 with B first. The client accepted
 the 256th path and refused the 257th. Windows filtering rules covered

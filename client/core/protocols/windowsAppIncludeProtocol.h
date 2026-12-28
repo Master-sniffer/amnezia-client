@@ -66,7 +66,7 @@ public:
 
     static bool waitForCapabilitySource(QRemoteObjectReplica &source)
     {
-        constexpr int timeout = 3000;
+        constexpr int timeout = 10000;
         return source.isReplicaValid() || source.waitForSource(timeout);
     }
 

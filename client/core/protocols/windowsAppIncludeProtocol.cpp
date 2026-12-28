@@ -55,6 +55,7 @@ namespace
     constexpr int reconnectInterval = 2000;
     constexpr int stopWarningThreshold = 5;
     constexpr int requestTimeout = 15000;
+    constexpr int capabilityTimeout = 18000;
     constexpr int maxXrayProfileSize = 1024 * 1024;
 
     wchar_t preparationCredentialName[] = L"AmneziaVPN/WindowsAppInclude/Preparation.v1";
@@ -1312,8 +1313,11 @@ bool WindowsAppIncludeProtocol::isAvailable()
     if (const auto elapsed = timer.elapsed(); elapsed >= connectionTimeout) {
         qInfo("Application include capability source ready after %lld ms", elapsed);
     }
+    const auto deadline = std::min<qint64>(timer.elapsed() + requestTimeout, capabilityTimeout);
     auto answer = session.replica->isAvailable();
-    if (!answer.waitForFinished(requestTimeout) || answer.error() != QRemoteObjectPendingCall::NoError) {
+    const auto remaining = deadline - timer.elapsed();
+    if (remaining <= 0 || !answer.waitForFinished(static_cast<int>(remaining)) || timer.hasExpired(deadline)
+        || answer.error() != QRemoteObjectPendingCall::NoError) {
         qWarning("Application include service capability check did not complete");
         return false;
     }
