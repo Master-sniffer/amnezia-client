@@ -1,6 +1,7 @@
 #include "../core/protocols/windowsXrayPeer.h"
 #include "../core/protocols/xrayRoutes.h"
 #include "xrayipv6routepolicy.h"
+#include "xraywindowswatchdog.h"
 
 #ifdef Q_OS_WIN
     #include "xraywindowsguard.h"
@@ -65,6 +66,44 @@ class XrayIpv6RoutePolicyTest : public QObject
 #endif
 
 private slots:
+    void slowWindowsTunnelStartupKeepsCleanupBounded()
+    {
+        XrayWindowsWatchdog watchdog;
+        QSignalSpy expired(&watchdog, &QTimer::timeout);
+        watchdog.waitForRoutes();
+        QVERIFY(watchdog.isActive());
+        QCOMPARE(watchdog.timerType(), Qt::PreciseTimer);
+        QCOMPARE(watchdog.interval(), 60000);
+
+        QTimerEvent abandoned(watchdog.timerId());
+        QCoreApplication::sendEvent(&watchdog, &abandoned);
+        QCOMPARE(expired.size(), 1);
+        QVERIFY(!watchdog.isActive());
+
+        watchdog.retryCleanup();
+        QCOMPARE(watchdog.interval(), 5000);
+        QVERIFY(watchdog.isActive());
+        QTimerEvent retry(watchdog.timerId());
+        QCoreApplication::sendEvent(&watchdog, &retry);
+        QCOMPARE(expired.size(), 2);
+        QVERIFY(!watchdog.isActive());
+
+        watchdog.retryCleanup();
+        QTimerEvent stale(watchdog.timerId());
+        watchdog.stop();
+        watchdog.waitForRoutes();
+        QCoreApplication::sendEvent(&watchdog, &stale);
+        QCOMPARE(expired.size(), 2);
+        QVERIFY(watchdog.isActive());
+        QCOMPARE(watchdog.interval(), 60000);
+
+        QTimerEvent completed(watchdog.timerId());
+        watchdog.stop();
+        QCoreApplication::sendEvent(&watchdog, &completed);
+        QCOMPARE(expired.size(), 2);
+        QVERIFY(!watchdog.isActive());
+    }
+
     void pinsOneReachablePeerWithoutChangingTheTlsName()
     {
         using namespace WindowsXrayPeer;

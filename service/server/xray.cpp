@@ -240,9 +240,12 @@ qint64 Xray::currentToken() const
 #ifdef Q_OS_WIN
 Xray::Xray()
 {
-    m_tunnelWatchdog.setSingleShot(true);
     QObject::connect(&m_tunnelWatchdog, &QTimer::timeout, [this] {
-        if (!m_tunnelPeer.isNull() && !stopWindowsEngine(0)) {
+        if (m_tunnelPeer.isNull()) {
+            return;
+        }
+        qWarning() << "Windows Xray tunnel watchdog expired after" << m_tunnelWatchdog.interval() << "ms";
+        if (!stopWindowsEngine(0)) {
             qWarning() << "Failed to clean up an incomplete Windows Xray transition";
         }
     });
@@ -276,7 +279,7 @@ bool Xray::stopWindowsEngine(qint64 nextTunnelToken)
     }
     if (!m_tunnelPeer.isNull()) {
         m_tunnelReady = false;
-        m_tunnelWatchdog.start(5000);
+        m_tunnelWatchdog.retryCleanup();
     }
     const auto ownerToken = m_currentToken;
     if (!WindowsDaemon::instance()->releaseXraySplitTunnel(ownerToken)) {
@@ -377,7 +380,7 @@ qint64 Xray::startTunnel(const QString &config, const QHostAddress &peer, qint64
     }
     m_currentToken = token;
     m_tunnelPeer = peer;
-    m_tunnelWatchdog.start(30000);
+    m_tunnelWatchdog.waitForRoutes();
     m_defaultIfaceIdx = uplinkIndex;
     m_tunnelUplinkLuid = uplink.Value;
     if (!RouterWin::Instance().blockXrayIpv6(token) || !startXray(config)) {

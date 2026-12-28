@@ -5,10 +5,10 @@
 #include <QStringList>
 #ifdef Q_OS_WIN
     #include "xrayipv6routepolicy.h"
+    #include "xraywindowswatchdog.h"
     #include <QByteArray>
     #include <QHostAddress>
     #include <QPair>
-    #include <QTimer>
     #include <atomic>
 #endif
 
@@ -56,7 +56,7 @@ private:
     bool prepareAppIncludeSockets(bool ipv6);
     bool stopWindowsEngine(qint64 nextTunnelToken);
     bool guardTransition(bool enabled);
-    QTimer m_tunnelWatchdog;
+    XrayWindowsWatchdog m_tunnelWatchdog;
     QByteArray m_appIncludeReservation;
     QHostAddress m_tunnelPeer;
     quint64 m_tunnelUplinkLuid = 0;

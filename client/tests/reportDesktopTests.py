@@ -26,6 +26,7 @@ WINDOWS_ROUTING = {
         "mapsAwgClientConfig(premium)",
     },
     "XrayIpv6RoutePolicyTest": {
+        "slowWindowsTunnelStartupKeepsCleanupBounded()",
         "nativeRoutingFiltersRollBackTogether()",
         "nativeUplinkBehindLoopbackRoute()",
         "nativeGuardRecoveryAfterServiceExit()",
