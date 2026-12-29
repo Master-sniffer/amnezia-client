@@ -10,11 +10,12 @@
     #include "../platforms/windows/daemon/windowsroutingfilters.h"
     #include "../platforms/windows/windowsXrayRoute.h"
     #include <QNetworkInterface>
-    #include <QProcess>
     #include <QRandomGenerator>
     #include <QScopeGuard>
 #endif
 
+#include <QLocalServer>
+#include <QProcess>
 #include <QtTest>
 
 #include <algorithm>
@@ -70,7 +71,7 @@ private slots:
     {
         XrayWindowsWatchdog watchdog;
         QSignalSpy expired(&watchdog, &QTimer::timeout);
-        watchdog.waitForRoutes();
+        watchdog.waitForRoutes(1);
         QVERIFY(watchdog.isActive());
         QCOMPARE(watchdog.timerType(), Qt::PreciseTimer);
         QCOMPARE(watchdog.interval(), 60000);
@@ -90,18 +91,97 @@ private slots:
 
         watchdog.retryCleanup();
         QTimerEvent stale(watchdog.timerId());
-        watchdog.stop();
-        watchdog.waitForRoutes();
+        watchdog.disarm();
+        watchdog.waitForRoutes(2);
         QCoreApplication::sendEvent(&watchdog, &stale);
         QCOMPARE(expired.size(), 2);
         QVERIFY(watchdog.isActive());
         QCOMPARE(watchdog.interval(), 60000);
 
         QTimerEvent completed(watchdog.timerId());
-        watchdog.stop();
+        watchdog.disarm();
         QCoreApplication::sendEvent(&watchdog, &completed);
         QCOMPARE(expired.size(), 2);
         QVERIFY(!watchdog.isActive());
+    }
+
+    void onlyLiveWindowsTunnelStartupGetsOneExtension()
+    {
+        QLocalServer server;
+        QVERIFY(server.listen(QUuid::createUuid().toString(QUuid::WithoutBraces)));
+        QLocalSocket client;
+        client.connectToServer(server.serverName());
+        QVERIFY(client.waitForConnected(5000));
+        QVERIFY(server.hasPendingConnections() || server.waitForNewConnection(5000));
+        auto *control = server.nextPendingConnection();
+        QVERIFY(control);
+
+        QProcess helper;
+#ifdef Q_OS_WIN
+        helper.start(qEnvironmentVariable("SystemRoot") + QStringLiteral("/System32/sort.exe"));
+#else
+        helper.start(QStringLiteral("/bin/cat"));
+#endif
+        QVERIFY(helper.waitForStarted(5000));
+        XrayWindowsWatchdog watchdog;
+        int cleanups = 0;
+        connect(&watchdog, &QTimer::timeout, &watchdog, [&] {
+            if (!watchdog.extendForRunningHelper()) {
+                ++cleanups;
+            }
+        });
+        const auto expire = [&] {
+            QTimerEvent event(watchdog.timerId());
+            QCoreApplication::sendEvent(&watchdog, &event);
+        };
+        watchdog.waitForRoutes(1);
+        watchdog.watchTun2Socks(1, control, &helper);
+        expire();
+        QCOMPARE(cleanups, 0);
+        QVERIFY(watchdog.isActive());
+        QCOMPARE(watchdog.interval(), 30000);
+        watchdog.watchTun2Socks(0, control, &helper);
+        watchdog.watchTun2Socks(1, control, &helper);
+        expire();
+        QCOMPARE(cleanups, 1);
+        QVERIFY(!watchdog.isActive());
+
+        watchdog.waitForRoutes(1);
+        watchdog.watchTun2Socks(1, control, &helper);
+        QTimerEvent previousOwner(watchdog.timerId());
+        watchdog.waitForRoutes(2);
+        watchdog.watchTun2Socks(1, control, &helper);
+        QCoreApplication::sendEvent(&watchdog, &previousOwner);
+        QVERIFY(watchdog.isActive());
+        QCOMPARE(watchdog.interval(), 60000);
+        QCOMPARE(cleanups, 1);
+        expire();
+        QCOMPARE(cleanups, 2);
+
+        watchdog.waitForRoutes(3);
+        watchdog.watchTun2Socks(3, control, &helper);
+        watchdog.retryCleanup();
+        watchdog.watchTun2Socks(3, control, &helper);
+        QCOMPARE(watchdog.interval(), 5000);
+        expire();
+        QCOMPARE(cleanups, 3);
+
+        watchdog.waitForRoutes(4);
+        watchdog.watchTun2Socks(4, control, &helper);
+        helper.closeWriteChannel();
+        QVERIFY(helper.waitForFinished(5000));
+        expire();
+        QCOMPARE(cleanups, 4);
+
+        helper.start();
+        QVERIFY(helper.waitForStarted(5000));
+        watchdog.waitForRoutes(5);
+        watchdog.watchTun2Socks(5, control, &helper);
+        control->abort();
+        expire();
+        QCOMPARE(cleanups, 5);
+        helper.closeWriteChannel();
+        QVERIFY(helper.waitForFinished(5000));
     }
 
     void pinsOneReachablePeerWithoutChangingTheTlsName()

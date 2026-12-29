@@ -34,6 +34,9 @@ public:
     bool waitForStarted(int msecs) override;
     bool waitForFinished() override;
     bool waitForFinished(int msecs) override;
+    #ifdef Q_OS_WIN
+    const QProcess *runningTun2Socks() const;
+    #endif
     #ifdef Q_OS_LINUX
     bool isRunningTun2Socks() const;
     #endif

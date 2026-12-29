@@ -74,9 +74,15 @@ private:
         QSharedPointer<IpcServerProcess> ipcProcess;
         QSharedPointer<QRemoteObjectHost> serverNode;
         QSharedPointer<QLocalServer> localServer;
+#ifdef Q_OS_WIN
+        qint64 xrayOwner = 0;
+#endif
     };
 
     QMap<int, ProcessDescriptor> m_processes;
+#ifdef Q_OS_WIN
+    qint64 m_windowsTunnelOwner = 0;
+#endif
 #ifdef Q_OS_LINUX
     void stopLinuxTunnel();
     qint64 m_linuxTunnelOwner = 0;

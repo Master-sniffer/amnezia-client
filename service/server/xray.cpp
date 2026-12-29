@@ -244,6 +244,10 @@ Xray::Xray()
         if (m_tunnelPeer.isNull()) {
             return;
         }
+        if (m_tunnelWatchdog.extendForRunningHelper()) {
+            qInfo() << "Windows Xray tunnel still starting with a connected tun2socks client, allowing 30 more seconds";
+            return;
+        }
         qWarning() << "Windows Xray tunnel watchdog expired after" << m_tunnelWatchdog.interval() << "ms";
         if (!stopWindowsEngine(0)) {
             qWarning() << "Failed to clean up an incomplete Windows Xray transition";
@@ -302,7 +306,7 @@ bool Xray::stopWindowsEngine(qint64 nextTunnelToken)
     if (!nextTunnelToken && !guardTransition(false)) {
         return false;
     }
-    m_tunnelWatchdog.stop();
+    m_tunnelWatchdog.disarm();
     m_tunnelPeer.clear();
     m_tunnelUplinkLuid = 0;
     m_windowsTunnelMode = XrayIpv6RoutePolicy::TunnelMode::Unset;
@@ -380,7 +384,7 @@ qint64 Xray::startTunnel(const QString &config, const QHostAddress &peer, qint64
     }
     m_currentToken = token;
     m_tunnelPeer = peer;
-    m_tunnelWatchdog.waitForRoutes();
+    m_tunnelWatchdog.waitForRoutes(token);
     m_defaultIfaceIdx = uplinkIndex;
     m_tunnelUplinkLuid = uplink.Value;
     if (!RouterWin::Instance().blockXrayIpv6(token) || !startXray(config)) {
@@ -390,6 +394,11 @@ qint64 Xray::startTunnel(const QString &config, const QHostAddress &peer, qint64
         return 0;
     }
     return token;
+}
+
+void Xray::watchTunnelHelper(qint64 owner, const QLocalSocket *control, const QProcess *helper)
+{
+    m_tunnelWatchdog.watchTun2Socks(owner, control, helper);
 }
 
 int Xray::tunnelUplink(qint64 token, const QHostAddress &peer) const
@@ -428,7 +437,7 @@ bool Xray::finishTunnel(qint64 token, const QList<QHostAddress> &resolvers)
     if (!guardTransition(false)) {
         return false;
     }
-    m_tunnelWatchdog.stop();
+    m_tunnelWatchdog.disarm();
     m_tunnelReady = true;
     return true;
 }

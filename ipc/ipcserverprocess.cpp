@@ -32,6 +32,15 @@ IpcServerProcess::~IpcServerProcess()
     qDebug() << "IpcServerProcess::~IpcServerProcess";
 }
 
+    #ifdef Q_OS_WIN
+const QProcess *IpcServerProcess::runningTun2Socks() const
+{
+    return m_program == amnezia::PermittedProcess::Tun2Socks && m_process->state() == QProcess::Running
+            ? m_process.data()
+            : nullptr;
+}
+    #endif
+
     #ifdef Q_OS_LINUX
 bool IpcServerProcess::isRunningTun2Socks() const
 {

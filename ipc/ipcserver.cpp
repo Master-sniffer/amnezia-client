@@ -61,6 +61,9 @@ int IpcServer::createPrivilegedProcess()
     m_localpid++;
 
     ProcessDescriptor pd(this);
+#ifdef Q_OS_WIN
+    pd.xrayOwner = m_windowsTunnelOwner;
+#endif
 
     pd.localServer->setSocketOptions(QLocalServer::WorldAccessOption);
 
@@ -74,6 +77,16 @@ int IpcServer::createPrivilegedProcess()
         qDebug() << "IpcServer new connection";
         if (pd.serverNode) {
             auto *socket = pd.localServer->nextPendingConnection();
+#ifdef Q_OS_WIN
+            if (socket && pd.xrayOwner > 0 && pd.xrayOwner == m_windowsTunnelOwner) {
+                connect(pd.ipcProcess.data(), &IpcServerProcess::started, socket,
+                        [owner = pd.xrayOwner, socket, process = pd.ipcProcess.data()] {
+                            if (const auto *helper = process->runningTun2Socks()) {
+                                Xray::getInstance().watchTunnelHelper(owner, socket, helper);
+                            }
+                        });
+            }
+#endif
 #ifdef Q_OS_LINUX
             if (m_linuxTunnelOwner && m_linuxTunnelOwner == Xray::getInstance().currentToken()) {
                 connect(socket, &QLocalSocket::disconnected, this,
@@ -392,7 +405,11 @@ qint64 IpcServer::xrayStartOwned(const QString& cfg)
 qint64 IpcServer::xrayStartTunnel(const QString &cfg, const QString &peer, qint64 previousToken)
 {
 #ifdef Q_OS_WIN
-    return Xray::getInstance().startTunnel(cfg, QHostAddress(peer), previousToken);
+    const auto owner = Xray::getInstance().startTunnel(cfg, QHostAddress(peer), previousToken);
+    if (owner > 0) {
+        m_windowsTunnelOwner = owner;
+    }
+    return owner;
 #else
     Q_UNUSED(peer)
     Q_UNUSED(previousToken)

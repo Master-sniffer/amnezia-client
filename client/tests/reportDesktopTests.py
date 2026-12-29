@@ -27,6 +27,7 @@ WINDOWS_ROUTING = {
     },
     "XrayIpv6RoutePolicyTest": {
         "slowWindowsTunnelStartupKeepsCleanupBounded()",
+        "onlyLiveWindowsTunnelStartupGetsOneExtension()",
         "nativeRoutingFiltersRollBackTogether()",
         "nativeUplinkBehindLoopbackRoute()",
         "nativeGuardRecoveryAfterServiceExit()",

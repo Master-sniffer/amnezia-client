@@ -129,13 +129,18 @@ An existing conflicting route prevents installation. A changed route stays
 in place. IP Helper provides no per-process ownership tag, so an identical
 replacement between the checks and deletion cannot be distinguished.
 Check the effective route at each transition, including any competing
-more-specific route on the physical adapter. The Windows service allows
-60 seconds for Xray, Wintun and route setup. Delay route setup beyond
-30 seconds, then finish it within this window. Confirm both address
-families still use the tunnel after the original deadline passes.
-In a separate run, interrupt startup after the engine starts and wait
-for the 60-second watchdog. Check that the service removes the temporary
-guard and routes. Incomplete cleanup retries every five seconds.
+more-specific route on the physical adapter. The Windows service initially
+allows 60 seconds for Xray, Wintun and route setup. At that deadline it
+allows 30 more seconds once if the same tunnel owner still has a running
+tun2socks helper and a connected process control socket. Delay route setup
+past 60 seconds with both present. Confirm both address families use the
+tunnel when setup finishes within the extension.
+
+In separate runs, interrupt startup after the engine starts, stop the
+helper or disconnect its control socket. Check that the service removes
+the temporary guard and routes at the original 60-second deadline. Keep
+a live helper stalled through both deadlines and check cleanup at 90
+seconds. Incomplete cleanup retries every five seconds without extensions.
 
 For a [supported single outbound](../client/core/protocols/windowsXrayPeer.h),
 the client picks a peer address with a route and pins the same address in
