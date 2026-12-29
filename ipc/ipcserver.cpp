@@ -81,7 +81,7 @@ int IpcServer::createPrivilegedProcess()
             if (socket && pd.xrayOwner > 0 && pd.xrayOwner == m_windowsTunnelOwner) {
                 connect(pd.ipcProcess.data(), &IpcServerProcess::started, socket,
                         [owner = pd.xrayOwner, socket, process = pd.ipcProcess.data()] {
-                            if (const auto *helper = process->runningTun2Socks()) {
+                            if (auto *helper = process->runningTun2Socks()) {
                                 Xray::getInstance().watchTunnelHelper(owner, socket, helper);
                             }
                         });

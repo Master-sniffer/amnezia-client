@@ -138,9 +138,14 @@ tunnel when setup finishes within the extension.
 
 In separate runs, interrupt startup after the engine starts, stop the
 helper or disconnect its control socket. Check that the service removes
-the temporary guard and routes at the original 60-second deadline. Keep
-a live helper stalled through both deadlines and check cleanup at 90
-seconds. Incomplete cleanup retries every five seconds without extensions.
+the temporary guard and routes at the original 60-second deadline. Repeat
+the socket disconnect during the extension and check cleanup at 90 seconds.
+At either deadline, verify that the service stops the disconnected helper
+and its Wintun adapter goes down. A replacement process must stay alive.
+With the socket still connected, stall startup through both deadlines.
+Check that the service releases the routes at 90 seconds and that the
+client can still close its helper. Incomplete cleanup retries every five
+seconds without extensions.
 
 For a [supported single outbound](../client/core/protocols/windowsXrayPeer.h),
 the client picks a peer address with a route and pins the same address in

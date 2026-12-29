@@ -244,7 +244,7 @@ Xray::Xray()
         if (m_tunnelPeer.isNull()) {
             return;
         }
-        if (m_tunnelWatchdog.extendForRunningHelper()) {
+        if (m_tunnelWatchdog.extendOrExpireStartup()) {
             qInfo() << "Windows Xray tunnel still starting with a connected tun2socks client, allowing 30 more seconds";
             return;
         }
@@ -396,7 +396,7 @@ qint64 Xray::startTunnel(const QString &config, const QHostAddress &peer, qint64
     return token;
 }
 
-void Xray::watchTunnelHelper(qint64 owner, const QLocalSocket *control, const QProcess *helper)
+void Xray::watchTunnelHelper(qint64 owner, const QLocalSocket *control, QProcess *helper)
 {
     m_tunnelWatchdog.watchTun2Socks(owner, control, helper);
 }

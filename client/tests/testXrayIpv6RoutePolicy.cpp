@@ -126,7 +126,7 @@ private slots:
         XrayWindowsWatchdog watchdog;
         int cleanups = 0;
         connect(&watchdog, &QTimer::timeout, &watchdog, [&] {
-            if (!watchdog.extendForRunningHelper()) {
+            if (!watchdog.extendOrExpireStartup()) {
                 ++cleanups;
             }
         });
@@ -145,6 +145,7 @@ private slots:
         expire();
         QCOMPARE(cleanups, 1);
         QVERIFY(!watchdog.isActive());
+        QCOMPARE(helper.state(), QProcess::Running);
 
         watchdog.waitForRoutes(1);
         watchdog.watchTun2Socks(1, control, &helper);
@@ -177,9 +178,39 @@ private slots:
         QVERIFY(helper.waitForStarted(5000));
         watchdog.waitForRoutes(5);
         watchdog.watchTun2Socks(5, control, &helper);
+        expire();
+        QCOMPARE(watchdog.interval(), 30000);
         control->abort();
         expire();
         QCOMPARE(cleanups, 5);
+        QTRY_COMPARE_WITH_TIMEOUT(helper.state(), QProcess::NotRunning, 5000);
+
+        helper.start();
+        QVERIFY(helper.waitForStarted(5000));
+        watchdog.waitForRoutes(6);
+        watchdog.watchTun2Socks(6, control, &helper);
+        expire();
+        QCOMPARE(cleanups, 6);
+        QTRY_COMPARE_WITH_TIMEOUT(helper.state(), QProcess::NotRunning, 5000);
+
+        helper.start();
+        QVERIFY(helper.waitForStarted(5000));
+        watchdog.waitForRoutes(7);
+        watchdog.watchTun2Socks(7, control, &helper);
+        watchdog.waitForRoutes(8);
+        expire();
+        QCOMPARE(cleanups, 7);
+        QVERIFY(!helper.waitForFinished(100));
+
+        watchdog.waitForRoutes(9);
+        watchdog.watchTun2Socks(9, control, &helper);
+        helper.closeWriteChannel();
+        QVERIFY(helper.waitForFinished(5000));
+        helper.start();
+        QVERIFY(helper.waitForStarted(5000));
+        expire();
+        QCOMPARE(cleanups, 8);
+        QVERIFY(!helper.waitForFinished(100));
         helper.closeWriteChannel();
         QVERIFY(helper.waitForFinished(5000));
     }
