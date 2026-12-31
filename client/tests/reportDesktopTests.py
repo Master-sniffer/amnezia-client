@@ -8,11 +8,18 @@ import xml.etree.ElementTree as ET
 
 QT_LIFECYCLE = {"initTestCase()", "cleanupTestCase()"}
 WINDOWS_QT_CLASSES = {
+    "ConnectionTest": "TestConnection",
     "UiAppSTModelAndControllerTest": "TestUiAppSTModelAndController",
     "WindowsAppIncludeAwgTest": "TestWindowsAppIncludeAwg",
     "XrayIpv6RoutePolicyTest": "XrayIpv6RoutePolicyTest",
 }
 WINDOWS_ROUTING = {
+    "ConnectionTest": {
+        "testLateDisconnect(already-disconnected)",
+        "testLateDisconnect(helper-failed)",
+        "testReentrantDisconnect()",
+        "testDisconnectWaitsForConfirmation()",
+    },
     "UiAppSTModelAndControllerTest": {
         "testWindowsWaitsForCapabilitySource()",
         "testWindowsRestoreKeepsIncludedApps(same-platform)",
@@ -24,10 +31,17 @@ WINDOWS_ROUTING = {
         "mapsAwgClientConfig(native)",
         "mapsAwgClientConfig(self-hosted)",
         "mapsAwgClientConfig(premium)",
+        "retriesUnavailableWintunOnce()",
+        "stopsAfterPermanentOrRepeatedWintunFailure()",
+        "cancelsWintunRetry()",
+        "checksPendingWintunCommandsWithoutConsumingThem()",
     },
     "XrayIpv6RoutePolicyTest": {
         "slowWindowsTunnelStartupKeepsCleanupBounded()",
         "onlyLiveWindowsTunnelStartupGetsOneExtension()",
+        "wintunStartupRequiresDeviceNotReadyBeforeRouting()",
+        "onlyInitialWindowsStartupCanRetryFailedHelper()",
+        "retryRejectsReplacedOrPartiallyConfiguredOwners()",
         "nativeRoutingFiltersRollBackTogether()",
         "nativeUplinkBehindLoopbackRoute()",
         "nativeGuardRecoveryAfterServiceExit()",

@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
-from reportDesktopTests import WINDOWS_ROUTING, main, summarize
+from reportDesktopTests import WINDOWS_QT_CLASSES, WINDOWS_ROUTING, main, summarize
 
 
 def report(output, name="RoutingTest"):
@@ -44,8 +44,20 @@ class DesktopReportTest(unittest.TestCase):
                   "SKIP   : Test::windows()\nPASS   : Test::cleanupTestCase()\n")
         root = report(output + self.totals, "WindowsAppIncludeAwgTest")
         _, problems = summarize(root, {}, WINDOWS_ROUTING)
-        self.assertEqual(problems, ["Missing CTest suite UiAppSTModelAndControllerTest",
+        self.assertEqual(problems, ["Missing CTest suite ConnectionTest",
+                                    "Missing CTest suite UiAppSTModelAndControllerTest",
                                     "Missing CTest suite XrayIpv6RoutePolicyTest"])
+
+    def test_every_required_pass_is_checked_even_if_totals_match(self):
+        for suite, methods in WINDOWS_ROUTING.items():
+            owner = WINDOWS_QT_CLASSES[suite]
+            output = "".join(f"PASS   : {owner}::{method}\n" for method in sorted(methods))
+            output += f"Totals: {len(methods)} passed, 0 failed, 0 skipped, 0 blacklisted"
+            self.assertEqual(summarize(report(output, suite), {suite: methods})[1], [])
+            for method in methods:
+                with self.subTest(suite=suite, method=method):
+                    changed = report(output.replace(method, "unrelated()"), suite)
+                    self.assertIn(f"{suite} did not pass {method}", summarize(changed, {suite: methods})[1])
 
     def test_routing_checks_match_pass_and_skip_counts(self):
         passed = ("PASS   : Test::route(IPv4)\nPASS   : Test::route(IPv6)\n"
@@ -65,13 +77,15 @@ class DesktopReportTest(unittest.TestCase):
         rows = [f"PASS   : TestWindowsAppIncludeAwg::{method}\n" for method in methods]
         output = "".join(rows)
         required = {suite: WINDOWS_ROUTING[suite]}
-        totals = self.totals.replace("1 skipped", "0 skipped")
+        count = len(rows)
+        totals = f"Totals: {count} passed, 0 failed, 0 skipped, 0 blacklisted, 5ms"
         self.assertEqual(summarize(report(output + totals, suite), required)[1], [])
         for text in (output.replace("TestWindowsAppIncludeAwg", "OtherTest") + totals,
-                     output + rows[0] + totals.replace("3 passed", "4 passed"),
-                     output + f"SKIP   : TestWindowsAppIncludeAwg::{methods[0]} private data\n" + self.totals,
+                     output + rows[0] + totals.replace(f"{count} passed", f"{count + 1} passed"),
+                     output + f"SKIP   : TestWindowsAppIncludeAwg::{methods[0]} private data\n"
+                     + totals.replace("0 skipped", "1 skipped"),
                      output + "FAIL!  : TestWindowsAppIncludeAwg::other() private data\n" + totals,
-                     output + totals.replace("3 passed", "1 passed"),
+                     output + totals.replace(f"{count} passed", "1 passed"),
                      output + totals + "\n" + rows[0]):
             with self.subTest(text=text):
                 self.assertTrue(summarize(report(text, suite), required)[1])

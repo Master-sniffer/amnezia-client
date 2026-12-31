@@ -32,14 +32,21 @@ jobs:
               - 'conanfile.py'
               - 'client/CMakeLists.txt'
               - 'client/vpnConnection.cpp'
+              - 'client/vpnConnection.h'
+              - 'client/daemon/daemonlocalserverconnection.*'
+              - 'client/daemon/interfaceconfig.h'
               - 'client/platforms/windows/**'
               - 'client/core/protocols/windowsAppInclude*'
               - 'client/core/protocols/windowsXray*'
               - 'client/core/protocols/xray*'
               - 'client/tests/windows/**'
+              - 'client/tests/testConnection.cpp'
+              - 'client/tests/testWindowsAppIncludeAwg.cpp'
               - 'client/tests/testWindowsDirectSession.cpp'
               - 'client/tests/testXrayIpv6RoutePolicy.cpp'
               - 'service/server/CMakeLists.txt'
+              - 'service/server/main.cpp'
+              - 'service/server/systemservice.cpp'
               - 'service/server/windowsappinclude*'
               - 'service/server/xray*'
               - 'service/server/router_win*'
@@ -1202,6 +1209,7 @@ jobs:
       - name: Test desktop reports and Windows runner safeguards
         if: runner.os == 'Linux'
         run: |
+          python3 -IB .agents/skills/continue-task/scripts/test_check.py
           python3 -B client/tests/testDesktopReport.py
           python3 -B client/tests/windows/testWindowsRunner.py
           pwsh -NoProfile -NonInteractive -File client/tests/windows/testWindowsMsiFeedback.ps1

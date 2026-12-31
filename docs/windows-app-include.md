@@ -147,6 +147,14 @@ Check that the service releases the routes at 90 seconds and that the
 client can still close its helper. Incomplete cleanup retries every five
 seconds without extensions.
 
+On the initial full tunnel connection, check one automatic retry if the
+helper exits with code 1 and reports an unavailable device before routing.
+Also test a late readiness notification after the extended deadline. A new
+attempt requires the last owner's token and successful cleanup. Each
+attempt has its own 60-second timer and at most one 30-second extension.
+Verify that cancellation, partial route configuration, a different owner
+or a second failure prevents another retry.
+
 For a [supported single outbound](../client/core/protocols/windowsXrayPeer.h),
 the client picks a peer address with a route and pins the same address in
 the runtime Xray configuration for a domain name. Check both A and AAAA
@@ -911,7 +919,9 @@ Windows x64 runner per package and verify the artifact ID and SHA-256
 from its build. Routing changes on a branch also trigger an OFF build.
 The tests check the expected helper, callout files and IPC endpoint for
 each mode, driver signatures, the running service and GUI startup without
-a profile. They repeat the local IPv6 probe with the installed
+a profile. Check that the service starts automatically and its idle
+process has loaded Qt without loading the Xray engine. They repeat the
+local IPv6 probe with the installed
 `amnezia_xray.dll` in a test process and the installed `tun2socks.exe`
 before removing the package. The server uses the Xray CLI version from
 the repository's Dockerfile.
@@ -948,6 +958,20 @@ installed-package receiver tests to verify the service, WFP and kill
 switch transitions, public uplinks and complete ON/OFF behavior.
 
 ## Regression checks
+
+- After an OFF → ON upgrade, reboot twice without opening the GUI. Check
+  that the service runs as LocalSystem with a new process, the Directly
+  driver runs and the Include pipe responds. Check the System log for
+  service events 7009 and 7000 since each boot. A manual start is a
+  separate recovery check. Repeat on OFF expecting no Include pipe.
+- During Awg2 startup, a Wintun creation timeout or device unavailability
+  may trigger one retry while at least half the 90-second budget remains.
+  Check cancellation and permanent failures separately. Verify that a
+  temporary Running status without stop support never signals readiness.
+- Queue a disconnect before the helper exits, then process it after
+  disconnection or error 804. Verify that the GUI leaves the spinner,
+  preserves any error and waits for a pending stop to finish. Reconnect
+  and repeat with a second close request during disconnection.
 
 - On forks, desktop import and server model jobs use
   [synthetic profiles](../client/tests/prepareDesktopImports.py) for
