@@ -58,6 +58,7 @@ private:
     bool stopWindowsEngine(qint64 nextTunnelToken);
     bool guardTransition(bool enabled);
     XrayWindowsWatchdog m_tunnelWatchdog;
+    qint64 m_expiredStartup = 0;
     QByteArray m_appIncludeReservation;
     QHostAddress m_tunnelPeer;
     quint64 m_tunnelUplinkLuid = 0;

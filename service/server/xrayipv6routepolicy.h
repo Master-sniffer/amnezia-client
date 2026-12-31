@@ -45,6 +45,15 @@ namespace XrayIpv6RoutePolicy
         return previousToken == 0 || (ready && owns(previousToken, ownerToken));
     }
 
+    inline bool canRetryStartup(qint64 previous, qint64 current, qint64 last, qint64 expired, TunnelMode mode,
+                                bool helperFailed)
+    {
+        if (!owns(previous, last) || mode != TunnelMode::Unset) {
+            return false;
+        }
+        return current == 0 ? previous == expired : previous == current && helperFailed;
+    }
+
     inline bool canTransferGuard(qint64 active, qint64 next, qsizetype guardCount)
     {
         return active > 0 && next > active && guardCount == blockedPrefixes.size();

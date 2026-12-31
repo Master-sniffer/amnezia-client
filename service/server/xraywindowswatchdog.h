@@ -16,10 +16,11 @@ public:
         setTimerType(Qt::PreciseTimer);
     }
 
-    void waitForRoutes(qint64 owner)
+    void waitForRoutes(qint64 owner, bool initial = true)
     {
         clearStartup();
         m_extensionOwner = owner;
+        m_initialOwner = initial ? owner : 0;
         start(std::chrono::seconds(60));
     }
 
@@ -34,11 +35,21 @@ public:
         m_pid = helper->processId();
     }
 
+    qint64 retryOwner() const
+    {
+        if (m_initialOwner <= 0 || !controlConnected() || !m_helper) {
+            return 0;
+        }
+        const bool failed = m_helper->state() == QProcess::NotRunning && m_helper->exitStatus() == QProcess::NormalExit
+                && m_helper->exitCode() == 1;
+        const bool expired = !isActive() && !m_extensionOwner && helperRunning();
+        return failed || expired ? m_initialOwner : 0;
+    }
+
     bool extendOrExpireStartup()
     {
-        const bool connected = m_control && m_control->state() == QLocalSocket::ConnectedState;
-        const bool running =
-                m_helper && m_helper->state() == QProcess::Running && m_pid > 0 && m_helper->processId() == m_pid;
+        const bool connected = controlConnected();
+        const bool running = helperRunning();
         if (running && connected && m_extensionOwner > 0) {
             m_extensionOwner = 0;
             start(std::chrono::seconds(30));
@@ -64,14 +75,26 @@ public:
     }
 
 private:
+    bool controlConnected() const
+    {
+        return m_control && m_control->state() == QLocalSocket::ConnectedState;
+    }
+
+    bool helperRunning() const
+    {
+        return m_helper && m_helper->state() == QProcess::Running && m_pid > 0 && m_helper->processId() == m_pid;
+    }
+
     void clearStartup()
     {
+        m_initialOwner = 0;
         m_extensionOwner = 0;
         m_control.clear();
         m_helper.clear();
         m_pid = 0;
     }
 
+    qint64 m_initialOwner = 0;
     qint64 m_extensionOwner = 0;
     QPointer<const QLocalSocket> m_control;
     QPointer<QProcess> m_helper;

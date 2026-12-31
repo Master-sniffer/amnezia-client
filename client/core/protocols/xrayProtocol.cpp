@@ -100,7 +100,7 @@ ErrorCode XrayProtocol::reconnect()
 }
 #endif
 
-ErrorCode XrayProtocol::startSession(qint64 previousOwner)
+ErrorCode XrayProtocol::startSession(qint64 previousOwner, [[maybe_unused]] bool retry)
 {
     qDebug() << "XrayProtocol::start()";
 
@@ -160,7 +160,7 @@ ErrorCode XrayProtocol::startSession(qint64 previousOwner)
             [&](QSharedPointer<IpcInterfaceReplica> iface) {
 #ifdef Q_OS_WIN
                 const QScopedValueRollback handoff(m_handoffGeneration, previousOwner ? previousGeneration : quint64(0));
-                if (previousOwner != 0) {
+                if (previousOwner != 0 && !retry) {
                     setConnectionState(Vpn::Reconnecting);
                 }
                 if (!stillCurrent()) {
@@ -170,7 +170,7 @@ ErrorCode XrayProtocol::startSession(qint64 previousOwner)
                 auto xrayStart = iface->xrayStartTunnel(xrayConfigStr, remoteAddress, previousOwner);
                 if (!xrayStart.waitForFinished() || xrayStart.returnValue() <= 0) {
 #ifdef Q_OS_WIN
-                    if (previousOwner != 0 && stillCurrent()) {
+                    if (previousOwner != 0 && !retry && stillCurrent()) {
                         auto owner = iface->xrayCurrentToken();
                         if (owner.waitForFinished() && stillCurrent() && owner.returnValue() != previousOwner) {
                             m_xrayToken = 0;
@@ -217,6 +217,7 @@ ErrorCode XrayProtocol::startSession(qint64 previousOwner)
                 m_socksPassword = creds.password;
                 m_socksPort = creds.port;
 #ifdef Q_OS_WIN
+                m_startupRetryAvailable = previousOwner == 0 && managesTunnelRoutes();
                 if (previousOwner != 0) {
                     const auto generation = ++m_tun2socksGeneration;
                     m_tun2socksRetryCount = 0;
@@ -230,6 +231,11 @@ ErrorCode XrayProtocol::startSession(qint64 previousOwner)
 #if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
                 if (result != ErrorCode::NoError && m_xrayToken == owner && !m_stopped) {
                     stop();
+    #ifdef Q_OS_WIN
+                    if (retry && m_stopped) {
+                        setLastError(result);
+                    }
+    #endif
                 }
 #endif
                 return result;
@@ -238,6 +244,16 @@ ErrorCode XrayProtocol::startSession(qint64 previousOwner)
 }
 
 #ifdef Q_OS_WIN
+bool XrayProtocol::retryWindowsStartup(quint64 generation)
+{
+    if (!m_startupRetryAvailable || m_stopped || isConnected() || m_xrayToken <= 0
+        || generation != m_tun2socksGeneration || generation == m_handoffGeneration) {
+        return false;
+    }
+    m_startupRetryAvailable = false;
+    return startSession(m_xrayToken, true) == ErrorCode::NoError;
+}
+
 bool XrayProtocol::stopWindowsOwner()
 {
     const auto token = m_xrayToken;
@@ -365,7 +381,7 @@ void XrayProtocol::stop()
 ErrorCode XrayProtocol::startTun2Socks()
 {
 #ifdef Q_OS_WIN
-    m_routingStarted = false;
+    m_startup.beginHelper();
     const auto generation = ++m_tun2socksGeneration;
     const auto isCurrent = [this, generation] {
         return generation == m_tun2socksGeneration && generation != m_handoffGeneration;
@@ -407,13 +423,10 @@ ErrorCode XrayProtocol::startTun2Socks()
                 if (!line.contains("[TCP]") && !line.contains("[UDP]") && !line.contains("socks5://"))
                     qDebug() << "[tun2socks]:" << line;
 
-                if (line.contains("[STACK] tun://") && line.contains("<-> socks5://")) {
 #ifdef Q_OS_WIN
-                    if (m_routingStarted) {
-                        return;
-                    }
-                    m_routingStarted = true;
+                if (m_startup.observe(readAllStandardError.returnValue())) {
 #else
+                if (line.contains("[STACK] tun://") && line.contains("<-> socks5://")) {
                     disconnect(m_tun2socksProcess.data(), &IpcProcessInterfaceReplica::readyReadStandardOutput, this, nullptr);
 #endif
 
@@ -451,7 +464,20 @@ ErrorCode XrayProtocol::startTun2Socks()
                 if (!isCurrent()) {
                     return;
                 }
-                resourceBusy = resourceBusy && !m_routingStarted;
+                if (m_tun2socksProcess && m_startupRetryAvailable && !m_startup.routingStarted()) {
+                    auto remaining = m_tun2socksProcess->readAllStandardError();
+                    if (remaining.waitForFinished() && isCurrent()) {
+                        m_startup.observe(remaining.returnValue());
+                    }
+                    if (isCurrent() && m_startup.deviceNotReady(exitCode, exitStatus)
+                        && retryWindowsStartup(m_tun2socksGeneration)) {
+                        return;
+                    }
+                    if (!isCurrent()) {
+                        return;
+                    }
+                }
+                resourceBusy = resourceBusy && !m_startup.routingStarted();
 #endif
                 if (resourceBusy && m_tun2socksRetryCount < maxTun2SocksRetries) {
                     m_tun2socksRetryCount++;
@@ -513,9 +539,19 @@ ErrorCode XrayProtocol::setupRouting()
                 QJsonObject config = m_rawConfig;
                 config.insert("vpnServer", m_remoteAddress);
 #ifdef Q_OS_WIN
+                const auto generation = m_tun2socksGeneration;
                 config.insert(amnezia::configKey::xrayOwnerToken, m_xrayToken);
                 auto enablePeerTraffic = iface->enablePeerTraffic(config);
-                if (!enablePeerTraffic.waitForFinished() || !enablePeerTraffic.returnValue()) {
+                const bool replied = enablePeerTraffic.waitForFinished()
+                        && enablePeerTraffic.error() == QRemoteObjectPendingCall::NoError;
+                if (!replied || !enablePeerTraffic.returnValue()) {
+                    if (replied && generation == m_tun2socksGeneration && m_startupRetryAvailable) {
+                        auto current = iface->xrayCurrentToken();
+                        if (current.waitForFinished() && current.error() == QRemoteObjectPendingCall::NoError
+                            && current.returnValue() == 0 && retryWindowsStartup(generation)) {
+                            return ErrorCode::NoError;
+                        }
+                    }
                     qCritical() << "Failed to configure Windows Xray tunnel";
                     return ErrorCode::InternalError;
                 }

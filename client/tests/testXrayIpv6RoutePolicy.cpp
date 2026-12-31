@@ -1,4 +1,5 @@
 #include "../core/protocols/windowsXrayPeer.h"
+#include "../core/protocols/windowsXrayStartup.h"
 #include "../core/protocols/xrayRoutes.h"
 #include "xrayipv6routepolicy.h"
 #include "xraywindowswatchdog.h"
@@ -23,6 +24,18 @@
 class XrayIpv6RoutePolicyTest : public QObject
 {
     Q_OBJECT
+
+    static QLocalSocket *connectControl(QLocalServer &server, QLocalSocket &client)
+    {
+        if (!server.listen(QUuid::createUuid().toString(QUuid::WithoutBraces))) {
+            return nullptr;
+        }
+        client.connectToServer(server.serverName());
+        if (!client.waitForConnected(5000) || (!server.hasPendingConnections() && !server.waitForNewConnection(5000))) {
+            return nullptr;
+        }
+        return server.nextPendingConnection();
+    }
 
     static QJsonObject xrayPeer()
     {
@@ -67,6 +80,85 @@ class XrayIpv6RoutePolicyTest : public QObject
 #endif
 
 private slots:
+    void wintunStartupRequiresDeviceNotReadyBeforeRouting()
+    {
+        WindowsXrayStartup startup;
+        const QByteArray diagnostic =
+                "[ENGINE] failed to start: create tun: Error creating interface: The device is not ready for use.";
+        for (qsizetype split = 0; split <= diagnostic.size(); ++split) {
+            startup.beginHelper();
+            QVERIFY(!startup.observe(diagnostic.left(split)));
+            QVERIFY(!startup.observe(diagnostic.mid(split)));
+            QVERIFY(startup.deviceNotReady(1, QProcess::NormalExit));
+            QVERIFY(!startup.deviceNotReady(1, QProcess::CrashExit));
+            QVERIFY(!startup.deviceNotReady(0, QProcess::NormalExit));
+            QVERIFY(!startup.deviceNotReady(2, QProcess::NormalExit));
+        }
+
+        startup.beginHelper();
+        QVERIFY(!startup.observe("[ENGINE] failed to start: create tun: Access denied"));
+        QVERIFY(!startup.deviceNotReady(1, QProcess::NormalExit));
+        QVERIFY(!startup.observe("Wintun: adapter error 0x000010DF"));
+        QVERIFY(startup.deviceNotReady(1, QProcess::NormalExit));
+        QVERIFY(!startup.observe("[STACK] tun://tun2 <-> so"));
+        QVERIFY(startup.observe("cks5://"));
+        QVERIFY(!startup.observe("[STACK] tun://tun2 <-> socks5://"));
+        QVERIFY(!startup.observe("The device is not ready"));
+        QVERIFY(!startup.deviceNotReady(1, QProcess::NormalExit));
+        QVERIFY(startup.routingStarted());
+    }
+
+    void retryRejectsReplacedOrPartiallyConfiguredOwners()
+    {
+        using namespace XrayIpv6RoutePolicy;
+        QVERIFY(canRetryStartup(9, 0, 9, 9, TunnelMode::Unset, false));
+        QVERIFY(canRetryStartup(9, 9, 9, 0, TunnelMode::Unset, true));
+        QVERIFY(!canRetryStartup(9, 9, 9, 0, TunnelMode::Unset, false));
+        QVERIFY(!canRetryStartup(9, 0, 9, 0, TunnelMode::Unset, false));
+        QVERIFY(!canRetryStartup(9, 0, 10, 9, TunnelMode::Unset, false));
+        QVERIFY(!canRetryStartup(9, 10, 10, 9, TunnelMode::Unset, true));
+        QVERIFY(!canRetryStartup(0, 0, 0, 0, TunnelMode::Unset, true));
+        QVERIFY(!canRetryStartup(9, 9, 9, 0, TunnelMode::Full, true));
+        QVERIFY(!canRetryStartup(9, 0, 9, 9, TunnelMode::Legacy, false));
+    }
+
+    void onlyInitialWindowsStartupCanRetryFailedHelper()
+    {
+        QLocalServer server;
+        QLocalSocket client;
+        auto *control = connectControl(server, client);
+        QVERIFY(control);
+
+        XrayWindowsWatchdog watchdog;
+        QProcess helper;
+#ifdef Q_OS_WIN
+        helper.setProgram(qEnvironmentVariable("SystemRoot") + QStringLiteral("/System32/cmd.exe"));
+        helper.setArguments({ QStringLiteral("/D"), QStringLiteral("/Q") });
+#else
+        helper.setProgram(QStringLiteral("/bin/sh"));
+#endif
+        for (const bool initial : { true, false }) {
+            for (const bool extended : { false, true }) {
+                watchdog.waitForRoutes(7, initial);
+                helper.start();
+                QVERIFY(helper.waitForStarted(5000));
+                watchdog.watchTun2Socks(7, control, &helper);
+                if (extended) {
+                    QVERIFY(watchdog.extendOrExpireStartup());
+                    QCOMPARE(watchdog.interval(), 30000);
+                }
+                QCOMPARE(watchdog.retryOwner(), 0);
+                helper.write("exit 1\n");
+                helper.closeWriteChannel();
+                QVERIFY(helper.waitForFinished(5000));
+                QCOMPARE(helper.exitCode(), 1);
+                QCOMPARE(watchdog.retryOwner(), initial ? 7 : 0);
+                watchdog.retryCleanup();
+                QCOMPARE(watchdog.retryOwner(), 0);
+            }
+        }
+    }
+
     void slowWindowsTunnelStartupKeepsCleanupBounded()
     {
         XrayWindowsWatchdog watchdog;
@@ -108,12 +200,8 @@ private slots:
     void onlyLiveWindowsTunnelStartupGetsOneExtension()
     {
         QLocalServer server;
-        QVERIFY(server.listen(QUuid::createUuid().toString(QUuid::WithoutBraces)));
         QLocalSocket client;
-        client.connectToServer(server.serverName());
-        QVERIFY(client.waitForConnected(5000));
-        QVERIFY(server.hasPendingConnections() || server.waitForNewConnection(5000));
-        auto *control = server.nextPendingConnection();
+        auto *control = connectControl(server, client);
         QVERIFY(control);
 
         QProcess helper;
@@ -125,7 +213,11 @@ private slots:
         QVERIFY(helper.waitForStarted(5000));
         XrayWindowsWatchdog watchdog;
         int cleanups = 0;
+        QList<qint64> retries;
         connect(&watchdog, &QTimer::timeout, &watchdog, [&] {
+            if (const auto owner = watchdog.retryOwner()) {
+                retries.append(owner);
+            }
             if (!watchdog.extendOrExpireStartup()) {
                 ++cleanups;
             }
@@ -138,12 +230,14 @@ private slots:
         watchdog.watchTun2Socks(1, control, &helper);
         expire();
         QCOMPARE(cleanups, 0);
+        QVERIFY(retries.isEmpty());
         QVERIFY(watchdog.isActive());
         QCOMPARE(watchdog.interval(), 30000);
         watchdog.watchTun2Socks(0, control, &helper);
         watchdog.watchTun2Socks(1, control, &helper);
         expire();
         QCOMPARE(cleanups, 1);
+        QCOMPARE(retries, QList<qint64> { 1 });
         QVERIFY(!watchdog.isActive());
         QCOMPARE(helper.state(), QProcess::Running);
 
@@ -210,6 +304,7 @@ private slots:
         QVERIFY(helper.waitForStarted(5000));
         expire();
         QCOMPARE(cleanups, 8);
+        QCOMPARE(retries, QList<qint64> { 1 });
         QVERIFY(!helper.waitForFinished(100));
         helper.closeWriteChannel();
         QVERIFY(helper.waitForFinished(5000));

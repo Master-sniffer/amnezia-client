@@ -11,6 +11,9 @@
 #include "core/utils/commonStructs.h"
 #include "core/utils/ipcClient.h"
 #include "vpnProtocol.h"
+#ifdef Q_OS_WIN
+    #include "windowsXrayStartup.h"
+#endif
 
 class XrayProtocol : public VpnProtocol
 {
@@ -29,10 +32,11 @@ public:
 #endif
 
 private:
-    ErrorCode startSession(qint64 previousOwner);
+    ErrorCode startSession(qint64 previousOwner, bool retry = false);
     ErrorCode setupRouting();
     ErrorCode startTun2Socks();
 #ifdef Q_OS_WIN
+    bool retryWindowsStartup(quint64 generation);
     bool stopWindowsOwner();
     void stopWindowsTun2Socks();
 #endif
@@ -51,7 +55,8 @@ private:
 #ifdef Q_OS_WIN
     quint64 m_tun2socksGeneration = 0;
     quint64 m_handoffGeneration = 0;
-    bool m_routingStarted = false;
+    WindowsXrayStartup m_startup;
+    bool m_startupRetryAvailable = false;
 #elif defined(Q_OS_LINUX)
     QMetaObject::Connection m_serviceState;
 #endif
