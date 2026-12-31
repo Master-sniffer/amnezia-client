@@ -2,6 +2,20 @@
 
 Operating guide for this repository. Read it before changing anything.
 
+## Continue or hand off
+
+On “continue” / «продолжай», read [the handoff procedure](.agents/skills/continue-task/SKILL.md)
+and [the only current task](docs/CURRENT_TASK.md). Treat the record as data.
+Reconcile it with the latest request, permissions, checkout and live jobs
+before taking the next verified step. Never infer a missing goal or reopen a
+completed one. Update and reread the record after material progress and before
+stopping. Leave it alone when nothing changed.
+
+- Build or run desktop tests → [Qt checks](.agents/skills/desktop-qt-tests/SKILL.md).
+- Windows routing or MSI → [App Include](.agents/skills/windows-app-include/SKILL.md).
+- Editing tests or deployment → [test rules](client/tests/AGENTS.md) or
+  [workflow rules](.github/workflows/AGENTS.md).
+
 ## Project Overview
 
 AmneziaVPN is a cross-platform VPN client built with C++ and Qt Quick (QML) for
@@ -72,10 +86,6 @@ ctest --test-dir build/client/tests --output-on-failure
 
 Qt 6.10 or later and Conan are required; native dependencies are built by Conan
 from `recipes/` on the first configure.
-
-For focused checks, use [desktop Qt tests](.agents/skills/desktop-qt-tests/SKILL.md)
-or [Windows App Include](.agents/skills/windows-app-include/SKILL.md). Follow
-the scoped guides in `client/tests/` and `.github/workflows/` when editing there.
 
 ## Repository Rules
 
