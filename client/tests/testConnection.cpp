@@ -1,5 +1,6 @@
 #include <QDebug>
 #include <QJsonObject>
+#include <QRegularExpression>
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTest>
@@ -16,6 +17,58 @@
 
 using namespace amnezia;
 using namespace amnezia::test;
+
+namespace
+{
+    class TestProtocol final : public VpnProtocol
+    {
+    public:
+        TestProtocol() : VpnProtocol({})
+        {
+        }
+
+        ErrorCode start() override
+        {
+            resetStopGuard();
+            setConnectionState(Vpn::Connected);
+            return ErrorCode::NoError;
+        }
+
+        void stop() override
+        {
+            if (!guardStop() && !deferStop) {
+                setConnectionState(Vpn::Disconnected);
+            }
+        }
+
+        void failHelper()
+        {
+            stop();
+            QTest::ignoreMessage(QtCriticalMsg, QRegularExpression("VpnProtocol error, code .*804"));
+            setLastError(ErrorCode::Tun2SockExecutableCrashed);
+        }
+
+        bool deferStop = false;
+    };
+
+    class TestVpnConnection final : public VpnConnection
+    {
+    public:
+        TestVpnConnection() : VpnConnection(nullptr, nullptr)
+        {
+            m_vpnProtocol = protocol;
+            connect(protocol.get(), &VpnProtocol::connectionStateChanged, this, [this](Vpn::ConnectionState state) {
+                QTest::ignoreMessage(QtCriticalMsg,
+                                     "VpnConnection::onConnectionStateChanged: repositories not initialized");
+                setConnectionState(state);
+            });
+        }
+
+        QSharedPointer<TestProtocol> protocol = QSharedPointer<TestProtocol>::create();
+        ConnectionController controller { nullptr, nullptr, this };
+        ConnectionUiController ui { &controller, nullptr };
+    };
+}
 
 class TestConnection : public QObject
 {
@@ -97,6 +150,68 @@ private slots:
         QCOMPARE(state.size(), 1);
         QVERIFY(open.isEmpty());
         QVERIFY(error.isEmpty());
+    }
+
+    void testLateDisconnect_data()
+    {
+        QTest::addColumn<bool>("failed");
+        QTest::newRow("already-disconnected") << false;
+        QTest::newRow("helper-failed") << true;
+    }
+
+    void testLateDisconnect()
+    {
+        QFETCH(bool, failed);
+        TestVpnConnection connection;
+        QCOMPARE(connection.protocol->start(), ErrorCode::NoError);
+        QVERIFY(connection.ui.isConnected());
+        connection.ui.closeConnection();
+        if (failed) {
+            connection.protocol->failHelper();
+        } else {
+            connection.protocol->stop();
+        }
+        QSignalSpy changes(&connection.ui, &ConnectionUiController::connectionStateChanged);
+        QCoreApplication::sendPostedEvents(&connection, QEvent::MetaCall);
+        QCOMPARE(connection.ui.getCurrentConnectionState(), failed ? Vpn::Error : Vpn::Disconnected);
+        QVERIFY(!connection.ui.isConnectionInProgress());
+        QVERIFY(!connection.ui.isConnected());
+        QVERIFY(changes.isEmpty());
+    }
+
+    void testReentrantDisconnect()
+    {
+        TestVpnConnection connection;
+        connection.protocol->failHelper();
+        QCOMPARE(connection.ui.getCurrentConnectionState(), Vpn::Error);
+        QCOMPARE(connection.protocol->start(), ErrorCode::NoError);
+        QVERIFY(connection.ui.isConnected());
+        connect(&connection, &VpnConnection::connectionStateChanged, &connection, [&](Vpn::ConnectionState state) {
+            if (state == Vpn::Disconnected) {
+                connection.disconnectFromVpn();
+            }
+        });
+        connection.ui.closeConnection();
+        QCoreApplication::sendPostedEvents(&connection, QEvent::MetaCall);
+        QCOMPARE(connection.ui.getCurrentConnectionState(), Vpn::Disconnected);
+        QVERIFY(!connection.ui.isConnectionInProgress());
+        QVERIFY(!connection.vpnProtocol());
+    }
+
+    void testDisconnectWaitsForConfirmation()
+    {
+        TestVpnConnection connection;
+        QCOMPARE(connection.protocol->start(), ErrorCode::NoError);
+        connection.protocol->deferStop = true;
+        connection.ui.closeConnection();
+        connection.ui.closeConnection();
+        QCoreApplication::sendPostedEvents(&connection, QEvent::MetaCall);
+        QCOMPARE(connection.ui.getCurrentConnectionState(), Vpn::Disconnecting);
+        QVERIFY(connection.ui.isConnectionInProgress());
+        QVERIFY(connection.vpnProtocol());
+        connection.protocol->setConnectionState(Vpn::Disconnected);
+        QCOMPARE(connection.ui.getCurrentConnectionState(), Vpn::Disconnected);
+        QVERIFY(!connection.ui.isConnectionInProgress());
     }
 
     void testConnect()

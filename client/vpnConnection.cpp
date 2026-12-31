@@ -7,6 +7,7 @@
 #include <QJsonObject>
 #include <QObject>
 #include <QScopeGuard>
+#include <QScopedValueRollback>
 #include <QSharedPointer>
 #include <QString>
 #include <QStringList>
@@ -86,6 +87,15 @@ void VpnConnection::onConnectionStateChanged(Vpn::ConnectionState state)
     }
 #endif
 #ifdef AMNEZIA_DESKTOP
+    if (state != Vpn::Connected && state != Vpn::Disconnected && state != Vpn::Error) {
+        return;
+    }
+    #ifdef Q_OS_WIN
+    if (state == Vpn::Disconnected && m_vpnProtocol && m_vpnProtocol->managesTunnelRoutes()) {
+        flushDnsAsync();
+        return;
+    }
+    #endif
     if (!m_serversRepository || !m_appSettingsRepository) {
         qCritical() << "VpnConnection::onConnectionStateChanged: repositories not initialized";
         return;
@@ -299,23 +309,27 @@ void VpnConnection::addSitesRoutes(const QString &gw, amnezia::RouteMode mode)
 
             // Async flush: never waitForFinished() here — that re-enters the event loop and
             // can re-enter this QHostInfo callback until the stack overflows (0xc00000fd).
-            IpcClient::withInterface([this](QSharedPointer<IpcInterfaceReplica> iface) {
-                QRemoteObjectPendingReply<bool> reply = iface->flushDns();
-                auto *watcher = new QRemoteObjectPendingCallWatcher(reply, this);
-                QObject::connect(watcher, &QRemoteObjectPendingCallWatcher::finished, this,
-                        [](QRemoteObjectPendingCallWatcher *call) {
-                            if (call->error() != QRemoteObjectPendingCall::NoError
-                                || !call->returnValue().toBool()) {
-                                qWarning() << "VpnConnection::addSitesRoutes: Failed to flush DNS";
-                            }
-                            call->deleteLater();
-                        });
-            });
+            flushDnsAsync();
         };
         QHostInfo::lookupHost(site, this, cbResolv);
     }
 #endif
 }
+
+#ifdef AMNEZIA_DESKTOP
+void VpnConnection::flushDnsAsync()
+{
+    IpcClient::withInterface([this](QSharedPointer<IpcInterfaceReplica> iface) {
+        auto *watcher = new QRemoteObjectPendingCallWatcher(iface->flushDns(), this);
+        connect(watcher, &QRemoteObjectPendingCallWatcher::finished, this, [](QRemoteObjectPendingCallWatcher *call) {
+            if (call->error() != QRemoteObjectPendingCall::NoError || !call->returnValue().toBool()) {
+                qWarning() << "VpnConnection: Failed to flush DNS";
+            }
+            call->deleteLater();
+        });
+    });
+}
+#endif
 
 QSharedPointer<VpnProtocol> VpnConnection::vpnProtocol() const
 {
@@ -795,20 +809,37 @@ void VpnConnection::disconnectFromVpn()
         return;
     }
 
-    setConnectionState(Vpn::ConnectionState::Disconnecting);
-
-#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
-    if (m_windowsAppInclude) {
-        m_vpnProtocol->stop();
-        if (m_vpnProtocol->isDisconnected()) {
-            m_vpnProtocol.reset();
-            m_windowsAppInclude = false;
-        }
+#ifdef AMNEZIA_DESKTOP
+    if (m_disconnecting) {
         return;
     }
-#endif
+    const QScopedValueRollback stopping(m_disconnecting, true);
+    const auto protocol = m_vpnProtocol;
+    const auto state = connectionState();
+    if (state != Vpn::Disconnecting && state != Vpn::Error
+        && !(state == Vpn::Disconnected && protocol->isDisconnected())) {
+        setConnectionState(Vpn::Disconnecting);
+    }
+    if (protocol != m_vpnProtocol) {
+        return;
+    }
+    protocol->stop();
+    if (protocol != m_vpnProtocol || !protocol->isDisconnected()) {
+        return;
+    }
+    if (connectionState() == Vpn::Disconnecting) {
+        setConnectionState(Vpn::Disconnected);
+    }
+    if (protocol == m_vpnProtocol) {
+        m_vpnProtocol.reset();
+    #ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+        m_windowsAppInclude = false;
+    #endif
+    }
+#else
+    setConnectionState(Vpn::ConnectionState::Disconnecting);
 
-#ifdef Q_OS_ANDROID
+    #ifdef Q_OS_ANDROID
     auto *const connection = new QMetaObject::Connection;
     *connection = connect(AndroidController::instance(), &AndroidController::vpnStateChanged, this,
                           [this, connection](AndroidController::ConnectionState state) {
@@ -818,15 +849,16 @@ void VpnConnection::disconnectFromVpn()
                                   delete connection;
                               }
                           });
-#endif
+    #endif
 
     m_vpnProtocol->stop();
 
-#if !defined(Q_OS_ANDROID) && !defined(AMNEZIA_DESKTOP)
+    #ifndef Q_OS_ANDROID
     m_vpnProtocol->deleteLater();
-#endif
+    #endif
 
     m_vpnProtocol = nullptr;
+#endif
 }
 
 void VpnConnection::setConnectionState(Vpn::ConnectionState state) {

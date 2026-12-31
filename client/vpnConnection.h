@@ -126,6 +126,11 @@ private:
 
    std::atomic<Vpn::ConnectionState> m_connectionState;
 
+#ifdef AMNEZIA_DESKTOP
+   bool m_disconnecting = false;
+   void flushDnsAsync();
+#endif
+
    void createProtocolConnections();
 
    void appendSplitTunnelingConfig(const AppRoutingPolicy &appPolicy);
