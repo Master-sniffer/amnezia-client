@@ -33,6 +33,9 @@ class DaemonLocalServerConnection final : public QObject {
   QLocalSocket* m_socket = nullptr;
 
   QByteArray m_buffer;
+#ifdef Q_OS_WIN
+  bool m_checkingActivation = false;
+#endif
 };
 
 #endif  // DAEMONLOCALSERVERCONNECTION_H

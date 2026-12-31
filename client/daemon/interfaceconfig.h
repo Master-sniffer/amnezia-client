@@ -10,6 +10,9 @@
 #include <QString>
 #include <QMap>
 #include "ipaddress.h"
+#ifdef Q_OS_WIN
+    #include <functional>
+#endif
 
 class QJsonObject;
 
@@ -41,6 +44,7 @@ class InterfaceConfig {
   QStringList m_excludedAddresses;
   QStringList m_vpnDisabledApps;
 #ifdef Q_OS_WIN
+    std::function<bool()> m_activationCancelled;
   qint64 m_xrayOwnerToken = 0;
   bool m_xrayFullTunnel = false;
 #endif

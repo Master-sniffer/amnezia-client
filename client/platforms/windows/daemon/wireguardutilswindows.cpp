@@ -112,7 +112,7 @@ bool WireguardUtilsWindows::addInterface(const InterfaceConfig& config) {
     configString.truncate(peerStart);
   }
 
-  if (!m_tunnel.start(configString)) {
+  if (!m_tunnel.start(configString, config.m_activationCancelled)) {
     logger.error() << "Failed to activate the tunnel service";
     return false;
   }

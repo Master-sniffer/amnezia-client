@@ -1,0 +1,12 @@
+--- a/services/errors.go
++++ b/services/errors.go
+@@ -8,1 +8,2 @@
+-import (
++import (
++	"errors"
+@@ -75,1 +76,4 @@
+-func DetermineErrorCode(err error, serviceError Error) (bool, uint32) {
++func DetermineErrorCode(err error, serviceError Error) (bool, uint32) {
++	if serviceError == ErrorCreateWintun && (errors.Is(err, windows.ERROR_DEVICE_NOT_AVAILABLE) || errors.Is(err, windows.WAIT_TIMEOUT)) {
++		return true, uint32(windows.ERROR_DEVICE_NOT_AVAILABLE)
++	}

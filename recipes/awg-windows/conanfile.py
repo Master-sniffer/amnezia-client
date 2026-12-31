@@ -69,6 +69,7 @@ class AwgWindows(ConanFile):
         direct_destination = os.path.join(self.export_sources_folder, "windows-direct")
         copy(self, "*.go", direct_sources, direct_destination, excludes="*_test.go")
         copy(self, "go.*", direct_sources, direct_destination)
+        copy(self, "wintun_status_test.go", self.recipe_folder, os.path.join(self.export_sources_folder, "services"))
         copy(self, "*.patch", os.path.join(self.recipe_folder, "patches"),
              os.path.join(self.export_sources_folder, "patches"))
 
@@ -127,6 +128,10 @@ class AwgWindows(ConanFile):
             module_mode = ""
             if self._goarch == "amd64":
                 self._stage_awg_go()
+                patch(self, patch_file="patches/wintun-status.patch", strip=1)
+                if self.settings_build.os == "Windows" and self.settings_build.arch == self.settings.arch:
+                    self.run("go test -mod=readonly -count=1 -timeout=1m ./services/errors.go ./services/wintun_status_test.go",
+                             stdout=sys.stderr)
                 patch(self, patch_file="patches/windows-direct.patch", strip=1)
                 self.run("go mod edit -require=amnezia.local/windows-direct@v0.0.0 "
                          "-replace=amnezia.local/windows-direct=./windows-direct")

@@ -12,6 +12,8 @@
 #include "daemon.h"
 #ifdef Q_OS_WIN
     #include "platforms/windows/daemon/windowsdirect.h"
+    #include "platforms/windows/daemon/windowstunnelstartup.h"
+    #include <QPointer>
 #endif
 #include "leakdetector.h"
 #include "logger.h"
@@ -49,6 +51,11 @@ DaemonLocalServerConnection::~DaemonLocalServerConnection() {
 }
 
 void DaemonLocalServerConnection::readData() {
+#ifdef Q_OS_WIN
+    if (m_checkingActivation) {
+        return;
+    }
+#endif
   logger.debug() << "Read Data";
 
   Q_ASSERT(m_socket);
@@ -120,6 +127,11 @@ void DaemonLocalServerConnection::parseCommand(const QByteArray& data) {
         emit disconnected();
         return;
     }
+    config.m_activationCancelled = [connection = QPointer(this)] {
+        return !connection
+                || WindowsTunnelStartup::cancellationRequested(*connection->m_socket, connection->m_buffer,
+                                                               connection->m_checkingActivation);
+    };
 #endif
     if (!Daemon::instance()->activate(config)) {
       logger.error() << "Failed to activate the interface";

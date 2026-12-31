@@ -14,6 +14,7 @@
 #include "platforms/windows/windowscommons.h"
 #include "platforms/windows/windowsutils.h"
 #include "windowsdaemon.h"
+#include "windowstunnelstartup.h"
 
 #define TUNNEL_NAMED_PIPE \
   "\\\\."                 \
@@ -26,7 +27,6 @@ Logger logger("WindowsTunnelService");
 }  // namespace
 
 static bool stopAndDeleteTunnelService(SC_HANDLE service);
-static bool waitForServiceStatus(SC_HANDLE service, DWORD expectedStatus);
 
 WindowsTunnelService::WindowsTunnelService(QObject* parent) : QObject(parent) {
   MZ_COUNT_CTOR(WindowsTunnelService);
@@ -108,7 +108,8 @@ void WindowsTunnelService::timeout() {
   emit backendFailure();
 }
 
-bool WindowsTunnelService::start(const QString& configData) {
+bool WindowsTunnelService::start(const QString &configData, const std::function<bool()> &cancelled)
+{
   logger.debug() << "Starting the tunnel service";
 
   m_logworker = new WindowsTunnelLogger(WindowsCommons::tunnelLogFile());
@@ -176,32 +177,49 @@ bool WindowsTunnelService::start(const QString& configData) {
     return false;
   }
 
-  if (!StartService(service, 0, nullptr)) {
-    WindowsUtils::windowsLog("Failed to start the service");
-    return false;
+  const auto startService = [&] {
+      if (!StartService(service, 0, nullptr)) {
+          WindowsUtils::windowsLog("Failed to start the service");
+          return false;
+      }
+      return true;
+  };
+  const auto poll = [&] {
+      using WindowsTunnelStartup::Status;
+      SERVICE_STATUS status {};
+      if (!QueryServiceStatus(service, &status)) {
+          WindowsUtils::windowsLog("Failed to retrieve the service status");
+          return Status::Failed;
+      }
+      switch (status.dwCurrentState) {
+      case SERVICE_START_PENDING:
+      case SERVICE_STOP_PENDING: return Status::Pending;
+      case SERVICE_RUNNING: return (status.dwControlsAccepted & SERVICE_ACCEPT_STOP) ? Status::Ready : Status::Pending;
+      case SERVICE_STOPPED:
+          if (status.dwWin32ExitCode == ERROR_SERVICE_SPECIFIC_ERROR
+              && status.dwServiceSpecificExitCode == ERROR_DEVICE_NOT_AVAILABLE) {
+              logger.warning() << "Wintun device unavailable during startup";
+              return Status::DeviceUnavailable;
+          }
+          logger.error() << "Tunnel service stopped:" << status.dwWin32ExitCode << exitCodeToFailure(&status);
+          return Status::Failed;
+      default: return Status::Failed;
+      }
+  };
+  const auto result = WindowsTunnelStartup::run(startService, poll, [] { Sleep(1000); }, cancelled);
+  if (result == WindowsTunnelStartup::Status::Ready) {
+      logger.debug() << "The tunnel service is up and running";
+      removeFailedService.dismiss();
+      guard.dismiss();
+      m_service = service;
+      m_timer.start(WINDOWS_TUNNEL_MONITOR_TIMEOUT_MSEC);
+      return true;
   }
 
-  if (waitForServiceStatus(service, SERVICE_RUNNING)) {
-    logger.debug() << "The tunnel service is up and running";
-    removeFailedService.dismiss();
-    guard.dismiss();
-    m_service = service;
-    m_timer.start(WINDOWS_TUNNEL_MONITOR_TIMEOUT_MSEC);
-    return true;
+  if (result != WindowsTunnelStartup::Status::Cancelled) {
+      logger.error() << "Failed to run the tunnel service";
+      emit backendFailure();
   }
-
-  logger.error() << "Failed to run the tunnel service";
-
-  SERVICE_STATUS status;
-  if (!QueryServiceStatus(service, &status)) {
-    WindowsUtils::windowsLog("Failed to retrieve the service status");
-    return false;
-  }
-
-  logger.debug() << "The tunnel service exited with status:"
-                 << status.dwWin32ExitCode << "-" << exitCodeToFailure(&status);
-
-  emit backendFailure();
   return false;
 }
 
@@ -216,16 +234,30 @@ static bool stopAndDeleteTunnelService(SC_HANDLE service) {
                  << (status.dwCurrentState == SERVICE_STOPPED);
 
   if (status.dwCurrentState != SERVICE_STOPPED) {
-    logger.debug() << "The service is not stopped yet.";
-    if (!ControlService(service, SERVICE_CONTROL_STOP, &status)) {
-      WindowsUtils::windowsLog("Failed to control the service");
-      return false;
-    }
-
-    if (!waitForServiceStatus(service, SERVICE_STOPPED)) {
-      logger.error() << "Unable to stop the service";
-      return false;
-    }
+      logger.debug() << "The service is not stopped yet.";
+      QDeadlineTimer deadline(30000);
+      bool stopSent = false;
+      while (status.dwCurrentState != SERVICE_STOPPED && !deadline.hasExpired()) {
+          if (!stopSent && status.dwCurrentState != SERVICE_STOP_PENDING
+              && (status.dwControlsAccepted & SERVICE_ACCEPT_STOP)) {
+              if (!ControlService(service, SERVICE_CONTROL_STOP, &status) && GetLastError() != ERROR_SERVICE_NOT_ACTIVE) {
+                  WindowsUtils::windowsLog("Failed to control the service");
+                  return false;
+              }
+              stopSent = true;
+          }
+          if (!QueryServiceStatus(service, &status)) {
+              WindowsUtils::windowsLog("Failed to retrieve the service status");
+              return false;
+          }
+          if (status.dwCurrentState != SERVICE_STOPPED) {
+              Sleep(1000);
+          }
+      }
+      if (status.dwCurrentState != SERVICE_STOPPED) {
+          logger.error() << "Unable to stop the service";
+          return false;
+      }
   }
 
   logger.debug() << "Proceeding with the deletion";
@@ -284,34 +316,6 @@ QString WindowsTunnelService::uapiCommand(const QString& command) {
   }
 
   return QString::fromUtf8(reply).trimmed();
-}
-
-// static
-static bool waitForServiceStatus(SC_HANDLE service, DWORD expectedStatus) {
-  int tries = 0;
-  const bool starting = expectedStatus == SERVICE_RUNNING;
-  const int maxTries = starting ? 90 : 30;
-  while (tries < maxTries) {
-    SERVICE_STATUS status;
-    if (!QueryServiceStatus(service, &status)) {
-      WindowsUtils::windowsLog("Failed to retrieve the service status");
-      return false;
-    }
-
-    if (status.dwCurrentState == expectedStatus) {
-      return true;
-    }
-    if (starting && status.dwCurrentState != SERVICE_START_PENDING) {
-      return false;
-    }
-
-    logger.warning() << "The service is not in the right status yet.";
-
-    Sleep(1000);
-    ++tries;
-  }
-
-  return false;
 }
 
 // static

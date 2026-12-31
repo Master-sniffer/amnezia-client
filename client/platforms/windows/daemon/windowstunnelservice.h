@@ -9,6 +9,7 @@
 #include <QObject>
 #include <QThread>
 #include <QTimer>
+#include <functional>
 
 #include "windowstunnellogger.h"
 
@@ -20,7 +21,7 @@ class WindowsTunnelService final : public QObject {
   WindowsTunnelService(QObject* parent = nullptr);
   ~WindowsTunnelService();
 
-  bool start(const QString& configData);
+  bool start(const QString &configData, const std::function<bool()> &cancelled);
   void stop();
   bool isRunning();
   QString uapiCommand(const QString& command);

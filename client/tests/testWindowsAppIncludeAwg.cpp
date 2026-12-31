@@ -1,6 +1,7 @@
 #include "core/models/protocols/awgProtocolConfig.h"
 #include "core/protocols/protocolUtils.h"
 #include "core/utils/constants/configKeys.h"
+#include "platforms/windows/daemon/windowstunnelstartup.h"
 #include "windows_app_include_ipc.h"
 #include "windowsappincludeprofile.h"
 
@@ -69,6 +70,113 @@ class TestWindowsAppIncludeAwg : public QObject
     Q_OBJECT
 
 private slots:
+    void retriesUnavailableWintunOnce()
+    {
+        using namespace WindowsTunnelStartup;
+        const QList<Status> sequence { Status::Pending, Status::Pending, Status::DeviceUnavailable, Status::Pending,
+                                       Status::Ready };
+        int starts = 0;
+        int polls = 0;
+        int pauses = 0;
+        const auto start = [&] { return ++starts <= 2; };
+        const auto poll = [&] { return sequence.value(polls++, Status::Failed); };
+        const auto result = run(start, poll, [&] { ++pauses; }, [] { return false; });
+        QCOMPARE(result, Status::Ready);
+        QCOMPARE(starts, 2);
+        QCOMPARE(polls, sequence.size());
+        QCOMPARE(pauses, 4);
+    }
+
+    void stopsAfterPermanentOrRepeatedWintunFailure()
+    {
+        using namespace WindowsTunnelStartup;
+        int starts = 0;
+        const auto start = [&] {
+            ++starts;
+            return true;
+        };
+        const auto unavailable = [] { return Status::DeviceUnavailable; };
+        const auto active = [] { return false; };
+        QCOMPARE(run(start, [] { return Status::Failed; }, [] {}, active), Status::Failed);
+        QCOMPARE(starts, 1);
+        starts = 0;
+        QCOMPARE(run(start, unavailable, [] { }, active), Status::DeviceUnavailable);
+        QCOMPARE(starts, 2);
+        starts = 0;
+        QCOMPARE(run(start, unavailable, [] { }, active, QDeadlineTimer(1000)), Status::DeviceUnavailable);
+        QCOMPARE(starts, 1);
+        starts = 0;
+        QDeadlineTimer deadline(timeoutMs);
+        QCOMPARE(run(start, unavailable, [&] { deadline.setRemainingTime(0); }, active, deadline), Status::Failed);
+        QCOMPARE(starts, 1);
+    }
+
+    void cancelsWintunRetry()
+    {
+        using namespace WindowsTunnelStartup;
+        int starts = 0;
+        bool cancelled = false;
+        const auto start = [&] {
+            ++starts;
+            return true;
+        };
+        const auto poll = [&] { return starts == 1 ? Status::DeviceUnavailable : Status::Ready; };
+        QCOMPARE(run(start, poll, [&] { cancelled = true; }, [&] { return cancelled; }), Status::Cancelled);
+        QCOMPARE(starts, 1);
+        starts = 0;
+        QCOMPARE(run(start, poll, [] {}, [&] { return starts == 2; }), Status::Cancelled);
+        QCOMPARE(starts, 2);
+    }
+
+    void checksPendingWintunCommandsWithoutConsumingThem()
+    {
+        using namespace WindowsTunnelStartup;
+        bool checking = false;
+        struct Socket
+        {
+            enum State {
+                ConnectedState,
+                Closed
+            };
+            bool &checking;
+            bool reentered = false;
+            State connection = ConnectedState;
+            QByteArray bytes;
+            void waitForReadyRead(int timeout)
+            {
+                reentered = !checking || timeout != 0;
+            }
+            State state() const
+            {
+                return connection;
+            }
+            qint64 bytesAvailable() const
+            {
+                return bytes.size();
+            }
+            QByteArray peek(qint64 count) const
+            {
+                return bytes.left(count);
+            }
+        } socket { checking };
+
+        const QByteArray prefix = "{\"type\":\"status\"}\n{\"type\":\"deac";
+        socket.bytes = "tivate\"}";
+        QVERIFY(!cancellationRequested(socket, prefix, checking));
+        QVERIFY(!socket.reentered);
+        QVERIFY(!checking);
+        socket.bytes += '\n';
+        QVERIFY(cancellationRequested(socket, prefix, checking));
+        QCOMPARE(socket.bytes, QByteArray("tivate\"}\n"));
+        socket.bytes = "{\"type\":\"activate\"}\n";
+        QVERIFY(cancellationRequested(socket, {}, checking));
+        socket.bytes = QByteArray(maxPendingBytes + 1, ' ');
+        QVERIFY(cancellationRequested(socket, {}, checking));
+        socket.bytes.clear();
+        socket.connection = Socket::Closed;
+        QVERIFY(cancellationRequested(socket, {}, checking));
+    }
+
     void mapsAwgClientConfig_data()
     {
         QTest::addColumn<QString>("source");
