@@ -1,10 +1,11 @@
-#include "version.h"
-#include "localserver.h"
 #include "systemservice.h"
-
+#include "core/utils/utilities.h"
+#include "localserver.h"
+#include "logger.h"
+#include "version.h"
 
 #ifdef Q_OS_WIN
-#include "platforms/windows/daemon/windowsdaemontunnel.h"
+    #include "platforms/windows/daemon/windowsdaemontunnel.h"
 
 namespace {
 int s_argc = 0;
@@ -39,8 +40,9 @@ SystemService::SystemService(int argc, char **argv)
 
 void SystemService::start()
 {
-    QCoreApplication* app = application();
-    m_localServer  = new LocalServer();
+    Utils::initializePath(Logger::systemLogDir());
+    qInfo() << "Started as system service";
+    m_localServer = new LocalServer();
 }
 
 void SystemService::stop()

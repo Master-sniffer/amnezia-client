@@ -30,10 +30,23 @@ function Get-ItemProperty { [pscustomobject]@{ ImagePath = $directDriver } }
 function Get-AuthenticodeSignature {
     [pscustomobject]@{ Status = if ($case -eq 'signature') { 'NotSigned' } else { 'Valid' } }
 }
-function Get-Process($Id) { if ($Id -eq '42') { [pscustomobject]@{ Path = $servicePath } } }
+function Get-Process($Id) {
+    if ($Id -eq '42') {
+        $modules = @('AmneziaVPN-service.exe', 'Qt6Core.dll')
+        if ($case -eq 'eager-xray') { $modules += 'amnezia_xray.dll' }
+        if ($case -eq 'no-modules') { $modules = @() }
+        [pscustomobject]@{
+            Path = $servicePath
+            Modules = @($modules | ForEach-Object { [pscustomobject]@{ ModuleName = $_ } })
+        }
+    }
+}
 function Get-CimInstance($ClassName, $Filter) {
     if ($state.installed -and $Filter -in @("Name='AmneziaVPN-service'", "Name='AmneziaVPNSplitTunnel'")) {
-        [pscustomobject]@{ StartName = 'LocalSystem'; ProcessId = 42; State = 'Running' }
+        [pscustomobject]@{
+            StartName = 'LocalSystem'; ProcessId = 42; State = 'Running'
+            StartMode = if ($case -eq 'manual') { 'Manual' } else { 'Auto' }
+        }
     }
 }
 function Test-Path($LiteralPath) {
@@ -102,13 +115,16 @@ try {
     Test-Feedback digest 0 'Runner and MSI digest'
     Test-Feedback conflict 1 'Clean machine and Windows SDK'
     Test-Feedback install 3 'Installation and service identity'
+    Test-Feedback manual 3 'Installation and service identity'
+    Test-Feedback eager-xray 3 'Installation and service identity' -Off
+    Test-Feedback no-modules 3 'Installation and service identity'
     Test-Feedback unexpected-helper 4 'App Include assets and pipe' -Off
     Test-Feedback signature 5 'Directly driver, Wintun and installed binaries'
     Test-Feedback gui 6 'GUI startup and service stability'
     Test-Feedback probe 7 'Xray IPv6 and Directly probes'
     Test-Feedback cleanup 7 'Removal'
     Test-Feedback both 6 @('Xray IPv6 and Directly probes', 'Removal')
-    Write-Host 'Verified MSI feedback for ON, OFF and nine failure cases.'
+    Write-Host 'Verified MSI feedback for ON, OFF and twelve failure cases.'
 } finally {
     foreach ($key in $previous.Keys) { [Environment]::SetEnvironmentVariable($key, $previous[$key]) }
     [IO.File]::Delete($summary)

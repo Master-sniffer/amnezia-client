@@ -302,6 +302,11 @@ endif()
 
 find_package(amnezia-xray-bindings REQUIRED)
 target_link_libraries(${PROJECT} PRIVATE amnezia::xray-bindings)
+if(MSVC)
+    target_link_libraries(${PROJECT} PRIVATE delayimp)
+    target_link_options(${PROJECT} PRIVATE /DELAYLOAD:amnezia_xray.dll)
+    list(APPEND CONAN_BINS $<TARGET_FILE:amnezia::xray-bindings>)
+endif()
 
 find_package(OpenSSL REQUIRED)
 target_link_libraries(${PROJECT} PRIVATE OpenSSL::SSL OpenSSL::Crypto)

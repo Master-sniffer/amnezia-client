@@ -170,9 +170,14 @@ public static class AmneziaMsiProbe
     }
     $service = Get-TestService
     $serviceId = $service.ProcessId
-    if ($service.StartName -ne 'LocalSystem' -or (Get-Process -Id $serviceId).Path -ne $servicePath) {
-        throw 'Unexpected service identity or executable path.'
+    $process = Get-Process -Id $serviceId
+    if ($service.StartName -ne 'LocalSystem' -or $service.StartMode -ne 'Auto' -or $process.Path -ne $servicePath) {
+        throw 'Unexpected service identity, startup mode or executable path.'
     }
+    $modules = @($process.Modules | ForEach-Object { $_.ModuleName })
+    if ($modules -notcontains 'Qt6Core.dll') { throw 'Cannot confirm the running service module list.' }
+    if ($modules -contains 'amnezia_xray.dll') { throw 'The idle service loaded Xray during startup.' }
+    Write-Host 'Verified automatic service startup mode and deferred Xray loading.'
     $checks[$stage] = 'Passed'
 
     $stage = 'App Include assets and pipe'

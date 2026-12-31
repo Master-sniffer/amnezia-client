@@ -68,21 +68,12 @@ int main(int argc, char **argv)
     #endif
         return WindowsSplitTunnel::uninstallDriver() ? 0 : 1;
     }
-#endif
-    Utils::initializePath(Logger::systemLogDir());
-
-    if (argc >= 2) {
-        qInfo() << "Started as console application";
-        return runApplication(argc, argv);
-    }
-    else {
-        qInfo() << "Started as system service";
-#ifdef Q_OS_WIN
+    if (argc == 1) {
         SystemService systemService(argc, argv);
         return systemService.exec();
-#else
-    return runApplication(argc, argv);
-#endif
-
     }
+#endif
+    Utils::initializePath(Logger::systemLogDir());
+    qInfo() << (argc >= 2 ? "Started as console application" : "Started as system service");
+    return runApplication(argc, argv);
 }
