@@ -24,6 +24,7 @@
 #endif
 #ifdef Q_OS_WIN
     #include <QCryptographicHash>
+    #include <QDir>
     #include <QHostInfo>
     #include <QJsonArray>
     #include <QJsonDocument>
@@ -46,6 +47,54 @@
     #include "xray_defs.h"
     #include <sys/socket.h>
 #endif
+
+namespace
+{
+    struct XrayBindings
+    {
+        decltype(&amnezia_xray_setsockcallback) setSockCallback;
+        decltype(&amnezia_xray_setloghandler) setLogHandler;
+        decltype(&amnezia_xray_configure) configure;
+        decltype(&amnezia_xray_start) start;
+        decltype(&amnezia_xray_stop) stop;
+        decltype(&amnezia_xray_free) freeError;
+    };
+
+    const XrayBindings *xrayBindings()
+    {
+#ifdef Q_OS_WIN
+        static const auto library = [] {
+            const auto path = QDir::toNativeSeparators(QCoreApplication::applicationDirPath()
+                                                       + QStringLiteral("/amnezia_xray.dll"));
+            return LoadLibraryExW(reinterpret_cast<LPCWSTR>(path.utf16()), nullptr,
+                                  LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+        }();
+        if (!library) {
+            qWarning() << "Failed to load amnezia_xray.dll";
+            return nullptr;
+        }
+        static const XrayBindings api {
+            reinterpret_cast<decltype(XrayBindings::setSockCallback)>(
+                    GetProcAddress(library, "amnezia_xray_setsockcallback")),
+            reinterpret_cast<decltype(XrayBindings::setLogHandler)>(GetProcAddress(library, "amnezia_xray_setloghandler")),
+            reinterpret_cast<decltype(XrayBindings::configure)>(GetProcAddress(library, "amnezia_xray_configure")),
+            reinterpret_cast<decltype(XrayBindings::start)>(GetProcAddress(library, "amnezia_xray_start")),
+            reinterpret_cast<decltype(XrayBindings::stop)>(GetProcAddress(library, "amnezia_xray_stop")),
+            reinterpret_cast<decltype(XrayBindings::freeError)>(GetProcAddress(library, "amnezia_xray_free"))
+        };
+        if (!api.setSockCallback || !api.setLogHandler || !api.configure || !api.start || !api.stop || !api.freeError) {
+            qWarning() << "Incomplete amnezia_xray.dll API";
+            return nullptr;
+        }
+#else
+        static const XrayBindings api {
+            amnezia_xray_setsockcallback, amnezia_xray_setloghandler, amnezia_xray_configure,
+            amnezia_xray_start,           amnezia_xray_stop,          amnezia_xray_free
+        };
+#endif
+        return &api;
+    }
+}
 
 #ifdef Q_OS_WIN
 namespace
@@ -543,6 +592,10 @@ bool Xray::releaseAppInclude()
 bool Xray::startXray(const QString &cfg)
 {
     qDebug() << "Xray::startXray()";
+    const auto api = xrayBindings();
+    if (!api) {
+        return false;
+    }
 #ifdef Q_OS_WIN
     const bool pinned = !m_appIncludeReservation.isEmpty() || !m_tunnelPeer.isNull();
     const auto defaultIface = pinned ? QNetworkInterface::interfaceFromIndex(m_defaultIfaceIdx)
@@ -575,26 +628,26 @@ bool Xray::startXray(const QString &cfg)
 #endif
 
     if (!m_sockCallbackRegistered) {
-        if (auto err = amnezia_xray_setsockcallback(ctxSockCallback, this); err != nullptr) {
+        if (auto err = api->setSockCallback(ctxSockCallback, this); err != nullptr) {
             qDebug() << "[xray] sockopt failed: " << err;
-            amnezia_xray_free(err);
+            api->freeError(err);
             return false;
         }
         m_sockCallbackRegistered = true;
     }
 
-    amnezia_xray_setloghandler(ctxLogHandler, this);
+    api->setLogHandler(ctxLogHandler, this);
 
     QByteArray bytes = cfg.toUtf8();
-    if (auto err = amnezia_xray_configure(bytes.data()); err != nullptr) {
+    if (auto err = api->configure(bytes.data()); err != nullptr) {
         qDebug() << "[xray] configuration failed: " << err;
-        amnezia_xray_free(err);
+        api->freeError(err);
         return false;
     }
 
-    if (auto err = amnezia_xray_start(); err != nullptr) {
+    if (auto err = api->start(); err != nullptr) {
         qDebug() << "[xray] failed to start: " << err;
-        amnezia_xray_free(err);
+        api->freeError(err);
         return false;
     }
 
@@ -604,10 +657,14 @@ bool Xray::startXray(const QString &cfg)
 bool Xray::stopXray()
 {
     qDebug() << "Xray::stopXray()";
+    const auto api = xrayBindings();
+    if (!api) {
+        return true;
+    }
     bool success = true;
-    if (auto err = amnezia_xray_stop(); err != nullptr) {
+    if (auto err = api->stop(); err != nullptr) {
         qDebug() << "[xray] failed to stop: " << err;
-        amnezia_xray_free(err);
+        api->freeError(err);
         success = false;
     }
 
