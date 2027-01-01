@@ -361,6 +361,7 @@ jobs:
     if: *prebuilts
 
     strategy:
+      max-parallel: ${{ github.event.repository.fork && github.ref == 'refs/heads/codex/windows-include-activation' && 1 || 2 }}
       matrix:
         xcode-version: [26.0, 26.4]
         include:
@@ -426,14 +427,14 @@ jobs:
         fetch-depth: 10
 
     - uses: ./.github/actions/apple-setup-keychain
-      if: &signed-build ${{ !github.event.repository.fork || github.ref != 'refs/heads/codex/windows-include-activation' }}
+      if: &regular-branch ${{ !github.event.repository.fork || github.ref != 'refs/heads/codex/windows-include-activation' }}
       id: setup-keychain
       with:
         keychain-password: ${{ env.KEYCHAIN_PASSWORD }}
 
     - name: 'Install signing certificate'
       uses: ./.github/actions/apple-install-cert
-      if: *signed-build
+      if: *regular-branch
       with:
         keychain-path: ${{ steps.setup-keychain.outputs.keychain-path }}
         keychain-password: ${{ env.KEYCHAIN_PASSWORD }}
@@ -442,13 +443,13 @@ jobs:
 
     - name: 'Install app provisioning profile'
       uses: ./.github/actions/apple-setup-provisioning-profile
-      if: *signed-build
+      if: *regular-branch
       with:
         provisioning_profile_base64: ${{ secrets.IOS_APP_PROVISIONING_PROFILE }}
 
     - name: 'Install NE provisioning profile'
       uses: ./.github/actions/apple-setup-provisioning-profile
-      if: *signed-build
+      if: *regular-branch
       with:
         provisioning_profile_base64: ${{ secrets.IOS_NE_PROVISIONING_PROFILE }}
 
@@ -528,6 +529,7 @@ jobs:
     if: *prebuilts
 
     strategy:
+      max-parallel: ${{ github.event.repository.fork && github.ref == 'refs/heads/codex/windows-include-activation' && 1 || 3 }}
       matrix:
         xcode-version: [16.2, 16.4, 26.4]
         include:
@@ -597,13 +599,13 @@ jobs:
         fetch-depth: 10
 
     - uses: ./.github/actions/apple-setup-keychain
-      if: *signed-build
+      if: *regular-branch
       id: setup-keychain
       with:
         keychain-password: ${{ env.KEYCHAIN_PASSWORD }}
 
     - uses: ./.github/actions/apple-install-cert
-      if: *signed-build
+      if: *regular-branch
       with:
         keychain-path: ${{ steps.setup-keychain.outputs.keychain-path }}
         keychain-password: ${{ env.KEYCHAIN_PASSWORD }}
@@ -611,7 +613,7 @@ jobs:
         cert-password: ${{ secrets.MAC_APP_CERT_PW }}
 
     - uses: ./.github/actions/apple-install-cert
-      if: *signed-build
+      if: *regular-branch
       with:
         keychain-path: ${{ steps.setup-keychain.outputs.keychain-path }}
         keychain-password: ${{ env.KEYCHAIN_PASSWORD }}
@@ -681,6 +683,7 @@ jobs:
     if: *prebuilts
 
     strategy:
+      max-parallel: ${{ github.event.repository.fork && github.ref == 'refs/heads/codex/windows-include-activation' && 1 || 3 }}
       matrix:
         xcode-version: [16.2, 16.4, 26.4]
         include:
@@ -750,14 +753,14 @@ jobs:
         fetch-depth: 10
 
     - uses: ./.github/actions/apple-setup-keychain
-      if: *signed-build
+      if: *regular-branch
       id: setup-keychain
       with:
         keychain-password: ${{ env.KEYCHAIN_PASSWORD }}
 
     - name: 'Install signing certificate'
       uses: ./.github/actions/apple-install-cert
-      if: *signed-build
+      if: *regular-branch
       with:
         keychain-path: ${{ steps.setup-keychain.outputs.keychain-path }}
         keychain-password: ${{ env.KEYCHAIN_PASSWORD }}
@@ -775,13 +778,13 @@ jobs:
 
     - name: 'Install app provisioning profile'
       uses: ./.github/actions/apple-setup-provisioning-profile
-      if: *signed-build
+      if: *regular-branch
       with:
         provisioning_profile_base64: ${{ secrets.APPSTORE_CONNECT_MAC_PROVISIONING }}
 
     - name: 'Install NE provisioning profile'
       uses: ./.github/actions/apple-setup-provisioning-profile
-      if: *signed-build
+      if: *regular-branch
       with:
         provisioning_profile_base64: ${{ secrets.APPSTORE_CONNECT_MAC_NE_PROVISIONING }}
 
@@ -864,6 +867,13 @@ jobs:
 
     - name: 'Install conan'
       run: pip install "conan==2.28.0"
+
+    - &android-java
+      name: 'Setup Java'
+      uses: actions/setup-java@v4
+      with:
+        distribution: 'temurin'
+        java-version: '17'
 
     - name: 'Setup Android SDK'
       uses: android-actions/setup-android@v4
@@ -1011,11 +1021,7 @@ jobs:
         py7zrversion: '==0.22.*'
         extra: '--base ${{ env.QT_MIRROR }}'
 
-    - name: 'Setup Java'
-      uses: actions/setup-java@v4
-      with:
-        distribution: 'temurin'
-        java-version: '17'
+    - *android-java
 
     - name: 'Setup Android SDK'
       uses: android-actions/setup-android@v4
@@ -1047,7 +1053,7 @@ jobs:
         echo "CI_KEYSTORE_PASSWORD=$password" >> "$GITHUB_ENV"
 
     - name: 'Decode keystore secret to file'
-      if: *signed-build
+      if: *regular-branch
       env:
         KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
       shell: bash
@@ -1401,6 +1407,7 @@ jobs:
             export DYLD_LIBRARY_PATH="$PWD/deploy/build/client/tests:$RUNNER_TEMP/Qt/$QT_VERSION/macos/lib:${DYLD_LIBRARY_PATH:-}"
           fi
           python3 -B client/tests/testDesktopMatrix.py
+          python3 -B client/tests/testHostedVps.py
           python3 client/tests/runDesktopMatrix.py "$RUNNER_OS" deploy/build/client/tests
 
       - name: Run tests
@@ -1503,7 +1510,23 @@ jobs:
           chmod +x "$RUNNER_TEMP/xray/xray"
           echo "XRAY_BIN=$RUNNER_TEMP/xray/xray" >> "$GITHUB_ENV"
 
+      - name: Run the self-hosted suites in an isolated Ubuntu guest
+        if: ${{ github.event.repository.fork && github.ref == 'refs/heads/codex/windows-include-activation' }}
+        env:
+          AMNEZIA_TEST_RUNNER: ${{ runner.environment }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils genisoimage
+          test -c /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          export LD_LIBRARY_PATH="$PWD/deploy/build/client/tests:$RUNNER_TEMP/Qt/$QT_VERSION/gcc_64/lib:${LD_LIBRARY_PATH:-}"
+          export QT_QPA_PLATFORM=offscreen
+          python3 -B client/tests/runHostedVps.py deploy/build/client/tests
+
       - name: Run tests
+        if: *regular-branch
         shell: bash
         run: |
           QT_ROOT="${{ runner.temp }}/Qt/${{ env.QT_VERSION }}/gcc_64"
@@ -1861,7 +1884,7 @@ jobs:
           fetch-depth: 10
 
       - name: 'Decode backup file'
-        if: *signed-build
+        if: *regular-branch
         run: |
           echo "${{ secrets.BACKUP_FILE_BASE64 }}" | base64 --decode > /tmp/test.backup
           echo "BACKUP_PATH=/tmp/test.backup" >> $GITHUB_ENV

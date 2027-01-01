@@ -21,6 +21,10 @@ def profile(name, host, protocol, config, *, cloak=False, premium=False):
                       auth_data={"api_key": "offline-test-placeholder"})
     else:
         settings["isThirdPartyConfig"] = True
+    return encode(server)
+
+
+def encode(server):
     data = json.dumps(server, separators=(",", ":")).encode()
     compressed = struct.pack(">I", len(data)) + zlib.compress(data)
     return "vpn://" + base64.urlsafe_b64encode(compressed).decode().rstrip("=")

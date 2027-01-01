@@ -2,7 +2,9 @@ import argparse
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 
 
@@ -26,6 +28,8 @@ WINDOWS_ROUTING = {
     },
     "UiAppSTModelAndControllerTest": {
         "testWindowsWaitsForCapabilitySource()",
+        "testWindowsIncludeConflicts()",
+        "testWindowsIncludeSupportedProtocols()",
         "testWindowsRestoreKeepsIncludedApps(same-platform)",
         "testWindowsRestoreKeepsIncludedApps(other-platform)",
         "testWindowsRejectsIncludeBeforeStarting(empty-selection)",
@@ -35,6 +39,11 @@ WINDOWS_ROUTING = {
         "mapsAwgClientConfig(native)",
         "mapsAwgClientConfig(self-hosted)",
         "mapsAwgClientConfig(premium)",
+        "mapsAwgClientConfig(free)",
+        "enforcesProfileByteLimit()",
+        "rejectsUnknownProfileFields()",
+        "verifiesSlowStopBeforeWarning()",
+        "warnsOnUnconfirmedStop()",
         "retriesUnavailableWintunOnce()",
         "stopsAfterPermanentOrRepeatedWintunFailure()",
         "cancelsWintunRetry()",
@@ -44,6 +53,7 @@ WINDOWS_ROUTING = {
         "slowWindowsTunnelStartupKeepsCleanupBounded()",
         "onlyLiveWindowsTunnelStartupGetsOneExtension()",
         "wintunStartupRequiresDeviceNotReadyBeforeRouting()",
+        "onlyWintunDeviceQueryTimeoutCanRetry()",
         "onlyInitialWindowsStartupCanRetryFailedHelper()",
         "retryRejectsReplacedOrPartiallyConfiguredOwners()",
         "nativeRoutingFiltersRollBackTogether()",
@@ -54,7 +64,7 @@ WINDOWS_ROUTING = {
 }
 
 
-def summarize(root, required, required_suites=()):
+def summarize(root, required, required_suites=(), *, require_all=False):
     cases = root.findall("testcase")
     if root.tag != "testsuite" or not cases or root.get("tests") != str(len(cases)):
         raise ValueError("Empty or incomplete CTest report")
@@ -74,6 +84,8 @@ def summarize(root, required, required_suites=()):
             continue
 
         output = case.findtext("system-out", "")
+        for owner, method in sorted(set(re.findall(r"^FAIL! +: +([A-Za-z0-9_]+)::([A-Za-z0-9_]+)\(", output, re.MULTILINE))):
+            problems.append(f"{name} failed in {owner}::{method}")
         totals = list(re.finditer(r"^Totals: +(\d+) passed, (\d+) failed, (\d+) skipped, (\d+) blacklisted"
                                   r"(?:, \d+ms)?[ \t]*\r?$", output, re.MULTILINE))
         if len(case.findall("system-out")) != 1 or len(totals) != 1:
@@ -114,10 +126,30 @@ def summarize(root, required, required_suites=()):
     lines = [f"CTest ran {len(cases)} suites. Qt reported {passed} passes, {failed} failures, "
              f"{skipped} skips and {blacklisted} blacklisted results, including setup and cleanup."]
     if skips:
+        if require_all:
+            problems.append("Expected all Qt cases to run")
         lines.append("Qt skips in " + ", ".join(skips))
     if required and not problems:
         lines.append(f"All {sum(map(len, required.values()))} required Windows routing cases passed.")
     return lines, problems
+
+
+def run_suites(build, names, timeout, *, routing=False, env=None, require_all=False):
+    with tempfile.TemporaryDirectory() as tmp:
+        report = Path(tmp) / "desktop.xml"
+        result = subprocess.run([
+            "ctest", "--test-dir", str(build), "--no-tests=error",
+            "-R", "^(" + "|".join(names) + ")$", "--timeout", str(timeout),
+            "--test-output-size-passed", "1048576", "--output-junit", str(report),
+        ], env=env)
+        options = [str(report)]
+        if routing:
+            options.append("--require-routing-suites")
+        if require_all:
+            options.append("--require-all")
+        status = main(options, names)
+        print(f"CTest exit {result.returncode}, reporter exit {status}")
+        return result.returncode or status
 
 
 def main(argv=None, required_suites=()):
@@ -125,12 +157,14 @@ def main(argv=None, required_suites=()):
     parser.add_argument("junit", type=Path)
     parser.add_argument("--require-routing-suites", action="store_true")
     parser.add_argument("--require-windows-routing", action="store_true")
+    parser.add_argument("--require-all", action="store_true")
     args = parser.parse_args(argv)
     if args.require_routing_suites:
         required_suites = set(required_suites).union(WINDOWS_ROUTING)
     try:
         lines, problems = summarize(ET.parse(args.junit).getroot(),
-                                    WINDOWS_ROUTING if args.require_windows_routing else {}, required_suites)
+                                    WINDOWS_ROUTING if args.require_windows_routing else {}, required_suites,
+                                    require_all=args.require_all)
     except (OSError, ET.ParseError, ValueError, LookupError):
         lines, problems = [], ["Expected a complete, readable CTest JUnit report with unique suites"]
     text = "\n".join(f"- {line}" for line in lines + problems)

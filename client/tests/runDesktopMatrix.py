@@ -1,9 +1,7 @@
 import argparse
 from pathlib import Path
 import re
-import subprocess
 import sys
-import tempfile
 
 import yaml
 
@@ -28,16 +26,7 @@ def main(argv=None):
     workflow = Path(__file__).resolve().parents[2] / ".github/workflows/deploy.yml"
     try:
         names = suites(workflow, args.platform)
-        with tempfile.TemporaryDirectory() as tmp:
-            report = Path(tmp) / "desktop.xml"
-            result = subprocess.run([
-                "ctest", "--test-dir", str(args.build), "--no-tests=error",
-                "-R", "^(" + "|".join(names) + ")$", "--timeout", "600",
-                "--test-output-size-passed", "1048576", "--output-junit", str(report),
-            ])
-            status = reportDesktopTests.main([str(report), "--require-routing-suites"], names)
-            print(f"CTest exit {result.returncode}, reporter exit {status}")
-            return result.returncode or status
+        return reportDesktopTests.run_suites(args.build, names, 600, routing=True)
     except (OSError, KeyError, TypeError, ValueError, yaml.YAMLError) as error:
         parser.error(str(error))
 

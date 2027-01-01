@@ -39,6 +39,15 @@ use `profiles()` from `client/tests/prepareDesktopImports.py`, the public
 matching Xray executable for `XRAY_BIN`. Distinguish synthetic fixtures,
 live services and tests requiring a separate VPS. List skipped checks.
 
+For grouped desktop or VPS changes run `python3 -B client/tests/testDesktopMatrix.py`
+and `python3 -B client/tests/testHostedVps.py`. Use the Deploy job on the fork
+to run `python3 -B client/tests/runHostedVps.py deploy/build/client/tests`.
+It provisions a disposable Ubuntu guest and runs the four server suites.
+Require zero CTest and reporter exits and zero Qt skips. Check the failing
+method, guest readiness and image digest before retrying. Keep the runner
+guard intact. These suites install and remove containers. The guest cannot
+verify a remote VPS or real subscription credentials.
+
 For Linux Xray IPv6 changes run
 `python3 -B client/tests/linux/testXrayIpv6Guard.py` as a regular user. It needs
 g++, iproute2, unshare and a kernel with nftables table ownership. It creates

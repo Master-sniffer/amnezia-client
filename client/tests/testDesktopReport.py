@@ -21,6 +21,18 @@ class DesktopReportTest(unittest.TestCase):
     totals = "Totals: 3 passed, 0 failed, 1 skipped, 0 blacklisted, 5ms"
     required = {"RoutingTest": {"route(IPv4)", "route(IPv6)"}}
 
+    def test_require_all_rejects_partial_execution(self):
+        root = report("PASS   : Test::route(IPv4)\nPASS   : Test::route(IPv6)\nPASS   : Test::stop()\n"
+                      "SKIP   : Test::other()\n" + self.totals)
+        self.assertFalse(summarize(root, {})[1])
+        self.assertIn("Expected all Qt cases to run", summarize(root, {}, require_all=True)[1])
+
+    def test_failure_reports_only_the_function(self):
+        root = report("FAIL!  : Test::route(private fixture) private reason\n")
+        problems = summarize(root, {})[1]
+        self.assertIn("RoutingTest failed in Test::route", problems)
+        self.assertNotIn("private", str(problems))
+
     def test_reports_skips_without_test_data(self):
         output = ("PASS   : Test::initTestCase()\nPASS   : Test::route(IPv4)\nPASS   : Test::route(IPv6)\n"
                   "SKIP   : Test::other() private data\n")

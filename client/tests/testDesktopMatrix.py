@@ -27,7 +27,8 @@ class DesktopMatrixTest(unittest.TestCase):
     def execute(self, status=0, omit=None):
         names = [*reportDesktopTests.WINDOWS_ROUTING, "OtherTest"]
 
-        def ctest(command):
+        def ctest(command, *, env):
+            self.assertIsNone(env)
             self.assertEqual(command[:4], ["ctest", "--test-dir", "build", "--no-tests=error"])
             self.assertEqual(command[command.index("-R") + 1], "^(" + "|".join(names) + ")$")
             actual = [name for name in names if name != omit]
