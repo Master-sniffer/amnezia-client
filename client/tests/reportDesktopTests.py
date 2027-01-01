@@ -15,6 +15,10 @@ WINDOWS_QT_CLASSES = {
 }
 WINDOWS_ROUTING = {
     "ConnectionTest": {
+        "testStartupError(service-unavailable)",
+        "testStartupError(xray-start)",
+        "testStartupError(already-reported)",
+        "testCancelledStartupError()",
         "testLateDisconnect(already-disconnected)",
         "testLateDisconnect(helper-failed)",
         "testReentrantDisconnect()",

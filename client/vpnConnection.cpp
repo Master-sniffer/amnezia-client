@@ -522,13 +522,7 @@ void VpnConnection::connectToVpn(const QString &serverId, DockerContainer contai
         const auto paths = WindowsAppIncludeProtocol::applicationPaths(appPolicy.apps);
         createAppInclude(appIncludeOwner, container, vpnConfiguration, paths);
         setConnectionState(Vpn::ConnectionState::Connecting);
-        if (const auto error = m_vpnProtocol->start(); error != ErrorCode::NoError) {
-            setConnectionState(Vpn::ConnectionState::Error);
-            emit vpnProtocolError(error);
-            emit connectionRejected(error);
-            m_vpnProtocol.reset();
-            m_windowsAppInclude = false;
-        } else {
+        if (startProtocol()) {
             preparation.dismiss();
         }
         return;
@@ -576,11 +570,44 @@ void VpnConnection::connectToVpn(const QString &serverId, DockerContainer contai
 #endif
 
     createProtocolConnections();
+    startProtocol();
+}
 
-    if (ErrorCode err = m_vpnProtocol->start(); err != ErrorCode::NoError) {
-        setConnectionState(Vpn::ConnectionState::Error);
-        emit vpnProtocolError(err);
+bool VpnConnection::startProtocol()
+{
+    const auto protocol = m_vpnProtocol;
+    if (!protocol) {
+        return false;
     }
+    const auto error = protocol->start();
+    if (protocol != m_vpnProtocol) {
+        return false;
+    }
+    if (error == ErrorCode::NoError) {
+        return true;
+    }
+
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+    if (m_windowsAppInclude) {
+        setConnectionState(Vpn::Disconnected);
+        if (protocol == m_vpnProtocol) {
+            m_vpnProtocol.reset();
+            m_windowsAppInclude = false;
+        }
+        emit vpnProtocolError(error);
+        emit connectionRejected(error);
+        return false;
+    }
+#endif
+#ifdef AMNEZIA_DESKTOP
+    if (protocol->connectionState() != Vpn::Error || protocol->lastError() != error) {
+        protocol->setLastError(error);
+    }
+#else
+    setConnectionState(Vpn::Error);
+#endif
+    emit vpnProtocolError(error);
+    return false;
 }
 
 void VpnConnection::createProtocolConnections()

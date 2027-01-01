@@ -88,6 +88,7 @@ protected slots:
     void onConnectionStateChanged(Vpn::ConnectionState state);
 
 protected:
+    bool startProtocol();
     QSharedPointer<VpnProtocol> m_vpnProtocol;
 
 private:

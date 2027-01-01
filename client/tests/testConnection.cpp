@@ -6,6 +6,8 @@
 #include <QTest>
 #include <QUuid>
 
+#include <functional>
+
 #include "amneziaApplication.h"
 #include "core/controllers/connectionController.h"
 #include "core/utils/utilities.h"
@@ -30,6 +32,9 @@ namespace
         ErrorCode start() override
         {
             resetStopGuard();
+            if (startHandler) {
+                return startHandler();
+            }
             setConnectionState(Vpn::Connected);
             return ErrorCode::NoError;
         }
@@ -48,12 +53,15 @@ namespace
             setLastError(ErrorCode::Tun2SockExecutableCrashed);
         }
 
+        std::function<ErrorCode()> startHandler;
         bool deferStop = false;
     };
 
     class TestVpnConnection final : public VpnConnection
     {
     public:
+        using VpnConnection::startProtocol;
+
         TestVpnConnection() : VpnConnection(nullptr, nullptr)
         {
             m_vpnProtocol = protocol;
@@ -150,6 +158,65 @@ private slots:
         QCOMPARE(state.size(), 1);
         QVERIFY(open.isEmpty());
         QVERIFY(error.isEmpty());
+    }
+
+    void testStartupError_data()
+    {
+        QTest::addColumn<ErrorCode>("error");
+        QTest::addColumn<bool>("reported");
+        QTest::newRow("service-unavailable") << ErrorCode::AmneziaServiceConnectionFailed << false;
+        QTest::newRow("xray-start") << ErrorCode::XrayExecutableCrashed << false;
+        QTest::newRow("already-reported") << ErrorCode::AmneziaServiceConnectionFailed << true;
+    }
+
+    void testStartupError()
+    {
+        QFETCH(ErrorCode, error);
+        QFETCH(bool, reported);
+        TestVpnConnection connection;
+        QSignalSpy protocol(&connection, &VpnConnection::vpnProtocolError);
+        QSignalSpy shown(&connection.ui, &ConnectionUiController::connectionErrorOccurred);
+        connection.protocol->startHandler = [&] {
+            if (reported) {
+                connection.protocol->setLastError(error);
+            }
+            return error;
+        };
+        connection.setConnectionState(Vpn::Connecting);
+        QVERIFY(connection.ui.isConnectionInProgress());
+        QTest::ignoreMessage(QtCriticalMsg,
+                             QRegularExpression(QStringLiteral("VpnProtocol error, code .*%1").arg(error)));
+        QVERIFY(!connection.startProtocol());
+        QCOMPARE(protocol.size(), 1);
+        QCOMPARE(protocol.first().first().value<ErrorCode>(), error);
+        QCOMPARE(shown.size(), 1);
+        QCOMPARE(shown.first().first().value<ErrorCode>(), error);
+        QCOMPARE(connection.ui.getLastConnectionError(), error);
+        QCOMPARE(connection.ui.getCurrentConnectionState(), Vpn::Error);
+        QVERIFY(!connection.ui.isConnectionInProgress());
+        connection.protocol->startHandler = {};
+        QVERIFY(connection.startProtocol());
+        QVERIFY(connection.ui.isConnected());
+        QCOMPARE(shown.size(), 1);
+    }
+
+    void testCancelledStartupError()
+    {
+        TestVpnConnection connection;
+        QSignalSpy protocol(&connection, &VpnConnection::vpnProtocolError);
+        QSignalSpy shown(&connection.ui, &ConnectionUiController::connectionErrorOccurred);
+        connection.protocol->startHandler = [&] {
+            connection.disconnectFromVpn();
+            return ErrorCode::XrayExecutableCrashed;
+        };
+        connection.setConnectionState(Vpn::Connecting);
+        QVERIFY(!connection.startProtocol());
+        QVERIFY(!connection.vpnProtocol());
+        QVERIFY(!connection.startProtocol());
+        QCOMPARE(connection.ui.getCurrentConnectionState(), Vpn::Disconnected);
+        QVERIFY(!connection.ui.isConnectionInProgress());
+        QVERIFY(protocol.isEmpty());
+        QVERIFY(shown.isEmpty());
     }
 
     void testLateDisconnect_data()
