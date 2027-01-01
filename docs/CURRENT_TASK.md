@@ -2,11 +2,12 @@
 
 - Status: active
 - Branch: codex/windows-include-activation
-- Revision: be7e31a13a737dcb17e432b3ad251f122bf5868b
+- Revision: 37285e7ee230e5b2d4198a4c6acc4cb6393ae005
 - Goal: Resolve remaining [Windows App Include](windows-app-include.md) failures and verify compliance with Amnezia policy and upstream CI.
 - Criteria: No 804/603, Qt timeouts, OFF HTTP/3 loss or other failures on first attempts. Preserve bounded cleanup and restrictions. Verify Directly, Via VPN, IPv6 and both MSI installations on Windows. Repeat GitHub Actions. Account for every upstream check, including skips.
-- Transfer: Verify the branch tip and receiving clone after push. See [handoff](../.agents/skills/continue-task/SKILL.md).
+- Transfer: Code commit plus this record. Verify origin and clean clone. See [handoff](../.agents/skills/continue-task/SKILL.md).
 - Limits: Master-sniffer fork branch only. GitHub-hosted CI and isolated evaluation VM. Downloads allowed. No global changes, external publication or deadline. Only GPT-6.3 Astra if delegating.
-- Evidence: Baseline da97d6f1 OFF 934/936. fbfb0c7f [53164811012](https://github.com/Master-sniffer/amnezia-client/actions/runs/53164811012) ON/OFF Server 2022/2025 passed as on 7fb96219. Cold HTTP/3 48/48. Qt Windows 959 passes, two skips. Linux 922 passes, six skips. Receipts amnezia-windows-fbfb0c7f.
-- Interruption: VPS exports skipped, Xray totals truncated. Both macOS architectures compiled against 3.6.3 but shipped 3.6.2. Apple DNS and ARM capacity failures. Linux SIGTERM exit −15. Approval pending for that and idle Mullvad handling (PR 3344). Signing constraint PR 2598.
-- Next: Verify server inventory, mKCP forwarding, OpenSSL and 38 Windows checks in CI. Verify both MSIs and net-reboot-wlan-eval-02. Run isolated Windows Qt, startup and routing. No subscription accounts, signing credentials or dedicated VPS.
+- Evidence: Baseline da97d6f1 OFF 934/936. [53172526747](https://github.com/Master-sniffer/amnezia-client/actions/runs/53172526747) succeeded after ARM capacity retry. 36 jobs passed, six skipped. ON/OFF 2022/2025 cold HTTP/3 48/48. Windows Qt 960 passes including 38 mandatory, Linux 922, macOS 170 each, VPS 51. Skips and checks in amnezia-windows-7670a678.
+- Interruption: 7670a678 Server 2022 TCG 3801e6a419b8 exited 139. VM e830aaf961a6 ON verified. Qt AWG2 failed, AWG/Xray late. GUI full 804 then 101. Via 105 after stop and capability timeout after restart. Xray 72/72 after retries, Via 603 then disconnected at 44.743s. See windows-2022/{westmere,via-start-stop,qt-times,routing}.json.
+- Local: Xray release model 8/8, five mutants rejected. Two Qt suites and 14 reporter tests passed. Delayed Qt sources both ready at 3.45s, second correctly rejected at 2.7s.
+- Next: Check push-triggered deploy.yml by SHA. Verify 43 required Windows cases and both MSI modes including OFF and reboots. Check receiver 19184, VM 89743, test_common 71359 first. Pending KVM licensing, SIGTERM and idle Mullvad. PR 2598 signing. No subscription accounts, signing credentials or dedicated VPS.
