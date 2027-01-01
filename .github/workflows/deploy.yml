@@ -650,9 +650,13 @@ jobs:
     - name: 'Install conan'
       run: pip install "conan==2.28.0"
 
+    - name: Check macOS installer signing options
+      run: cmake -P client/tests/testMacosPackage.cmake
+
     - name: 'Build project'
       env:
         QT_INSTALL_DIR: ${{ runner.temp }}
+        AMNEZIA_UNSIGNED_MACOS_TEST: ${{ github.event.repository.fork && github.ref == 'refs/heads/codex/windows-include-activation' }}
         CODESIGN_SIGNATURE: ${{ secrets.MAC_SIGNER_ID }}
         CODESIGN_INSTALLER_SIGNATURE: ${{ secrets.MAC_INSTALLER_SIGNER_ID }}
         CODESIGN_KEYCHAIN: ${{ steps.setup-keychain.outputs.keychain-path }}
@@ -668,7 +672,7 @@ jobs:
       if: ${{ github.event.repository.fork && github.ref == 'refs/heads/codex/windows-include-activation' }}
       run: |
         for name in test_connection test_windows_app_include_awg test_xray_ipv6_route_policy; do
-          lipo -verify_arch x86_64 arm64 "deploy/build/client/tests/$name"
+          lipo "deploy/build/client/tests/$name" -verify_arch x86_64 arm64
         done
 
     - name: 'Upload macOS test build'
