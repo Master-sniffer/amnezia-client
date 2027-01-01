@@ -40,13 +40,14 @@ def prepare(directory, password):
     subprocess.run(["qemu-img", "resize", "-f", "qcow2", disk, "16G"], check=True)
     hashed = subprocess.check_output(["openssl", "passwd", "-6", "-stdin"], input=password, text=True).strip()
     config = {
-        "users": [{"name": "ubuntu", "lock_passwd": False, "passwd": hashed,
+        "users": [{"name": "ubuntu", "groups": ["sudo"], "lock_passwd": False, "passwd": hashed,
                    "sudo": "ALL=(ALL) NOPASSWD:ALL", "shell": "/bin/bash"}],
         "ssh_pwauth": True,
         "package_update": True,
         "packages": ["docker.io", "conntrack", "lsof", "psmisc"],
         "runcmd": [["sh", "-c",
-                    "if systemctl start docker && sudo -u ubuntu sudo -n docker ps >/dev/null; "
+                    "if ! groups ubuntu | grep -qw sudo; then echo AMNEZIA_SUDO_GROUP_FAILED; "
+                    "elif systemctl start docker && sudo -u ubuntu sudo -n docker ps >/dev/null; "
                     "then echo AMNEZIA_GUEST_READY; else echo AMNEZIA_DOCKER_FAILED; fi > /dev/ttyS0"]],
     }
     user_data = directory / "user-data"
@@ -67,6 +68,8 @@ def test_guest(build, directory, password):
             deadline = time.monotonic() + 300
             while True:
                 messages = console.read_bytes().splitlines() if console.exists() else []
+                if b"AMNEZIA_SUDO_GROUP_FAILED" in messages:
+                    raise RuntimeError("Guest test user must be in the sudo group")
                 if b"AMNEZIA_DOCKER_FAILED" in messages:
                     raise RuntimeError("Guest Docker is unavailable to the test user")
                 if b"AMNEZIA_GUEST_READY" in messages:

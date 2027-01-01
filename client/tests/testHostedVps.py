@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -49,21 +50,34 @@ class HostedVpsTest(unittest.TestCase):
             config = json.loads(raw.removeprefix("#cloud-config\n"))
             self.assertIn("docker.io", config["packages"])
             self.assertEqual(config["users"][0]["name"], "ubuntu")
+            self.assertIn("sudo", config["users"][0].get("groups", []))
             command = config["runcmd"][-1][-1]
             self.assertIn("sudo -u ubuntu sudo -n docker ps", command)
             self.assertLess(command.index("docker ps"), command.index("AMNEZIA_GUEST_READY"))
+        self.assertTrue(command.endswith(" > /dev/ttyS0"))
+        for groups, expected in [("ubuntu : ubuntu sudo", "AMNEZIA_GUEST_READY"),
+                                 ("ubuntu : ubuntu", "AMNEZIA_SUDO_GROUP_FAILED"),
+                                 ("ubuntu : ubuntu nosudo", "AMNEZIA_SUDO_GROUP_FAILED")]:
+            with self.subTest(groups=groups):
+                shell = 'groups() { echo "$membership"; }; systemctl() { :; }; sudo() { :; }; '
+                result = subprocess.run(["sh", "-c", shell + command.removesuffix(" > /dev/ttyS0")],
+                                        env={"membership": groups}, capture_output=True, text=True, check=True)
+                self.assertEqual(result.stdout.strip(), expected)
 
     def test_provisioning_failure_blocks_ctest_even_with_a_ready_line(self):
-        with TemporaryDirectory() as tmp, patch.object(runner.subprocess, "Popen") as start, \
-                patch.object(runner.reportDesktopTests, "run_suites") as run, \
-                patch.object(runner.subprocess, "check_output", return_value="1.2.3.4"):
-            (Path(tmp) / "console.log").write_bytes(b"AMNEZIA_DOCKER_FAILED\r\nAMNEZIA_GUEST_READY\n")
-            guest = start.return_value.__enter__.return_value
-            guest.poll.return_value = None
-            with self.assertRaisesRegex(RuntimeError, "Docker"):
-                runner.test_guest("build", Path(tmp), "fixture")
-            run.assert_not_called()
-            guest.terminate.assert_called_once()
+        for failure, reason in [("DOCKER", "Docker"), ("SUDO_GROUP", "sudo group")]:
+            with self.subTest(failure=failure), TemporaryDirectory() as tmp, \
+                    patch.object(runner.subprocess, "Popen") as start, \
+                    patch.object(runner.reportDesktopTests, "run_suites") as run, \
+                    patch.object(runner.subprocess, "check_output", return_value="1.2.3.4"):
+                markers = f"AMNEZIA_{failure}_FAILED\r\nAMNEZIA_GUEST_READY\n"
+                (Path(tmp) / "console.log").write_bytes(markers.encode())
+                guest = start.return_value.__enter__.return_value
+                guest.poll.return_value = None
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    runner.test_guest("build", Path(tmp), "fixture")
+                run.assert_not_called()
+                guest.terminate.assert_called_once()
 
     def test_exited_guest_never_runs_the_matrix(self):
         with TemporaryDirectory() as tmp, patch.object(runner.subprocess, "Popen") as start, \
