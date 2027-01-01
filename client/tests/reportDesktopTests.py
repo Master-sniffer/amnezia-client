@@ -120,16 +120,17 @@ def summarize(root, required, required_suites=()):
     return lines, problems
 
 
-def main(argv=None):
+def main(argv=None, required_suites=()):
     parser = argparse.ArgumentParser(description="Check desktop CTest JUnit results without printing test logs")
     parser.add_argument("junit", type=Path)
     parser.add_argument("--require-routing-suites", action="store_true")
     parser.add_argument("--require-windows-routing", action="store_true")
     args = parser.parse_args(argv)
+    if args.require_routing_suites:
+        required_suites = set(required_suites).union(WINDOWS_ROUTING)
     try:
         lines, problems = summarize(ET.parse(args.junit).getroot(),
-                                    WINDOWS_ROUTING if args.require_windows_routing else {},
-                                    WINDOWS_ROUTING if args.require_routing_suites else ())
+                                    WINDOWS_ROUTING if args.require_windows_routing else {}, required_suites)
     except (OSError, ET.ParseError, ValueError, LookupError):
         lines, problems = [], ["Expected a complete, readable CTest JUnit report with unique suites"]
     text = "\n".join(f"- {line}" for line in lines + problems)
