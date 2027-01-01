@@ -44,6 +44,9 @@ include_directories(
 )
 
 find_package(OpenSSL REQUIRED)
+if(APPLE AND NOT IOS AND NOT MACOS_NE)
+    set_property(TARGET OpenSSL::SSL OpenSSL::Crypto PROPERTY SYSTEM FALSE)
+endif()
 list(APPEND LIBS OpenSSL::SSL OpenSSL::Crypto)
 
 find_package(libssh REQUIRED)
