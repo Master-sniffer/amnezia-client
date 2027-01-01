@@ -23,6 +23,13 @@ public:
 
     ErrorCode start() override;
     void stop() override;
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+    bool canStartAppInclude() const override
+    {
+        return m_xrayToken == 0 && !m_tun2socksProcess && m_handoffGeneration == 0
+                && (isDisconnected() || (m_stopped && connectionState() == Vpn::Error));
+    }
+#endif
 #ifdef Q_OS_WIN
     ErrorCode reconnect() override;
     bool managesTunnelRoutes() const override

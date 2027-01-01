@@ -33,6 +33,21 @@ public:
         m_confirmation.stop();
     }
 
+    template<typename Reply, typename Verify, typename Reconnect>
+    void watchVerification(Reply *stop, Reply *query, Verify verify, Reconnect reconnect) const
+    {
+        QObject::connect(query, &Reply::finished, stop, [stop, query, verify] {
+            if (!stop->isFinished()) {
+                verify(query);
+            }
+        });
+        QTimer::singleShot(m_confirmation.interval() / 2, query, [stop, query, reconnect] {
+            if (!stop->isFinished() && !query->isFinished()) {
+                reconnect();
+            }
+        });
+    }
+
     bool repeatedFailure()
     {
         constexpr int warningThreshold = 5;

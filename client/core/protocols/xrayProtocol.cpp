@@ -168,7 +168,9 @@ ErrorCode XrayProtocol::startSession(qint64 previousOwner, [[maybe_unused]] bool
                 }
 #endif
                 auto xrayStart = iface->xrayStartTunnel(xrayConfigStr, remoteAddress, previousOwner);
-                if (!xrayStart.waitForFinished() || xrayStart.returnValue() <= 0) {
+                const bool startReplied =
+                        xrayStart.waitForFinished() && xrayStart.error() == QRemoteObjectPendingCall::NoError;
+                if (!startReplied || xrayStart.returnValue() <= 0) {
 #ifdef Q_OS_WIN
                     if (previousOwner != 0 && !retry && stillCurrent()) {
                         auto owner = iface->xrayCurrentToken();
@@ -184,7 +186,8 @@ ErrorCode XrayProtocol::startSession(qint64 previousOwner, [[maybe_unused]] bool
                         }
                     }
 #endif
-                    qCritical() << "Failed to start xray";
+                    qCritical() << "Failed to start xray"
+                                << (startReplied ? "service rejected start" : "no service reply");
                     return ErrorCode::XrayExecutableCrashed;
                 }
                 const auto owner = xrayStart.returnValue();
@@ -552,7 +555,8 @@ ErrorCode XrayProtocol::setupRouting()
                             return ErrorCode::NoError;
                         }
                     }
-                    qCritical() << "Failed to configure Windows Xray tunnel";
+                    qCritical() << "Failed to configure Windows Xray tunnel"
+                                << (replied ? "service rejected routing" : "no service reply");
                     return ErrorCode::InternalError;
                 }
 #else

@@ -511,7 +511,7 @@ void VpnConnection::connectToVpn(const QString &serverId, DockerContainer contai
         m_windowsAppInclude = false;
     }
     if (appPolicy.mode == AppsRouteMode::VpnOnlyForwardApps) {
-        if (m_vpnProtocol && !m_vpnProtocol->isDisconnected()) {
+        if (m_vpnProtocol && !m_vpnProtocol->canStartAppInclude()) {
             emit connectionRejected(ErrorCode::AppSplitIncludeUnavailable);
             return;
         }

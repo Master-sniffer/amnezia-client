@@ -4,6 +4,7 @@
 #include "vpnProtocol.h"
 #include "core/utils/commonStructs.h"
 
+#include <QDeadlineTimer>
 #include <QRemoteObjectReplica>
 #include <QTimer>
 
@@ -64,10 +65,13 @@ public:
     static bool isAvailable();
     static bool supports(DockerContainer container);
 
-    static bool waitForCapabilitySource(QRemoteObjectReplica &source)
+    static constexpr int sourceTimeout = 10000;
+    static bool waitForServiceSource(QRemoteObjectReplica &source,
+                                     const QDeadlineTimer &deadline = QDeadlineTimer(sourceTimeout, Qt::PreciseTimer))
     {
-        constexpr int timeout = 10000;
-        return source.isReplicaValid() || source.waitForSource(timeout);
+        const auto remaining = deadline.remainingTime();
+        return remaining > 0 && (source.isReplicaValid() || source.waitForSource(static_cast<int>(remaining)))
+                && !deadline.hasExpired();
     }
 
     ErrorCode start() override;

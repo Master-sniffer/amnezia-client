@@ -17,6 +17,12 @@
 #include "version.h"
 #include "vpnConnection.h"
 
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+    #include "core/protocols/protocolUtils.h"
+    #include "core/protocols/xrayProtocol.h"
+    #include "core/utils/constants/configKeys.h"
+#endif
+
 using namespace amnezia;
 using namespace amnezia::test;
 
@@ -245,6 +251,41 @@ private slots:
         QVERIFY(!connection.ui.isConnected());
         QVERIFY(changes.isEmpty());
     }
+
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+    void testWindowsIncludeAfterXrayError_data()
+    {
+        QTest::addColumn<ErrorCode>("error");
+        QTest::newRow("helper") << ErrorCode::Tun2SockExecutableCrashed;
+        QTest::newRow("routing") << ErrorCode::InternalError;
+    }
+
+    void testWindowsIncludeAfterXrayError()
+    {
+        QFETCH(ErrorCode, error);
+        const QJsonObject wrapper { { configKey::config, QStringLiteral(R"({"inbounds":[]})") } };
+        const QJsonObject config { { ProtocolUtils::key_proto_config_data(Proto::Xray), wrapper } };
+        XrayProtocol xray(config);
+        VpnProtocol &protocol = xray;
+        protocol.setConnectionState(Vpn::Connecting);
+        QVERIFY(!protocol.canStartAppInclude());
+        protocol.setConnectionState(Vpn::Error);
+        QVERIFY(!protocol.canStartAppInclude());
+        protocol.stop();
+        QVERIFY(protocol.isDisconnected());
+        QVERIFY(protocol.canStartAppInclude());
+        QTest::ignoreMessage(QtCriticalMsg,
+                             QRegularExpression(QStringLiteral("VpnProtocol error, code .*%1").arg(int(error))));
+        protocol.setLastError(error);
+        QVERIFY(protocol.canStartAppInclude());
+        QCOMPARE(protocol.connectionState(), Vpn::Error);
+        QCOMPARE(protocol.lastError(), error);
+
+        TestProtocol other;
+        other.failHelper();
+        QVERIFY(!other.canStartAppInclude());
+    }
+#endif
 
     void testReentrantDisconnect()
     {

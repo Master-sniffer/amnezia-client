@@ -194,9 +194,9 @@ namespace
             return replica != nullptr;
         }
 
-        bool waitForSource()
+        bool waitForSource(const QDeadlineTimer &deadline)
         {
-            return ready() || (replica && replica->waitForSource(connectionTimeout) && ready());
+            return replica && WindowsAppIncludeProtocol::waitForServiceSource(*replica, deadline) && ready();
         }
 
         bool ready() const
@@ -404,7 +404,7 @@ struct WindowsAppIncludePreparation::Channel
 
     bool releaseOwner(const QByteArray &owner, Operation operation)
     {
-        if (auto *service = connect()) {
+        if (auto *service = connect(connectionTimeout)) {
             if (operation == Operation::PendingStop) {
                 auto session = service->currentSession(owner);
                 if (!session.waitForFinished(connectionTimeout) || session.error() != QRemoteObjectPendingCall::NoError) {
@@ -442,9 +442,9 @@ struct WindowsAppIncludePreparation::Channel
         return true;
     }
 
-    WindowsAppIncludeInterfaceReplica *connect()
+    WindowsAppIncludeInterfaceReplica *connect(int sourceTimeout)
     {
-        if (!openPipe(true) || !pipe->waitForSource()) {
+        if (!openPipe(true) || !pipe->waitForSource(QDeadlineTimer(sourceTimeout, Qt::PreciseTimer))) {
             pipe.reset();
             return nullptr;
         }
@@ -599,7 +599,7 @@ ErrorCode WindowsAppIncludePreparation::reserve(const QString &server, const QSt
             return ErrorCode::AppSplitIncludeUnavailable;
         }
     }
-    auto *service = m_channel->connect();
+    auto *service = m_channel->connect(WindowsAppIncludeProtocol::sourceTimeout);
     if (!service || m_cancelAfterReserve) {
         return ErrorCode::AppSplitIncludeUnavailable;
     }
@@ -784,7 +784,13 @@ struct WindowsAppIncludeProtocol::Session
     ErrorCode reportedError = ErrorCode::NoError;
     QObject callbacks;
 
-    template<typename Result, typename Callback> void watch(QRemoteObjectPendingReply<Result> reply, Callback completed)
+    enum class Request {
+        Normal,
+        Stop
+    };
+
+    template<typename Result, typename Callback>
+    void watch(QRemoteObjectPendingReply<Result> reply, Callback completed, Request request = Request::Normal)
     {
         Q_ASSERT(!pending);
         pending = true;
@@ -801,8 +807,12 @@ struct WindowsAppIncludeProtocol::Session
                                  completed(result);
                              }
                          });
-        QTimer::singleShot(requestTimeout, watcher, [this, watcher] {
+        QTimer::singleShot(requestTimeout, watcher, [this, watcher, request] {
             if (!transportLost && !watcher->isFinished()) {
+                if (request == Request::Stop && transport->ready(false)) {
+                    verifyStop(watcher);
+                    return;
+                }
                 if (!stopConfirmation.requested()) {
                     guardError(ErrorCode::AmneziaServiceConnectionFailed);
                 }
@@ -886,10 +896,13 @@ struct WindowsAppIncludeProtocol::Session
         opening = true;
         transport = std::make_unique<Transport>();
         quint64 connectedInstance = 0;
-        if (transport->attach(usesXray) && transport->include.waitForSource()
-            && (!usesXray || stopConfirmation.requested() || transport->xray.waitForSource())) {
+        const QDeadlineTimer deadline(sourceTimeout, Qt::PreciseTimer);
+        if (transport->attach(usesXray) && transport->include.waitForSource(deadline)
+            && (!usesXray || stopConfirmation.requested() || transport->xray.waitForSource(deadline))) {
             auto answer = transport->include.replica->instanceId();
-            if (answer.waitForFinished(connectionTimeout) && answer.error() == QRemoteObjectPendingCall::NoError
+            const auto remaining = std::min<qint64>(deadline.remainingTime(), connectionTimeout);
+            if (remaining > 0 && answer.waitForFinished(static_cast<int>(remaining)) && !deadline.hasExpired()
+                && answer.error() == QRemoteObjectPendingCall::NoError
                 && transport->ready(usesXray && !stopConfirmation.requested())) {
                 connectedInstance = answer.returnValue();
             }
@@ -1247,6 +1260,32 @@ struct WindowsAppIncludeProtocol::Session
         });
     }
 
+    void verifyStop(QRemoteObjectPendingCallWatcher *stop)
+    {
+        auto *query = new QRemoteObjectPendingCallWatcher(transport->include.replica->currentSession(owner), stop);
+        stopConfirmation.watchVerification(
+                stop, query,
+                [this](auto *answer) {
+                    if (transportLost) {
+                        return;
+                    }
+                    if (answer->error() == QRemoteObjectPendingCall::NoError && transport->ready(false)) {
+                        const auto session = QRemoteObjectPendingReply<WindowsAppIncludeSession>(*answer).returnValue();
+                        if (session.verified() && !session.guarded()) {
+                            pending = false;
+                            finish(true);
+                            return;
+                        }
+                    }
+                    loseTransport();
+                },
+                [this] {
+                    if (!transportLost) {
+                        loseTransport();
+                    }
+                });
+    }
+
     void stopOwned()
     {
         xrayRetry.stop();
@@ -1263,18 +1302,24 @@ struct WindowsAppIncludeProtocol::Session
             return;
         }
         reconnectTimer.stop();
-        watch(transport->include.replica->stop(owner), [this](auto stopped) {
-            if (stopped && *stopped) {
-                finish(true);
-            } else if (!transport->include.ready()) {
-                loseTransport();
-            } else {
-                if (stopConfirmation.repeatedFailure()) {
-                    guardError(ErrorCode::AmneziaServiceConnectionFailed);
-                }
-                reconnectTimer.start();
-            }
-        });
+        watch(
+                transport->include.replica->stop(owner),
+                [this](auto stopped) {
+                    if (owner.isEmpty()) {
+                        return;
+                    }
+                    if (stopped && *stopped) {
+                        finish(true);
+                    } else if (!transport->include.ready()) {
+                        loseTransport();
+                    } else {
+                        if (stopConfirmation.repeatedFailure()) {
+                            guardError(ErrorCode::AmneziaServiceConnectionFailed);
+                        }
+                        reconnectTimer.start();
+                    }
+                },
+                Request::Stop);
     }
 };
 
@@ -1315,7 +1360,7 @@ bool WindowsAppIncludeProtocol::isAvailable()
     }
     QElapsedTimer timer;
     timer.start();
-    if (!waitForCapabilitySource(*session.replica) || !session.ready()) {
+    if (!waitForServiceSource(*session.replica) || !session.ready()) {
         qWarning("Application include capability source unavailable after %lld ms", timer.elapsed());
         return false;
     }

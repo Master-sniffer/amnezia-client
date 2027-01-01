@@ -452,6 +452,9 @@ datagram sizes can change the number of replies.
 With the ON package, the client allows 10 seconds for the capability
 object to appear on a verified service connection. Discovery and the
 reply share an 18-second budget, with at most 15 seconds for the reply.
+Preparation also allows 10 seconds for its service object. At startup
+both service objects and the instance ID share one 10-second deadline.
+The socket and instance ID waits are each limited to 1.5 seconds.
 When connecting in Via VPN, a missing object, an unanswered check or an
 explicit refusal must leave the client disconnected with error 105.
 The Windows desktop test delays publication by 3.4 seconds and also
@@ -1004,7 +1007,9 @@ switch transitions, public uplinks and complete ON/OFF behavior.
   Check cancellation and permanent failures separately. Verify that a
   temporary Running status without stop support never signals readiness.
 - When Via VPN is stopping, a missed 15-second reply triggers a fresh
-  session query. Keep the UI disconnecting until release is confirmed.
+  session query. On a healthy connection accept the original stop reply
+  or a verified release for the same owner. Reconnect if verification
+  fails. Keep the UI disconnecting until release is confirmed.
   An unconfirmed stop must still report 603 after 30 seconds, or earlier
   after repeated explicit failures. A second click must not reset either
   limit. A lost request outside a stop still reports the first timeout.

@@ -58,6 +58,12 @@ public:
 
     virtual bool isConnected() const;
     virtual bool isDisconnected() const;
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+    virtual bool canStartAppInclude() const
+    {
+        return isDisconnected();
+    }
+#endif
 #ifdef Q_OS_WIN
     virtual bool managesTunnelRoutes() const
     {

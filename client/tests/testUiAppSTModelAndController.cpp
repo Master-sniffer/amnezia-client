@@ -232,12 +232,13 @@ private slots:
         QScopedPointer<QRemoteObjectDynamicReplica> replica(node.acquireDynamic(name));
         QVERIFY(replica && !replica->isReplicaValid());
         QTimer::singleShot(3400, Qt::PreciseTimer, &host, [&] { QVERIFY(host.enableRemoting(&source, name)); });
-        QVERIFY(WindowsAppIncludeProtocol::waitForCapabilitySource(*replica));
+        QVERIFY(WindowsAppIncludeProtocol::waitForServiceSource(*replica));
         QVERIFY(replica->isReplicaValid());
+        QVERIFY(!WindowsAppIncludeProtocol::waitForServiceSource(*replica, QDeadlineTimer(0, Qt::PreciseTimer)));
 
         QScopedPointer<QRemoteObjectDynamicReplica> missing(node.acquireDynamic(QStringLiteral("missing")));
         QVERIFY(missing);
-        QVERIFY(!WindowsAppIncludeProtocol::waitForCapabilitySource(*missing));
+        QVERIFY(!WindowsAppIncludeProtocol::waitForServiceSource(*missing));
         QVERIFY(!missing->isReplicaValid());
     }
 #endif

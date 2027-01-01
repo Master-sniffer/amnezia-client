@@ -6,8 +6,10 @@
 #include "windows_app_include_ipc.h"
 #include "windowsappincludeprofile.h"
 
+#include <QFutureWatcher>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QPromise>
 #include <QTest>
 
 namespace
@@ -73,6 +75,53 @@ class TestWindowsAppIncludeAwg : public QObject
     Q_OBJECT
 
 private slots:
+    void verifiesStopOnOriginalTransport_data()
+    {
+        QTest::addColumn<bool>("stopReply");
+        QTest::addColumn<bool>("queryReply");
+        QTest::newRow("late-stop") << true << true;
+        QTest::newRow("verified-release") << false << true;
+        QTest::newRow("missing-replies") << false << false;
+    }
+
+    void verifiesStopOnOriginalTransport()
+    {
+        QFETCH(bool, stopReply);
+        QFETCH(bool, queryReply);
+        int warnings = 0;
+        int verifications = 0;
+        int reconnects = 0;
+        WindowsAppIncludeStop stop(100, [&] { ++warnings; });
+        QPromise<void> release;
+        QPromise<void> session;
+        release.start();
+        session.start();
+        QFutureWatcher<void> request;
+        QFutureWatcher<void> query(&request);
+        request.setFuture(release.future());
+        query.setFuture(session.future());
+        QVERIFY(stop.request());
+        stop.watchVerification(
+                &request, &query,
+                [&](auto *answer) {
+                    QCOMPARE(answer, &query);
+                    ++verifications;
+                    stop.confirmed();
+                },
+                [&] { ++reconnects; });
+        if (stopReply) {
+            release.finish();
+            stop.confirmed();
+        }
+        if (queryReply) {
+            session.finish();
+        }
+        QTest::qWait(250);
+        QCOMPARE(verifications, int(queryReply && !stopReply));
+        QCOMPARE(reconnects, int(!queryReply && !stopReply));
+        QCOMPARE(warnings, int(!queryReply && !stopReply));
+    }
+
     void verifiesSlowStopBeforeWarning()
     {
         int warnings = 0;
