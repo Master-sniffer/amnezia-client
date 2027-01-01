@@ -108,6 +108,28 @@ private slots:
         QVERIFY(startup.routingStarted());
     }
 
+    void onlyWintunDeviceQueryTimeoutCanRetry()
+    {
+        WindowsXrayStartup startup;
+        const QByteArray diagnostic =
+                "Wintun: Timed out waiting for device query: The wait operation timed out (0x00000102)";
+        for (qsizetype split = 0; split <= diagnostic.size(); ++split) {
+            startup.beginHelper();
+            QVERIFY(!startup.observe(diagnostic.left(split)));
+            QVERIFY(!startup.observe(diagnostic.mid(split)));
+            QVERIFY(startup.deviceNotReady(1, QProcess::NormalExit));
+            QVERIFY(!startup.deviceNotReady(1, QProcess::CrashExit));
+            QVERIFY(!startup.deviceNotReady(0, QProcess::NormalExit));
+        }
+
+        startup.beginHelper();
+        QVERIFY(!startup.observe("SOCKS5: The wait operation timed out (0x00000102)"));
+        QVERIFY(!startup.deviceNotReady(1, QProcess::NormalExit));
+        QVERIFY(startup.observe("[STACK] tun://tun2 <-> socks5://"));
+        QVERIFY(!startup.observe(diagnostic));
+        QVERIFY(!startup.deviceNotReady(1, QProcess::NormalExit));
+    }
+
     void retryRejectsReplacedOrPartiallyConfiguredOwners()
     {
         using namespace XrayIpv6RoutePolicy;

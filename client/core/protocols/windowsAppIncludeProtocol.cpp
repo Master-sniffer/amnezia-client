@@ -1,5 +1,6 @@
 #include "windowsAppIncludeProtocol.h"
 #include "platforms/windows/windowsAppIncludeRoute.h"
+#include "windowsAppIncludeStop.h"
 #include "windowsXrayPeer.h"
 
 #include "core/models/protocols/xrayProtocolConfig.h"
@@ -53,14 +54,19 @@ namespace
 
     constexpr int connectionTimeout = 1500;
     constexpr int reconnectInterval = 2000;
-    constexpr int stopWarningThreshold = 5;
     constexpr int requestTimeout = 15000;
     constexpr int capabilityTimeout = 18000;
     constexpr int maxXrayProfileSize = 1024 * 1024;
 
+#ifdef AMNEZIA_BUILD_TESTS
+    wchar_t preparationCredentialName[] = L"AmneziaVPN-Test/WindowsAppInclude/Preparation.v1";
+    wchar_t sessionCredentialName[] = L"AmneziaVPN-Test/WindowsAppInclude/Session.v1";
+    wchar_t pendingStopCredentialName[] = L"AmneziaVPN-Test/WindowsAppInclude/PendingStop.v1";
+#else
     wchar_t preparationCredentialName[] = L"AmneziaVPN/WindowsAppInclude/Preparation.v1";
     wchar_t sessionCredentialName[] = L"AmneziaVPN/WindowsAppInclude/Session.v1";
     wchar_t pendingStopCredentialName[] = L"AmneziaVPN/WindowsAppInclude/PendingStop.v1";
+#endif
     constexpr qsizetype ownerSize = 16;
     constexpr qsizetype preparationSize = ownerSize + 32;
 
@@ -735,7 +741,7 @@ struct WindowsAppIncludeProtocol::Session
         xrayRetry.setInterval(reconnectInterval);
         xrayRetry.setSingleShot(true);
         QObject::connect(&xrayRetry, &QTimer::timeout, &callbacks, [this] {
-            if (stopRequested || transportLost || generation == 0) {
+            if (stopConfirmation.requested() || transportLost || generation == 0) {
                 return;
             }
             if (pending || opening || hostLookup >= 0) {
@@ -769,12 +775,12 @@ struct WindowsAppIncludeProtocol::Session
     bool resuming = false;
     quint64 stateRevision = 0;
     int hostLookup = -1;
-    int stopRetries = 0;
     bool opening = false;
     bool pending = false;
     bool transportLost = false;
     bool recovering = false;
-    bool stopRequested = false;
+    WindowsAppIncludeStop stopConfirmation { requestTimeout,
+                                             [this] { guardError(ErrorCode::AmneziaServiceConnectionFailed); } };
     ErrorCode reportedError = ErrorCode::NoError;
     QObject callbacks;
 
@@ -797,7 +803,9 @@ struct WindowsAppIncludeProtocol::Session
                          });
         QTimer::singleShot(requestTimeout, watcher, [this, watcher] {
             if (!transportLost && !watcher->isFinished()) {
-                guardError(ErrorCode::AmneziaServiceConnectionFailed);
+                if (!stopConfirmation.requested()) {
+                    guardError(ErrorCode::AmneziaServiceConnectionFailed);
+                }
                 loseTransport();
             }
         });
@@ -807,6 +815,7 @@ struct WindowsAppIncludeProtocol::Session
     {
         xrayRetry.stop();
         reconnectTimer.stop();
+        stopConfirmation.confirmed();
         generation = 0;
         if (released && !forgetSession(owner)) {
             qWarning("Application include could not clear a completed session");
@@ -819,7 +828,7 @@ struct WindowsAppIncludeProtocol::Session
 
     void reject(ErrorCode error)
     {
-        if (!stopRequested) {
+        if (!stopConfirmation.requested()) {
             protocol.setLastError(error);
             emit protocol.protocolError(error);
         }
@@ -828,8 +837,9 @@ struct WindowsAppIncludeProtocol::Session
 
     void guardError(ErrorCode error)
     {
-        protocol.setConnectionState(stopRequested ? Vpn::Disconnecting : Vpn::Reconnecting);
-        if (!stopRequested && !transportLost && generation != 0 && protocol.m_container == DockerContainer::Xray
+        protocol.setConnectionState(stopConfirmation.requested() ? Vpn::Disconnecting : Vpn::Reconnecting);
+        if (!stopConfirmation.requested() && !transportLost && generation != 0
+            && protocol.m_container == DockerContainer::Xray
             && (error == ErrorCode::AppSplitIncludeUnavailable || error == ErrorCode::AppSplitIncludePeerUnavailable
                 || error == ErrorCode::AppSplitIncludeXrayUnverified || error == ErrorCode::XrayExecutableCrashed)) {
             xrayRetry.start();
@@ -842,7 +852,7 @@ struct WindowsAppIncludeProtocol::Session
 
     void updateState(quint64 remoteGeneration, int state)
     {
-        if (generation == 0 || remoteGeneration != generation || stopRequested || transportLost) {
+        if (generation == 0 || remoteGeneration != generation || stopConfirmation.requested() || transportLost) {
             return;
         }
         ++stateRevision;
@@ -877,10 +887,10 @@ struct WindowsAppIncludeProtocol::Session
         transport = std::make_unique<Transport>();
         quint64 connectedInstance = 0;
         if (transport->attach(usesXray) && transport->include.waitForSource()
-            && (!usesXray || stopRequested || transport->xray.waitForSource())) {
+            && (!usesXray || stopConfirmation.requested() || transport->xray.waitForSource())) {
             auto answer = transport->include.replica->instanceId();
             if (answer.waitForFinished(connectionTimeout) && answer.error() == QRemoteObjectPendingCall::NoError
-                && transport->ready(usesXray && !stopRequested)) {
+                && transport->ready(usesXray && !stopConfirmation.requested())) {
                 connectedInstance = answer.returnValue();
             }
         }
@@ -912,7 +922,7 @@ struct WindowsAppIncludeProtocol::Session
         transportLost = true;
         xrayRetry.stop();
         cancelHostLookup();
-        protocol.setConnectionState(stopRequested ? Vpn::Disconnecting : Vpn::Reconnecting);
+        protocol.setConnectionState(stopConfirmation.requested() ? Vpn::Disconnecting : Vpn::Reconnecting);
         reconnectTimer.start();
     }
 
@@ -925,7 +935,7 @@ struct WindowsAppIncludeProtocol::Session
         transportLost = true;
         xrayRetry.stop();
         cancelHostLookup();
-        const bool usesXray = protocol.m_container == DockerContainer::Xray && !stopRequested;
+        const bool usesXray = protocol.m_container == DockerContainer::Xray && !stopConfirmation.requested();
         transport = std::make_unique<Transport>();
         if (!transport->attach(usesXray)) {
             transport.reset();
@@ -936,13 +946,13 @@ struct WindowsAppIncludeProtocol::Session
         observeTransport();
         auto &replies = transport->replies;
         const auto resume = [this, usesXray] {
-            if (!opening || !transport->ready(usesXray && !stopRequested)) {
+            if (!opening || !transport->ready(usesXray && !stopConfirmation.requested())) {
                 return;
             }
             opening = false;
             transportLost = false;
             watch(transport->include.replica->currentSession(owner), [this, usesXray](auto session) {
-                if (!session || !session->verified() || !transport->ready(usesXray && !stopRequested)) {
+                if (!session || !session->verified() || !transport->ready(usesXray && !stopConfirmation.requested())) {
                     loseTransport();
                     return;
                 }
@@ -964,13 +974,13 @@ struct WindowsAppIncludeProtocol::Session
 
     void resumeSession(const WindowsAppIncludeSession &session)
     {
-        if (!session.guarded() && (stopRequested || resuming)) {
+        if (!session.guarded() && (stopConfirmation.requested() || resuming)) {
             protocol.setConnectionState(Vpn::Disconnecting);
             finish(true);
             return;
         }
         resuming = false;
-        if (stopRequested) {
+        if (stopConfirmation.requested()) {
             stopOwned();
             return;
         }
@@ -1008,7 +1018,7 @@ struct WindowsAppIncludeProtocol::Session
 
     void startRejected(ErrorCode error)
     {
-        if (stopRequested) {
+        if (stopConfirmation.requested()) {
             stopOwned();
         } else if (!recovering) {
             reject(error);
@@ -1031,7 +1041,7 @@ struct WindowsAppIncludeProtocol::Session
     {
         if (!transport->include.ready()) {
             loseTransport();
-        } else if (stopRequested) {
+        } else if (stopConfirmation.requested()) {
             stopOwned();
         } else {
             recovering = false;
@@ -1052,7 +1062,7 @@ struct WindowsAppIncludeProtocol::Session
         generation = result->generation();
         xrayRetry.stop();
         recovering = false;
-        if (stopRequested) {
+        if (stopConfirmation.requested()) {
             stopOwned();
             return false;
         }
@@ -1067,7 +1077,7 @@ struct WindowsAppIncludeProtocol::Session
         }
         const auto revision = stateRevision;
         watch(transport->include.replica->status(generation), [this, revision](auto state) {
-            if (stopRequested) {
+            if (stopConfirmation.requested()) {
                 stopOwned();
             } else if (revision == stateRevision) {
                 if (state) {
@@ -1170,7 +1180,7 @@ struct WindowsAppIncludeProtocol::Session
         }
         auto reply = transport->xray.replica->xrayStartOwned(QString::fromUtf8(config));
         watch(reply, [this](auto token) {
-            if (stopRequested) {
+            if (stopConfirmation.requested()) {
                 stopOwned();
             } else if (!transport->include.ready()) {
                 loseTransport();
@@ -1204,7 +1214,7 @@ struct WindowsAppIncludeProtocol::Session
                              if (transportLost || generation != expected) {
                                  return;
                              }
-                             if (stopRequested) {
+                             if (stopConfirmation.requested()) {
                                  stopOwned();
                              } else if (!transport->include.ready() || !transport->xray.ready()) {
                                  loseTransport();
@@ -1227,7 +1237,7 @@ struct WindowsAppIncludeProtocol::Session
                                                             socks.username, socks.password, peerAddress);
         socks = {};
         watch(reply, [this](auto attached) {
-            if (stopRequested) {
+            if (stopConfirmation.requested()) {
                 stopOwned();
             } else if (attached && *attached) {
                 checkStatus();
@@ -1259,9 +1269,7 @@ struct WindowsAppIncludeProtocol::Session
             } else if (!transport->include.ready()) {
                 loseTransport();
             } else {
-                if (stopRetries < stopWarningThreshold) {
-                    ++stopRetries;
-                } else {
+                if (stopConfirmation.repeatedFailure()) {
                     guardError(ErrorCode::AmneziaServiceConnectionFailed);
                 }
                 reconnectTimer.start();
@@ -1282,7 +1290,8 @@ WindowsAppIncludeProtocol::WindowsAppIncludeProtocol(const QJsonObject &configur
 
 WindowsAppIncludeProtocol::~WindowsAppIncludeProtocol()
 {
-    if (m_session->stopRequested && m_session->owner.size() == ownerSize && !pendingStop.write(m_session->owner)) {
+    if (m_session->stopConfirmation.requested() && m_session->owner.size() == ownerSize
+        && !pendingStop.write(m_session->owner)) {
         qWarning("Application include could not save the pending stop request");
     }
 }
@@ -1349,7 +1358,7 @@ ErrorCode WindowsAppIncludeProtocol::start()
     }
 
     const auto instance = m_session->openTransport(usesXray);
-    if (m_session->stopRequested) {
+    if (m_session->stopConfirmation.requested()) {
         m_session->stopOwned();
         return ErrorCode::NoError;
     }
@@ -1358,7 +1367,7 @@ ErrorCode WindowsAppIncludeProtocol::start()
     }
 
     setConnectionState(Vpn::Connecting);
-    if (m_session->stopRequested) {
+    if (m_session->stopConfirmation.requested()) {
         return ErrorCode::NoError;
     }
     if (xray) {
@@ -1381,11 +1390,9 @@ void WindowsAppIncludeProtocol::stop()
     if (isDisconnected()) {
         return;
     }
-    if (!m_session->stopRequested && !pendingStop.write(m_session->owner)) {
+    if (m_session->stopConfirmation.request() && !pendingStop.write(m_session->owner)) {
         qWarning("Application include could not record the stop request");
     }
-    m_session->stopRequested = true;
-    m_session->stopRetries = 0;
     setConnectionState(Vpn::Disconnecting);
     m_session->stopOwned();
 }

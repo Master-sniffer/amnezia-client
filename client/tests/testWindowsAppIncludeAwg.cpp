@@ -1,5 +1,6 @@
 #include "core/models/protocols/awgProtocolConfig.h"
 #include "core/protocols/protocolUtils.h"
+#include "core/protocols/windowsAppIncludeStop.h"
 #include "core/utils/constants/configKeys.h"
 #include "platforms/windows/daemon/windowstunnelstartup.h"
 #include "windows_app_include_ipc.h"
@@ -51,6 +52,8 @@ namespace
             lastConfig[configKey::clientId] = "test-client"_L1;
             lastConfig[configKey::cascadeEndpoint] = "192.0.2.2"_L1;
             lastConfig[configKey::cascadePort] = "40226"_L1;
+        } else if (source == "Free"_L1) {
+            lastConfig[configKey::allowedIps] = QJsonArray { "192.0.2.0/24"_L1 };
         } else if (source == "Premium"_L1) {
             lastConfig[configKey::persistentKeepAlive] = "25-35"_L1;
             lastConfig[configKey::rekeyAfterTime] = "75-85"_L1;
@@ -70,6 +73,36 @@ class TestWindowsAppIncludeAwg : public QObject
     Q_OBJECT
 
 private slots:
+    void verifiesSlowStopBeforeWarning()
+    {
+        int warnings = 0;
+        WindowsAppIncludeStop stop(50, [&] { ++warnings; });
+        QVERIFY(!stop.requested());
+        QVERIFY(stop.request());
+        QVERIFY(stop.requested());
+        QTest::qWait(55);
+        QCOMPARE(warnings, 0);
+        stop.confirmed();
+        QTest::qWait(60);
+        QCOMPARE(warnings, 0);
+    }
+
+    void warnsOnUnconfirmedStop()
+    {
+        int warnings = 0;
+        WindowsAppIncludeStop stop(25, [&] { ++warnings; });
+        QVERIFY(stop.request());
+        QVERIFY(!stop.request());
+        QTRY_COMPARE_WITH_TIMEOUT(warnings, 1, 1000);
+        QVERIFY(!stop.request());
+        QTest::qWait(70);
+        QCOMPARE(warnings, 1);
+        for (int i = 0; i < 5; ++i) {
+            QVERIFY(!stop.repeatedFailure());
+        }
+        QVERIFY(stop.repeatedFailure());
+    }
+
     void retriesUnavailableWintunOnce()
     {
         using namespace WindowsTunnelStartup;
@@ -185,6 +218,7 @@ private slots:
         QTest::addColumn<int>("listenPort");
         QTest::newRow("native") << u"Native"_s << u"192.0.2.1"_s << 40223 << 40224;
         QTest::newRow("self-hosted") << u"SelfHosted"_s << u"192.0.2.2"_s << 40226 << 40224;
+        QTest::newRow("free") << u"Free"_s << u"192.0.2.1"_s << 40223 << 0;
         QTest::newRow("premium") << u"Premium"_s << u"192.0.2.1"_s << 40223 << 0;
     }
 
@@ -209,7 +243,8 @@ private slots:
         QCOMPARE(profile->endpoint.value("listen_port"_L1).toInt(), listenPort);
         QCOMPARE(profile->endpoint.value("jc"_L1).toInt(), 4);
         QCOMPARE(profile->endpoint.value("mtu"_L1).toInt(), 1320);
-        QVERIFY(profile->usesTunnelIpv6);
+        QCOMPARE(profile->usesTunnelIpv6, source != "Free"_L1);
+        QCOMPARE(profile->peer.value("allowed_ips"_L1).toArray(), typed.value(configKey::allowedIps).toArray());
         QVERIFY(!profile->endpoint.contains(configKey::clientId));
         QVERIFY(!profile->endpoint.contains(configKey::clientPubKey));
         if (source == "Premium"_L1) {
@@ -252,5 +287,5 @@ private slots:
     }
 };
 
-QTEST_APPLESS_MAIN(TestWindowsAppIncludeAwg)
+QTEST_GUILESS_MAIN(TestWindowsAppIncludeAwg)
 #include "testWindowsAppIncludeAwg.moc"

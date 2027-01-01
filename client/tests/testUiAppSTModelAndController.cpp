@@ -237,6 +237,42 @@ private slots:
         QCOMPARE(excluded.first().appPath, excludedPath);
     }
 
+#ifdef AMNEZIA_WINDOWS_APP_INCLUDE
+    void testWindowsIncludeConflicts()
+    {
+        auto *settings = m_coreController->m_appSettingsRepository;
+        settings->setAppsSplitTunnelingEnabled(true);
+        settings->setAppsRouteMode(AppsRouteMode::VpnOnlyForwardApps);
+        settings->setVpnApps(AppsRouteMode::VpnOnlyForwardApps,
+                             { { QStringLiteral("Probe"),
+                                 {},
+                                 QCoreApplication::applicationFilePath() } });
+
+        VpnConnection connection(m_coreController->m_serversRepository, settings);
+        ConnectionController controller(m_coreController->m_serversRepository, settings, &connection);
+        const QString server = QStringLiteral("test-profile");
+        settings->setSitesSplitTunnelingEnabled(true);
+        QCOMPARE(controller.guardSelectedApps(server), ErrorCode::AppSplitIncludeConflictingSettings);
+        settings->setSitesSplitTunnelingEnabled(false);
+        settings->setStrictKillSwitchEnabled(true);
+        QCOMPARE(controller.guardSelectedApps(server), ErrorCode::AppSplitIncludeConflictingSettings);
+        QVERIFY(!controller.hasPreparedApps());
+        settings->setAppsRouteMode(AppsRouteMode::VpnAllExceptApps);
+        QCOMPARE(controller.guardSelectedApps(server), ErrorCode::NoError);
+        QVERIFY(!controller.hasPreparedApps());
+    }
+
+    void testWindowsIncludeSupportedProtocols()
+    {
+        QVERIFY(WindowsAppIncludeProtocol::supports(DockerContainer::Awg));
+        QVERIFY(WindowsAppIncludeProtocol::supports(DockerContainer::Awg2));
+        QVERIFY(WindowsAppIncludeProtocol::supports(DockerContainer::Xray));
+        QVERIFY(!WindowsAppIncludeProtocol::supports(DockerContainer::WireGuard));
+        QVERIFY(!WindowsAppIncludeProtocol::supports(DockerContainer::OpenVpn));
+        QVERIFY(!WindowsAppIncludeProtocol::supports(DockerContainer::None));
+    }
+#endif
+
     void testWindowsRejectsIncludeBeforeStarting_data()
     {
         QTest::addColumn<bool>("appsSelected");

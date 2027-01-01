@@ -60,6 +60,10 @@ target_link_libraries(test_common PUBLIC
 
 target_compile_definitions(test_common PUBLIC AMNEZIA_BUILD_TESTS)
 
+if(AMNEZIA_WINDOWS_APP_INCLUDE)
+    amnezia_target_app_include(test_common PUBLIC)
+endif()
+
 if(WIN32)
     target_compile_definitions(test_common PRIVATE MZ_WINDOWS)
 endif()

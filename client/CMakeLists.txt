@@ -77,14 +77,21 @@ if(WIN32 OR (APPLE AND NOT IOS AND NOT MACOS_NE) OR (LINUX AND NOT ANDROID))
     qt_add_repc_replicas(${PROJECT} ${CMAKE_CURRENT_LIST_DIR}/../ipc/ipc_process_interface.rep)
 endif()
 
-if(AMNEZIA_WINDOWS_APP_INCLUDE)
-    target_compile_definitions(${PROJECT} PRIVATE AMNEZIA_WINDOWS_APP_INCLUDE)
-    target_link_libraries(${PROJECT} PRIVATE Advapi32)
-    target_sources(${PROJECT} PRIVATE
-        core/protocols/windowsAppIncludeProtocol.cpp core/protocols/windowsAppIncludeProtocol.h
-        ../ipc/windows_app_include_ipc.cpp ../ipc/windows_app_include_ipc.h
+function(amnezia_target_app_include target scope)
+    set(client "${CMAKE_CURRENT_FUNCTION_LIST_DIR}")
+    target_compile_definitions(${target} ${scope} AMNEZIA_WINDOWS_APP_INCLUDE)
+    target_link_libraries(${target} PRIVATE Advapi32)
+    target_sources(${target} PRIVATE
+        "${client}/core/protocols/windowsAppIncludeProtocol.cpp"
+        "${client}/core/protocols/windowsAppIncludeProtocol.h"
+        "${client}/../ipc/windows_app_include_ipc.cpp"
+        "${client}/../ipc/windows_app_include_ipc.h"
     )
-    qt_add_repc_replicas(${PROJECT} ${CMAKE_CURRENT_LIST_DIR}/../ipc/windows_app_include_interface.rep)
+    qt_add_repc_replicas(${target} "${client}/../ipc/windows_app_include_interface.rep")
+endfunction()
+
+if(AMNEZIA_WINDOWS_APP_INCLUDE)
+    amnezia_target_app_include(${PROJECT} PRIVATE)
 elseif(WIN32)
     set_property(TARGET ${PROJECT} PROPERTY AUTOGEN_BUILD_DIR "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT}_autogen_no_include")
 endif()

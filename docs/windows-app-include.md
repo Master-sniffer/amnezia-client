@@ -30,6 +30,38 @@ between MSI packages only.
    Measure existing sockets separately, including any that stay open after
    closing an application's window.
 
+## Driver signing and profile limits
+
+[Upstream proposal #2598](https://github.com/amnezia-vpn/amnezia-client/pull/2598)
+required a new Mullvad-derived kernel driver and interface. On June 25,
+2026 a project collaborator [reported that the team could not sign the driver](https://github.com/amnezia-vpn/amnezia-client/pull/2598#issuecomment-4797103828).
+That explains a blocker for that proposal. It does not establish the
+team's position on other implementations.
+
+This branch keeps the [Mullvad package](../recipes/win-split-tunnel/conanfile.py)
+and [Wintun](../recipes/wintun/conanfile.py) from upstream. Via VPN uses a
+separate signed [Proton WFP callout](../recipes/proton-wfp-callout/conandata.yml)
+and user-mode filters. The build pins the vendor revision, file hashes,
+INF line endings and notices. Compare these with the staged files and verify
+the catalog against both SYS and INF with SignTool under kernel policy.
+Test with normal Windows signature enforcement. Driver validation does
+not sign the client or installer, grant release approval or guarantee
+compatibility with a machine's application control policy.
+
+| Boundary | Required behavior |
+| --- | --- |
+| Windows x64 ON | The service must confirm the capability. Reject a missing helper, mismatched driver or unavailable service. |
+| OFF, including upgrades | No Include helper, callout bundle or Include pipe. A vendor driver already in the Windows driver store may remain. Check the inventory before and after. |
+| [App selection](../ipc/windows_app_include_ipc.h) | Require 1–256 paths. Each must resolve to a local executable. Reject embedded NULs and paths of 32,768 UTF-16 code units or more. Check the network process separately from its launcher. |
+| [Connection policy](../client/core/controllers/connectionController.cpp) | Reject Via VPN with site split tunneling or Strict Kill Switch. Keep Directly and Via VPN lists independent. Preserve legacy subscription rejections. |
+| [Supported containers](../client/core/protocols/windowsAppIncludeProtocol.cpp) | Via VPN accepts Awg, Awg2 and compatible Xray profiles. Reject unsupported containers and configurations before opening a normal tunnel. |
+| [AWG profile](../service/server/windowsappincludeprofile.cpp) | Retain the peer's AllowedIPs. Require IPv4 in the local and allowed prefixes. Enable tunnel IPv6 only if both supply it. Check MTU 576–1984 for IPv4 and 1280–1984 with IPv6. Reject unknown fields and oversized profiles. |
+| [Xray profile](../client/core/protocols/windowsAppIncludeProtocol.cpp) | Check the single loopback SOCKS inbound, VLESS outbound, single peer and routing rules. Reject incompatible binds, proxy chains and external TLS files. |
+| Live traffic | Test new connections on both families with a separate receiver. Account for existing sockets, DNS Client traffic, unavailable uplinks and peer changes separately. |
+
+A synthetic import or profile conversion checks local behavior. Test actual
+Free and Premium server responses only with authorized test accounts.
+
 ## Directly on current Windows x64 builds
 
 With a nonempty Directly list, a Program Files installation uses the
@@ -931,8 +963,11 @@ with the service's `WindowsDirect::Session` code. The test verifies the
 client hash and runs it in a temporary LocalSystem service on a disposable
 runner. The installed `tun2socks.exe` owns the primary Wintun adapter.
 The test checks the PID of the pipe server and the owner of UDP sockets
-on a second adapter. At MTU 1280 the selected executable must reach the
-local UDP and HTTP/3 receivers in both address orders. A different
+on a second adapter. At MTU 1280 the selected executable must first
+complete three pairs of concurrent IPv4 and IPv6 HTTP/3 requests on fresh
+dual-stack sockets without UDP warmup. Each request has five seconds.
+Check the receiver counts and request IDs. Then test the local UDP and
+HTTP/3 receivers in both address orders. A different
 executable must use the local SOCKS5 echo server. The selected executable
 must also use SOCKS5 before activation and after the stop acknowledgement.
 The next probe runs the installed `AmneziaVPN-service.exe tunneldaemon`
@@ -968,6 +1003,11 @@ switch transitions, public uplinks and complete ON/OFF behavior.
   may trigger one retry while at least half the 90-second budget remains.
   Check cancellation and permanent failures separately. Verify that a
   temporary Running status without stop support never signals readiness.
+- When Via VPN is stopping, a missed 15-second reply triggers a fresh
+  session query. Keep the UI disconnecting until release is confirmed.
+  An unconfirmed stop must still report 603 after 30 seconds, or earlier
+  after repeated explicit failures. A second click must not reset either
+  limit. A lost request outside a stop still reports the first timeout.
 - Queue a disconnect before the helper exits, then process it after
   disconnection or error 804. Verify that the GUI leaves the spinner,
   preserves any error and waits for a pending stop to finish. Reconnect

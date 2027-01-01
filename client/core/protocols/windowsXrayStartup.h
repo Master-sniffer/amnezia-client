@@ -24,7 +24,8 @@ public:
             m_routingStarted = true;
             return true;
         }
-        m_deviceNotReady |= text.contains("device is not ready") || text.contains("0x000010df");
+        m_deviceNotReady |= text.contains("device is not ready") || text.contains("0x000010df")
+                || text.contains("timed out waiting for device query");
         m_tail = text.right(64);
         return false;
     }
