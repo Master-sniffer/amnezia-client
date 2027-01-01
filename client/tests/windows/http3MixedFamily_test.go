@@ -13,6 +13,22 @@ func TestHTTP3MixedFamily(t *testing.T) {
 	certificate, roots := http3probe.TLS(t, netip.MustParseAddr("127.0.0.1"), netip.IPv6Loopback())
 	v4 := http3probe.Loopback(t, "udp4", certificate)
 	v6 := http3probe.Loopback(t, "udp6", certificate)
+	t.Run("FirstRequests", func(t *testing.T) {
+		for range 3 {
+			conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv6unspecified})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { conn.Close() })
+			port := conn.LocalAddr().(*net.UDPAddr).AddrPort().Port()
+			client, closeClient := http3probe.Client(conn, roots, true)
+			got := http3probe.Concurrent(t, client, [2]netip.AddrPort{v4, v6})
+			closeClient()
+			if got != [2]uint16{port, port} {
+				t.Fatalf("concurrent HTTP/3 ports=%v, want %d for both", got, port)
+			}
+		}
+	})
 	t.Run("IPv4MappedThenIPv6", func(t *testing.T) {
 		checkHTTP3Sequence(t, roots, v4, v6)
 	})

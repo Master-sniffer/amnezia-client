@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"os"
 	"strconv"
+	"sync"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -23,33 +24,25 @@ func init() {
 	}
 }
 
-func extendedTable(proc *windows.LazyProc, family, class, rowSize uint32) ([]byte, bool) {
-	if err := proc.Find(); err != nil {
-		return nil, false
-	}
-	var size uint32
-	var buffer []byte
+var ownerTableBuffers = sync.Pool{New: func() any { return new([64 << 10]byte) }}
+
+func extendedTable(buffer []byte, rowSize uint32, query func([]byte, *uint32) uintptr) ([]byte, bool) {
 	for attempt := 0; attempt < 4; attempt++ {
-		var pointer unsafe.Pointer
-		if len(buffer) != 0 {
-			pointer = unsafe.Pointer(&buffer[0])
-		}
-		status, _, _ := proc.Call(uintptr(pointer), uintptr(unsafe.Pointer(&size)), 0, uintptr(family), uintptr(class), 0)
+		size := uint32(len(buffer))
+		clear(buffer)
+		status := query(buffer, &size)
 		if status == uintptr(windows.ERROR_INSUFFICIENT_BUFFER) {
-			if size < 8 || size > 64<<20 {
+			if size <= uint32(len(buffer)) || size > 64<<20 {
 				return nil, false
 			}
 			buffer = make([]byte, size)
 			continue
 		}
-		if status != 0 {
-			return nil, false
-		}
-		if len(buffer) < 8 {
+		if status != 0 || size < 8 || size > uint32(len(buffer)) {
 			return nil, false
 		}
 		count := binary.LittleEndian.Uint32(buffer)
-		if count > uint32(len(buffer)-8)/rowSize {
+		if count > (size-8)/rowSize {
 			return nil, false
 		}
 		return buffer[8 : 8+count*rowSize], true
@@ -70,6 +63,8 @@ func endpoint(data []byte, v6 bool) netip.AddrPort {
 }
 
 func readOwnerRows(flow Flow) ([]ownerRow, bool) {
+	scratch := ownerTableBuffers.Get().(*[64 << 10]byte)
+	defer ownerTableBuffers.Put(scratch)
 	var rows []ownerRow
 	for _, family := range []uint32{windows.AF_INET, windows.AF_INET6} {
 		v6 := family == windows.AF_INET6
@@ -86,12 +81,28 @@ func readOwnerRows(flow Flow) ([]ownerRow, bool) {
 				rowSize = 192
 			}
 		}
-		data, ok := extendedTable(proc, family, class, rowSize)
+		if proc.Find() != nil {
+			return nil, false
+		}
+		data, ok := extendedTable(scratch[:], rowSize, func(buffer []byte, size *uint32) uintptr {
+			status, _, _ := proc.Call(uintptr(unsafe.Pointer(&buffer[0])), uintptr(unsafe.Pointer(size)), 0, uintptr(family), uintptr(class), 0)
+			return status
+		})
 		if !ok {
 			return nil, false
 		}
+		portOffset := 4
+		if v6 {
+			portOffset = 20
+		} else if flow.Protocol == ownerTCP {
+			portOffset = 8
+		}
 		for len(data) != 0 {
 			item := data[:rowSize]
+			data = data[rowSize:]
+			if binary.BigEndian.Uint16(item[portOffset:]) != flow.Source.Port() {
+				continue
+			}
 			entry := ownerRow{}
 			switch {
 			case flow.Protocol == ownerUDP && v6:
@@ -111,10 +122,7 @@ func readOwnerRows(flow Flow) ([]ownerRow, bool) {
 				entry.state = binary.LittleEndian.Uint32(item)
 				entry.owner = socketOwner{binary.LittleEndian.Uint32(item[20:]), binary.LittleEndian.Uint64(item[24:])}
 			}
-			if entry.local.Port() == flow.Source.Port() {
-				rows = append(rows, entry)
-			}
-			data = data[rowSize:]
+			rows = append(rows, entry)
 		}
 	}
 	return rows, true

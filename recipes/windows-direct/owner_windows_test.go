@@ -3,6 +3,7 @@ package direct
 import (
 	"bufio"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"net"
@@ -16,6 +17,68 @@ import (
 
 	"golang.org/x/sys/windows"
 )
+
+func TestWindowsOwnerTableRefresh(t *testing.T) {
+	const row = 160
+	buffer := make([]byte, 8+2*row)
+	calls := 0
+	for generation := byte(1); generation <= 2; generation++ {
+		data, ok := extendedTable(buffer, row, func(b []byte, size *uint32) uintptr {
+			calls++
+			if int(*size) != len(buffer) || b[8] != 0 {
+				t.Fatal("owner table did not start from fresh storage")
+			}
+			binary.LittleEndian.PutUint32(b, 1)
+			b[8] = generation
+			return 0
+		})
+		if !ok || len(data) != row || data[0] != generation || calls != int(generation) {
+			t.Fatal("expected one fresh owner table query")
+		}
+	}
+	calls = 0
+	data, ok := extendedTable(buffer, row, func(b []byte, size *uint32) uintptr {
+		calls++
+		if *size < 8+3*row {
+			*size = 8 + 3*row
+			return uintptr(windows.ERROR_INSUFFICIENT_BUFFER)
+		}
+		binary.LittleEndian.PutUint32(b, 3)
+		return 0
+	})
+	if !ok || len(data) != 3*row || calls != 2 {
+		t.Fatal("owner table did not grow")
+	}
+}
+
+func TestWindowsOwnerTableRejectsInvalidReplies(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		size, count uint32
+		status      uintptr
+	}{
+		{"truncated", 8, 1, 0},
+		{"oversized", 4097, 1, 0},
+		{"header", 7, 0, 0},
+		{"overflow", 4096, ^uint32(0), 0},
+		{"unavailable", 4096, 1, uintptr(windows.ERROR_ACCESS_DENIED)},
+		{"no progress", 4096, 1, uintptr(windows.ERROR_INSUFFICIENT_BUFFER)},
+		{"allocation limit", 64<<20 + 1, 1, uintptr(windows.ERROR_INSUFFICIENT_BUFFER)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			data, ok := extendedTable(make([]byte, 4096), 160, func(b []byte, size *uint32) uintptr {
+				calls++
+				binary.LittleEndian.PutUint32(b, tc.count)
+				*size = tc.size
+				return tc.status
+			})
+			if ok || data != nil || calls != 1 {
+				t.Fatal("invalid owner table was accepted or retried")
+			}
+		})
+	}
+}
 
 func TestWindowsOwnerUDPTables(t *testing.T) {
 	pid := uint32(os.Getpid())

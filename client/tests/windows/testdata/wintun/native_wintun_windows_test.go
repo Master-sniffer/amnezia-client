@@ -37,7 +37,10 @@ const (
 	nativeBoth byte = iota + 1
 	nativeNeither
 	nativeIPv4Only
+	nativeColdHTTP3
 )
+
+const coldRounds = 3
 
 func nativePS(action, name string, index uint32, extraEnv ...string) ([]byte, error) {
 	timeout := time.Minute
@@ -471,7 +474,7 @@ func TestNativeWintunUDPChild(t *testing.T) {
 		t.Fatal("invalid parent authorization")
 	}
 	mode := start[0]
-	if mode != nativeBoth && !(mode == nativeNeither && len(start) == 1) && !(mode == nativeIPv4Only && len(start) > 1) {
+	if mode != nativeBoth && !(mode == nativeNeither && len(start) == 1) && !((mode == nativeIPv4Only || mode == nativeColdHTTP3) && len(start) > 1) {
 		t.Fatal("invalid parent authorization")
 	}
 	var roots *x509.CertPool
@@ -482,6 +485,12 @@ func TestNativeWintunUDPChild(t *testing.T) {
 		}
 		roots = x509.NewCertPool()
 		roots.AddCert(certificate)
+	}
+	if mode == nativeColdHTTP3 {
+		for round := range coldRounds {
+			nativeSequence(t, uint32(index), round, roots, mode)
+		}
+		return
 	}
 	if mode == nativeNeither {
 		nativeSequence(t, uint32(index), 0, nil, mode)
@@ -523,6 +532,15 @@ func nativeSequence(t *testing.T, index uint32, sequence int, roots *x509.CertPo
 	}
 	if socketErr != nil {
 		t.Fatal(socketErr)
+	}
+	if mode == nativeColdHTTP3 {
+		client, closeClient := http3probe.Client(conn, roots, true)
+		defer closeClient()
+		http3probe.Concurrent(t, client, [2]netip.AddrPort{
+			netip.AddrPortFrom(nativeTargets[0], nativeHTTP3Port),
+			netip.AddrPortFrom(nativeTargets[1], nativeHTTP3Port),
+		})
+		return
 	}
 	for _, family := range [...]int{sequence, 1 - sequence} {
 		blocked := mode == nativeNeither || (mode == nativeIPv4Only && family == 1)

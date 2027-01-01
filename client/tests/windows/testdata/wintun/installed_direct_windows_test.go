@@ -245,6 +245,13 @@ func testInstalledRelay(t *testing.T, relay string) {
 	nativeChildAt(t, selected, primary.InterfaceIndex, control, nil, nil, failures)
 	checkOrdinary(4)
 	stop := installedSession(t, primary.InterfaceLuid, second.LUID(), pid, relay)
+	nativeChildAt(t, selected, primary.InterfaceIndex, nativeColdHTTP3, certificate.Certificate[0], nil, failures)
+	checkOrdinary(4)
+	for family := range nativeTargets {
+		if received := wire.receipts[family].Load(); received != coldRounds {
+			t.Fatalf("first HTTP/3 requests for family %d: got %d, want %d", family, received, coldRounds)
+		}
+	}
 	nativeChildAt(t, selected, primary.InterfaceIndex, nativeBoth, certificate.Certificate[0], nil, failures)
 	checkOrdinary(4)
 	nativeChild(t, primary.InterfaceIndex, control, nil, nil, failures)
@@ -253,14 +260,15 @@ func testInstalledRelay(t *testing.T, relay string) {
 	nativeChildAt(t, selected, primary.InterfaceIndex, control, nil, nil, failures)
 	checkOrdinary(12)
 	for family := range nativeTargets {
-		if wire.echo[family].Load() != 2 || wire.http3[family].Load() != 2 {
-			t.Fatalf("unexpected installed Directly receipts for family %d: UDP=%d HTTP/3=%d", family,
-				wire.echo[family].Load(), wire.http3[family].Load())
+		if wire.echo[family].Load() != 2 || wire.http3[family].Load() != 2+coldRounds || wire.receipts[family].Load() != 2+coldRounds {
+			t.Fatalf("unexpected installed Directly receipts for family %d: UDP=%d HTTP/3 flows=%d requests=%d", family,
+				wire.echo[family].Load(), wire.http3[family].Load(), wire.receipts[family].Load())
 		}
 	}
+	t.Logf("first HTTP/3 requests without UDP warmup: %d/%d on each family", coldRounds, coldRounds)
 	if relay == "awg" {
-		t.Log("installed tunnel.dll: selected UDP=4 HTTP/3=4, no unselected or inactive replies with the endpoint absent")
+		t.Logf("installed tunnel.dll: selected UDP=4 HTTP/3=%d, no unselected or inactive replies with the endpoint absent", 4+2*coldRounds)
 	} else {
-		t.Log("installed tun2socks: selected UDP=4 HTTP/3=4, unselected and inactive SOCKS5=12")
+		t.Logf("installed tun2socks: selected UDP=4 HTTP/3=%d, unselected and inactive SOCKS5=12", 4+2*coldRounds)
 	}
 }

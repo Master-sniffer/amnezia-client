@@ -51,6 +51,7 @@ type nativeWire struct {
 	replied      sync.Map
 	echo         [2]atomic.Int32
 	http3        [2]atomic.Int32
+	receipts     [2]atomic.Int32
 	failures     chan<- error
 	ctx          context.Context
 	cancel       context.CancelFunc
@@ -108,6 +109,7 @@ func newNativeWire(t *testing.T, device Device, certificate tls.Certificate, fai
 							http.Error(response, "unexpected source or HTTP version", http.StatusBadRequest)
 							return
 						}
+						wire.receipts[family].Add(1)
 						response.Header().Set("Probe-Source-Port", strconv.Itoa(int(source.Port())))
 						_, _ = io.WriteString(response, request.URL.Query().Get("request"))
 					}),

@@ -125,3 +125,17 @@ func Request(t *testing.T, client *http.Client, peer netip.AddrPort) uint16 {
 	}
 	return uint16(port)
 }
+
+func Concurrent(t *testing.T, client *http.Client, peers [2]netip.AddrPort) [2]uint16 {
+	t.Helper()
+	var ports [2]uint16
+	t.Run("concurrent", func(t *testing.T) {
+		for i, peer := range peers {
+			t.Run(peer.String(), func(t *testing.T) {
+				t.Parallel()
+				ports[i] = Request(t, client, peer)
+			})
+		}
+	})
+	return ports
+}
