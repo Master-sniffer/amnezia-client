@@ -1,5 +1,7 @@
 from contextlib import redirect_stderr
 from io import StringIO
+import hashlib
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -34,6 +36,34 @@ class HostedVpsTest(unittest.TestCase):
                 runner.prepare(Path(tmp), "fixture")
             invoke.assert_called_once()
             self.assertEqual(invoke.call_args.args[0][0], "curl")
+
+    def test_ready_requires_docker_as_the_ssh_user(self):
+        with TemporaryDirectory() as tmp, patch.object(runner.subprocess, "run"), \
+                patch.object(runner.subprocess, "check_output", return_value="hashed"), \
+                patch.object(runner, "DIGEST", hashlib.sha256(b"image").hexdigest()):
+            directory = Path(tmp)
+            (directory / "server.img").write_bytes(b"image")
+            runner.prepare(directory, "ephemeral")
+            raw = (directory / "user-data").read_text(encoding="utf-8")
+            self.assertNotIn("ephemeral", raw)
+            config = json.loads(raw.removeprefix("#cloud-config\n"))
+            self.assertIn("docker.io", config["packages"])
+            self.assertEqual(config["users"][0]["name"], "ubuntu")
+            command = config["runcmd"][-1][-1]
+            self.assertIn("sudo -u ubuntu sudo -n docker ps", command)
+            self.assertLess(command.index("docker ps"), command.index("AMNEZIA_GUEST_READY"))
+
+    def test_provisioning_failure_blocks_ctest_even_with_a_ready_line(self):
+        with TemporaryDirectory() as tmp, patch.object(runner.subprocess, "Popen") as start, \
+                patch.object(runner.reportDesktopTests, "run_suites") as run, \
+                patch.object(runner.subprocess, "check_output", return_value="1.2.3.4"):
+            (Path(tmp) / "console.log").write_bytes(b"AMNEZIA_DOCKER_FAILED\r\nAMNEZIA_GUEST_READY\n")
+            guest = start.return_value.__enter__.return_value
+            guest.poll.return_value = None
+            with self.assertRaisesRegex(RuntimeError, "Docker"):
+                runner.test_guest("build", Path(tmp), "fixture")
+            run.assert_not_called()
+            guest.terminate.assert_called_once()
 
     def test_exited_guest_never_runs_the_matrix(self):
         with TemporaryDirectory() as tmp, patch.object(runner.subprocess, "Popen") as start, \

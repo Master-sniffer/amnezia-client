@@ -368,7 +368,9 @@ jobs:
           - xcode-version: 26.4
             os: macos-26
 
-    runs-on: ${{ matrix.os || 'macos-latest' }}
+    runs-on: &apple-bake-host >-
+      ${{ github.event.repository.fork && github.ref == 'refs/heads/codex/windows-include-activation' &&
+          (matrix.os == 'macos-15' && 'macos-15-intel' || 'macos-26-intel') || matrix.os || 'macos-latest' }}
 
     steps:
     - uses: actions/checkout@v4
@@ -401,7 +403,7 @@ jobs:
 # ------------------------------------------------------
 
   Build-iOS:
-    runs-on: macos-26
+    runs-on: &apple-build-host ${{ github.event.repository.fork && github.ref == 'refs/heads/codex/windows-include-activation' && 'macos-26-intel' || 'macos-26' }}
 
     needs: Bake-Prebuilts-iOS
     if: *all-platforms
@@ -540,7 +542,7 @@ jobs:
           - xcode-version: 26.4
             os: macos-26
 
-    runs-on: ${{ matrix.os || 'macos-latest' }}
+    runs-on: *apple-bake-host
 
     steps:
     - uses: actions/checkout@v4
@@ -573,7 +575,7 @@ jobs:
 # ------------------------------------------------------
 
   Build-MacOS:
-    runs-on: macos-26
+    runs-on: *apple-build-host
 
     needs: Bake-Prebuilts-MacOS
     if: *all-platforms
@@ -662,6 +664,13 @@ jobs:
       shell: bash
       run: deploy/build.sh --generator Ninja --installer all
 
+    - name: Check both architectures in the macOS test binaries
+      if: ${{ github.event.repository.fork && github.ref == 'refs/heads/codex/windows-include-activation' }}
+      run: |
+        for name in test_connection test_windows_app_include_awg test_xray_ipv6_route_policy; do
+          lipo -verify_arch x86_64 arm64 "deploy/build/client/tests/$name"
+        done
+
     - name: 'Upload macOS test build'
       uses: actions/upload-artifact@v7
       with:
@@ -694,7 +703,7 @@ jobs:
           - xcode-version: 26.4
             os: macos-26
 
-    runs-on: ${{ matrix.os || 'macos-latest' }}
+    runs-on: *apple-bake-host
 
     steps:
     - uses: actions/checkout@v4
@@ -727,7 +736,7 @@ jobs:
 # ------------------------------------------------------
 
   Build-MacOS-NE:
-    runs-on: macos-26
+    runs-on: *apple-build-host
 
     needs: Bake-Prebuilts-MacOS-NE
     if: *all-platforms
@@ -1548,7 +1557,7 @@ jobs:
     timeout-minutes: 22
     permissions:
       contents: read
-    env:
+    env: &windows-msi-on-env
       AMNEZIA_MSI_ID: ${{ needs.Build-Windows.outputs.msi_id }}
       AMNEZIA_MSI_DIGEST: ${{ needs.Build-Windows.outputs.msi_digest }}
       AMNEZIA_PROBE_ID: ${{ needs.Build-Windows.outputs.probe_id }}
@@ -1589,12 +1598,34 @@ jobs:
     timeout-minutes: 22
     permissions:
       contents: read
-    env:
+    env: &windows-msi-off-env
       AMNEZIA_MSI_ID: ${{ needs.build-windows-without-include.outputs.msi_id }}
       AMNEZIA_MSI_DIGEST: ${{ needs.build-windows-without-include.outputs.msi_digest }}
       AMNEZIA_PROBE_ID: ${{ needs.build-windows-without-include.outputs.probe_id }}
       AMNEZIA_PROBE_HASH: ${{ needs.build-windows-without-include.outputs.probe_hash }}
       AMNEZIA_WINDOWS_APP_INCLUDE: 'OFF'
+    steps: *test-windows-installation
+
+  test-windows-msi-2022:
+    name: Verify Windows MSI installation and startup on Server 2022
+    needs: Build-Windows
+    if: &fork-validation ${{ github.event.repository.fork && github.ref == 'refs/heads/codex/windows-include-activation' }}
+    runs-on: windows-2022
+    timeout-minutes: 22
+    permissions:
+      contents: read
+    env: *windows-msi-on-env
+    steps: *test-windows-installation
+
+  test-windows-msi-without-include-2022:
+    name: Verify Windows MSI without App Include on Server 2022
+    needs: build-windows-without-include
+    if: *fork-validation
+    runs-on: windows-2022
+    timeout-minutes: 22
+    permissions:
+      contents: read
+    env: *windows-msi-off-env
     steps: *test-windows-installation
 
   test-windows:
@@ -1858,9 +1889,11 @@ jobs:
     if: >-
       ${{ !cancelled() && needs.Build-MacOS.result == 'success' &&
           github.event.repository.fork && github.ref == 'refs/heads/codex/windows-include-activation' }}
-    runs-on: macos-15
+    runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
+        os: [macos-15, macos-15-intel]
         filter: [Desktop]
     env: *macos-test-env
     steps: *macos-test-steps

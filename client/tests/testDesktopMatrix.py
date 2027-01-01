@@ -8,11 +8,30 @@ import unittest
 from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
+import yaml
+
 import reportDesktopTests
 import runDesktopMatrix
 
 
 class DesktopMatrixTest(unittest.TestCase):
+    def test_installed_probes_match_their_build_on_both_windows_hosts(self):
+        workflow = Path(__file__).resolve().parents[2] / ".github/workflows/deploy.yml"
+        jobs = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]
+        steps = jobs["test-windows-msi"]["steps"]
+        for mode, suffix, build in [("ON", "", "Build-Windows"),
+                                    ("OFF", "-without-include", "build-windows-without-include")]:
+            for variant, host in [("", "windows-latest"), ("-2022", "windows-2022")]:
+                job = jobs["test-windows-msi" + suffix + variant]
+                with self.subTest(mode=mode, host=host):
+                    self.assertEqual(job["needs"], build)
+                    self.assertEqual(job["runs-on"], host)
+                    self.assertEqual(job["steps"], steps)
+                    self.assertEqual(job["env"]["AMNEZIA_WINDOWS_APP_INCLUDE"], mode)
+                    for output in ["msi_id", "msi_digest", "probe_id", "probe_hash"]:
+                        self.assertEqual(job["env"]["AMNEZIA_" + output.upper()],
+                                         "${{ needs." + build + ".outputs." + output + " }}")
+
     def test_matrix_validation(self):
         with tempfile.TemporaryDirectory() as directory:
             workflow = Path(directory) / "workflow.yml"

@@ -43,7 +43,11 @@ def prepare(directory, password):
         "users": [{"name": "ubuntu", "lock_passwd": False, "passwd": hashed,
                    "sudo": "ALL=(ALL) NOPASSWD:ALL", "shell": "/bin/bash"}],
         "ssh_pwauth": True,
-        "runcmd": [["sh", "-c", "echo AMNEZIA_GUEST_READY > /dev/ttyS0"]],
+        "package_update": True,
+        "packages": ["docker.io", "conntrack", "lsof", "psmisc"],
+        "runcmd": [["sh", "-c",
+                    "if systemctl start docker && sudo -u ubuntu sudo -n docker ps >/dev/null; "
+                    "then echo AMNEZIA_GUEST_READY; else echo AMNEZIA_DOCKER_FAILED; fi > /dev/ttyS0"]],
     }
     user_data = directory / "user-data"
     user_data.write_text("#cloud-config\n" + json.dumps(config) + "\n", encoding="utf-8")
@@ -61,7 +65,12 @@ def test_guest(build, directory, password):
     with subprocess.Popen(args, cwd=directory, stdin=subprocess.DEVNULL) as guest:
         try:
             deadline = time.monotonic() + 300
-            while not (console.exists() and b"AMNEZIA_GUEST_READY" in console.read_bytes().splitlines()):
+            while True:
+                messages = console.read_bytes().splitlines() if console.exists() else []
+                if b"AMNEZIA_DOCKER_FAILED" in messages:
+                    raise RuntimeError("Guest Docker is unavailable to the test user")
+                if b"AMNEZIA_GUEST_READY" in messages:
+                    break
                 if guest.poll() is not None or time.monotonic() >= deadline:
                     raise RuntimeError("Disposable Ubuntu guest did not become ready")
                 time.sleep(1)
@@ -69,10 +78,12 @@ def test_guest(build, directory, password):
                                               "https://api.ipify.org"], text=True).strip()
             if not IPv4Address(egress).is_global:
                 raise RuntimeError("Could not verify the expected test egress")
-            env = dict(os.environ, SELF_HOSTED_SERVER_HOST_NAME="127.0.0.1", SELF_HOSTED_SERVER_USER_NAME="ubuntu",
-                              SELF_HOSTED_SERVER_PASSWORD=password, SELF_HOSTED_SERVER_SSH_PORT="12222",
-                              SELF_HOSTED_ADMIN_EXPORT_ROUND_TRIP_VPN_KEY=admin_profile(),
-                              XRAY_E2E_PORT="8443", XRAY_E2E_EXPECT_IP=egress)
+            env = dict(
+                os.environ, SELF_HOSTED_SERVER_HOST_NAME="127.0.0.1", SELF_HOSTED_SERVER_USER_NAME="ubuntu",
+                SELF_HOSTED_SERVER_PASSWORD=password, SELF_HOSTED_SERVER_SSH_PORT="12222",
+                SELF_HOSTED_ADMIN_EXPORT_ROUND_TRIP_VPN_KEY=admin_profile(),
+                XRAY_E2E_PORT="8443", XRAY_E2E_EXPECT_IP=egress,
+            )
             print("Running the self-hosted suites against the disposable guest", flush=True)
             status = reportDesktopTests.run_suites(build, SUITES, 3600, env=env, require_all=True)
             if guest.poll() is not None:

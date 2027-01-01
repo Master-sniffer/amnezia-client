@@ -28,9 +28,12 @@ class DesktopReportTest(unittest.TestCase):
         self.assertIn("Expected all Qt cases to run", summarize(root, {}, require_all=True)[1])
 
     def test_failure_reports_only_the_function(self):
-        root = report("FAIL!  : Test::route(private fixture) private reason\n")
+        root = report("FAIL!  : Test::route(private fixture) private reason Error: 123, Output: private\n"
+                      "   Loc: [/private/path/probe.cpp(42)]\n")
         problems = summarize(root, {})[1]
         self.assertIn("RoutingTest failed in Test::route", problems)
+        self.assertIn("RoutingTest line 42", problems)
+        self.assertIn("RoutingTest error 123", problems)
         self.assertNotIn("private", str(problems))
 
     def test_reports_skips_without_test_data(self):

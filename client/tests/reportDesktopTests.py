@@ -84,8 +84,14 @@ def summarize(root, required, required_suites=(), *, require_all=False):
             continue
 
         output = case.findtext("system-out", "")
-        for owner, method in sorted(set(re.findall(r"^FAIL! +: +([A-Za-z0-9_]+)::([A-Za-z0-9_]+)\(", output, re.MULTILINE))):
+        failures = re.findall(r"^FAIL! +: +([A-Za-z0-9_]+)::([A-Za-z0-9_]+)\(", output, re.MULTILINE)
+        for owner, method in sorted(set(failures)):
             problems.append(f"{name} failed in {owner}::{method}")
+        if failures:
+            codes = re.findall(r"^FAIL! +:[^\r\n]*?\b[Ee]rror:? ([0-9]{1,4})\b", output, re.MULTILINE)
+            locations = re.findall(r"^ +Loc: +\[[^\r\n]+\.cpp\(([0-9]{1,6})\)\]", output, re.MULTILINE)
+            problems.extend(f"{name} error {code}" for code in sorted(set(codes)))
+            problems.extend(f"{name} line {line}" for line in sorted(set(locations)))
         totals = list(re.finditer(r"^Totals: +(\d+) passed, (\d+) failed, (\d+) skipped, (\d+) blacklisted"
                                   r"(?:, \d+ms)?[ \t]*\r?$", output, re.MULTILINE))
         if len(case.findall("system-out")) != 1 or len(totals) != 1:
