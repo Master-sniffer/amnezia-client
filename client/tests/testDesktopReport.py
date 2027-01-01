@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
-from reportDesktopTests import WINDOWS_QT_CLASSES, WINDOWS_ROUTING, main, summarize
+from reportDesktopTests import WINDOWS_QT_CLASSES, WINDOWS_ROUTING, main, run_suites, summarize
 
 
 def report(output, name="RoutingTest"):
@@ -35,6 +35,14 @@ class DesktopReportTest(unittest.TestCase):
         self.assertIn("RoutingTest line 42", problems)
         self.assertIn("RoutingTest error 123", problems)
         self.assertNotIn("private", str(problems))
+
+    def test_long_vps_failure_keeps_the_qt_result_and_ctest_exit(self):
+        with patch("reportDesktopTests.subprocess.run") as run, patch("reportDesktopTests.main", return_value=1):
+            run.return_value.returncode = 8
+            self.assertEqual(run_suites("build", ["XrayVpsMatrixTest"], 3600, require_all=True), 8)
+            command = run.call_args.args[0]
+            for flag in ("--test-output-size-passed", "--test-output-size-failed"):
+                self.assertGreater(int(command[command.index(flag) + 1]), 2 * 1024 * 1024)
 
     def test_reports_skips_without_test_data(self):
         output = ("PASS   : Test::initTestCase()\nPASS   : Test::route(IPv4)\nPASS   : Test::route(IPv6)\n"

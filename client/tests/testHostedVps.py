@@ -106,6 +106,14 @@ class HostedVpsTest(unittest.TestCase):
             self.assertEqual(env["SELF_HOSTED_SERVER_PASSWORD"], "fixture")
             self.assertEqual(env["XRAY_E2E_EXPECT_IP"], "1.2.3.4")
             self.assertTrue(env["SELF_HOSTED_ADMIN_EXPORT_ROUND_TRIP_VPN_KEY"].startswith("vpn://"))
+            command = start.call_args.args[0]
+            nic = command[command.index("-nic") + 1]
+            forwards = [item for item in nic.split(",") if item.startswith("hostfwd=")]
+            self.assertCountEqual(forwards, [
+                f"hostfwd=tcp:127.0.0.1:{env['SELF_HOSTED_SERVER_SSH_PORT']}-:22",
+                *(f"hostfwd={protocol}:127.0.0.1:{port}-:{port}"
+                  for port in (env["XRAY_E2E_PORT"], "8444") for protocol in ("tcp", "udp")),
+            ])
             guest.terminate.assert_called_once()
 
 

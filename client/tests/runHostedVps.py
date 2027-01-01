@@ -56,11 +56,12 @@ def prepare(directory, password):
 
 
 def test_guest(build, directory, password):
-    forwarding = ",".join(f"hostfwd=tcp:127.0.0.1:{host}-:{guest}" for host, guest in
-                          [(12222, 22), (8443, 8443), (8444, 8444)])
+    forwarding = ["hostfwd=tcp:127.0.0.1:12222-:22"]
+    forwarding.extend(f"hostfwd={protocol}:127.0.0.1:{port}-:{port}"
+                      for port in (8443, 8444) for protocol in ("tcp", "udp"))
     args = ["qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-smp", "2", "-m", "4096",
             "-drive", "file=server.img,format=qcow2,if=virtio", "-drive", "file=seed.img,format=raw,if=virtio",
-            "-nic", "user,model=virtio-net-pci," + forwarding, "-display", "none", "-monitor", "none",
+            "-nic", "user,model=virtio-net-pci," + ",".join(forwarding), "-display", "none", "-monitor", "none",
             "-serial", "file:console.log", "-no-reboot"]
     console = directory / "console.log"
     with subprocess.Popen(args, cwd=directory, stdin=subprocess.DEVNULL) as guest:

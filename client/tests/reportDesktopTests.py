@@ -27,6 +27,7 @@ WINDOWS_ROUTING = {
         "testDisconnectWaitsForConfirmation()",
     },
     "UiAppSTModelAndControllerTest": {
+        "testWindowsIncludeSelectionLimit()",
         "testWindowsWaitsForCapabilitySource()",
         "testWindowsIncludeConflicts()",
         "testWindowsIncludeSupportedProtocols()",
@@ -143,10 +144,11 @@ def summarize(root, required, required_suites=(), *, require_all=False):
 def run_suites(build, names, timeout, *, routing=False, env=None, require_all=False):
     with tempfile.TemporaryDirectory() as tmp:
         report = Path(tmp) / "desktop.xml"
+        limit = str((16 if require_all else 1) * 1024 * 1024)
         result = subprocess.run([
             "ctest", "--test-dir", str(build), "--no-tests=error",
             "-R", "^(" + "|".join(names) + ")$", "--timeout", str(timeout),
-            "--test-output-size-passed", "1048576", "--output-junit", str(report),
+            "--test-output-size-passed", limit, "--test-output-size-failed", limit, "--output-junit", str(report),
         ], env=env)
         options = [str(report)]
         if routing:

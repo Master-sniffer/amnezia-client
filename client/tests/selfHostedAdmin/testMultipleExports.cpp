@@ -136,15 +136,11 @@ private:
             installVpnContainer(container);
         }
 
-        qDebug() << "All VPN containers installed for export tests";
-    }
-
-    void skipIfContainerNotInstalled(const QString &containerName, int containerIndex)
-    {
-        if (!m_coreController->m_containersModel->data(containerIndex, ContainersModel::Roles::IsInstalledRole).toBool()) {
-            const QString reason = QString("%1: Not installed").arg(containerName);
-            QSKIP(reason.toUtf8().constData());
+        const auto installed = m_coreController->m_serversController->getServerContainersMap(m_serverId);
+        for (DockerContainer container : vpnContainersForExport()) {
+            QVERIFY2(installed.contains(container), qPrintable(ContainerUtils::containerToString(container)));
         }
+        qDebug() << "All VPN containers installed for export tests";
     }
 
 private slots:
@@ -201,8 +197,6 @@ private slots:
         QFETCH(QString, containerName);
         QFETCH(int, containerIndex);
 
-        skipIfContainerNotInstalled(containerName, containerIndex);
-
         const QString clientName = "MultipleExports Test Client";
         const auto exportResult =
             m_coreController->m_exportController->generateConnectionConfig(m_serverId, containerIndex, clientName);
@@ -234,8 +228,6 @@ private slots:
         QFETCH(QString, containerName);
         QFETCH(int, containerIndex);
         QFETCH(int, nativeExportKind);
-
-        skipIfContainerNotInstalled(containerName, containerIndex);
 
         const QString clientName = "MultipleExports Test Client";
         ExportController::ExportResult exportResult;

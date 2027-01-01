@@ -173,6 +173,54 @@ private slots:
     }
 
 #ifdef Q_OS_WIN
+    void testWindowsIncludeSelectionLimit()
+    {
+        constexpr auto include = AppsRouteMode::VpnOnlyForwardApps;
+        constexpr auto exclude = AppsRouteMode::VpnAllExceptApps;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto first = QCoreApplication::applicationFilePath();
+        const auto second = dir.filePath(QStringLiteral("Second probe.exe"));
+        QVERIFY(QFile::copy(first, second));
+
+        QVector<InstalledAppInfo> selected;
+        for (int i = 0; i < 255; ++i) {
+            const auto name = QStringLiteral("probe-%1.exe").arg(i);
+            selected.append(InstalledAppInfo { name, {}, dir.filePath(name) });
+        }
+        auto *settings = m_coreController->m_appSettingsRepository;
+        settings->setVpnApps(include, selected);
+        settings->setAppsRouteMode(include);
+        AppSplitTunnelingController apps(settings);
+        AppSplitTunnelingModel model;
+        AppSplitTunnelingUiController controller(&apps, &model);
+        QSignalSpy errors(&controller, &AppSplitTunnelingUiController::errorOccurred);
+        QSignalSpy finished(&controller, &AppSplitTunnelingUiController::finished);
+        QVERIFY(controller.isExecutableAvailable(second));
+        QVERIFY(!controller.isExecutableAvailable(first + QChar::Null + QStringLiteral(".exe")));
+        QVERIFY(!controller.isExecutableAvailable(QStringLiteral("Second probe.exe")));
+
+        controller.addApp(first);
+        QCOMPARE(finished.size(), 1);
+        QVERIFY(errors.isEmpty());
+        selected.append(InstalledAppInfo { {}, {}, first });
+        QCOMPARE(settings->vpnApps(include), selected);
+        controller.addApp(second);
+        QCOMPARE(errors.size(), 1);
+        QVERIFY(errors.first().first().toString().contains(QStringLiteral("256")));
+        QCOMPARE(finished.size(), 1);
+        QCOMPARE(settings->vpnApps(include), selected);
+        QVERIFY(settings->vpnApps(exclude).isEmpty());
+
+        controller.setRouteMode(exclude);
+        controller.addApp(second);
+        QCOMPARE(finished.size(), 2);
+        QCOMPARE(errors.size(), 1);
+        QCOMPARE(settings->vpnApps(exclude).size(), 1);
+        QCOMPARE(settings->vpnApps(exclude).first().appPath, second);
+        QCOMPARE(settings->vpnApps(include), selected);
+    }
+
     void testWindowsWaitsForCapabilitySource()
     {
         const QUrl address(QStringLiteral("local:") + QUuid::createUuid().toString(QUuid::Id128));
