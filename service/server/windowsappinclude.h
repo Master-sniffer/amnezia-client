@@ -1,6 +1,7 @@
 #ifndef WINDOWSAPPINCLUDE_H
 #define WINDOWSAPPINCLUDE_H
 
+#include "windowsappincludefilters.h"
 #include "windowsappincludeprofile.h"
 
 #include <QFutureWatcher>
@@ -14,7 +15,6 @@
 #include <optional>
 
 class QHostInfo;
-class WindowsAppIncludeFilters;
 
 class WindowsAppInclude final : public QObject
 {
@@ -102,6 +102,7 @@ private:
     bool m_peerMissing = false;
     int m_awgLookupId = -1;
     int m_startupChecks = 0;
+    WindowsAppIncludeFilters::Startup m_filterStartup;
     bool m_tunnelIpv6 = false;
     bool m_xrayReserved = false;
     bool m_preparing = false;

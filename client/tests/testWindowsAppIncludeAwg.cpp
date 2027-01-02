@@ -4,6 +4,7 @@
 #include "core/utils/constants/configKeys.h"
 #include "platforms/windows/daemon/windowstunnelstartup.h"
 #include "windows_app_include_ipc.h"
+#include "windowsappincludefilters.h"
 #include "windowsappincludeprofile.h"
 
 #include <QFutureWatcher>
@@ -150,6 +151,46 @@ private slots:
             QVERIFY(!stop.repeatedFailure());
         }
         QVERIFY(stop.repeatedFailure());
+    }
+
+    void waitsOnceForBusyPermitBeforeInstallingRoutes()
+    {
+        using Activation = WindowsAppIncludeFilters::Activation;
+        WindowsAppIncludeFilters::Startup startup;
+        int installs = 0;
+        const auto install = [&] {
+            ++installs;
+            return true;
+        };
+        QCOMPARE(startup.finish(Activation::TransactionBusy, install), Activation::TransactionBusy);
+        QCOMPARE(installs, 0);
+        QCOMPARE(startup.finish(Activation::Active, install), Activation::Active);
+        QCOMPARE(installs, 1);
+
+        startup = {};
+        QCOMPARE(startup.finish(Activation::TransactionBusy, install), Activation::TransactionBusy);
+        QCOMPARE(startup.finish(Activation::TransactionBusy, install), Activation::Failed);
+        QCOMPARE(installs, 1);
+    }
+
+    void rejectsUnverifiedPermitAndFailedRoutes()
+    {
+        using Activation = WindowsAppIncludeFilters::Activation;
+        WindowsAppIncludeFilters::Startup startup;
+        int installs = 0;
+        const auto install = [&] {
+            ++installs;
+            return false;
+        };
+        QCOMPARE(startup.finish(Activation::Failed, install), Activation::Failed);
+        QCOMPARE(installs, 0);
+        startup = {};
+        QCOMPARE(startup.finish(Activation::TransactionBusy, install), Activation::TransactionBusy);
+        QCOMPARE(startup.finish(Activation::Failed, install), Activation::Failed);
+        QCOMPARE(installs, 0);
+        startup = {};
+        QCOMPARE(startup.finish(Activation::Active, install), Activation::Failed);
+        QCOMPARE(installs, 1);
     }
 
     void retriesUnavailableWintunOnce()

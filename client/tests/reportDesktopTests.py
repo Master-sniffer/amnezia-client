@@ -50,6 +50,8 @@ WINDOWS_ROUTING = {
         "verifiesStopOnOriginalTransport(verified-release)",
         "verifiesStopOnOriginalTransport(missing-replies)",
         "warnsOnUnconfirmedStop()",
+        "waitsOnceForBusyPermitBeforeInstallingRoutes()",
+        "rejectsUnverifiedPermitAndFailedRoutes()",
         "retriesUnavailableWintunOnce()",
         "stopsAfterPermanentOrRepeatedWintunFailure()",
         "cancelsWintunRetry()",

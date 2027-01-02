@@ -1,9 +1,8 @@
 #include "platforms/windows/windowsAppIncludeRoute.h"
 #include <windows.h>
 
-#include "windowsappinclude.h"
 #include "windows_app_include_ipc.h"
-#include "windowsappincludefilters.h"
+#include "windowsappinclude.h"
 #include "xray.h"
 
 #include <QCoreApplication>
@@ -789,6 +788,7 @@ void WindowsAppInclude::driverCheckFinished()
         return;
     }
     m_startupChecks = 0;
+    m_filterStartup = {};
     m_boxNotice.clear();
     const auto config = withApplicationOwners(m_boxConfiguration, applications, m_tunnelIpv6);
     m_boxInput = QJsonDocument(config).toJson(QJsonDocument::Compact);
@@ -847,14 +847,21 @@ void WindowsAppInclude::checkStartup()
     if (!tunnelAddressesReady(luid, m_tunnelIpv6, AddressMode::Prepare)) {
         return;
     }
-    if (!m_filters->activate(luid.Value, { reservedIpv4, m_tunnelIpv6 ? reservedIpv6 : QHostAddress() },
-                              { primaryIpv4, m_tunnelIpv6 ? primaryIpv6 : QHostAddress() })
-        || !m_network->addRoute(luid, QHostAddress::AnyIPv4, 1, QHostAddress(QStringLiteral("198.18.12.2")), 0)
-        || !m_network->addRoute(luid, QHostAddress(QStringLiteral("128.0.0.0")), 1,
-                                QHostAddress(QStringLiteral("198.18.12.2")), 0)
-        || (m_tunnelIpv6 && (!m_network->addRoute(luid, QHostAddress::AnyIPv6, 1, QHostAddress::AnyIPv6, 0)
-                             || !m_network->addRoute(luid, QHostAddress(QStringLiteral("8000::")), 1,
-                                                     QHostAddress::AnyIPv6, 0)))) {
+    const auto permit = m_filters->activate(luid.Value, { reservedIpv4, m_tunnelIpv6 ? reservedIpv6 : QHostAddress() },
+                                            { primaryIpv4, m_tunnelIpv6 ? primaryIpv6 : QHostAddress() });
+    const auto activation = m_filterStartup.finish(permit, [this, luid] {
+        const QHostAddress gateway(QStringLiteral("198.18.12.2"));
+        return m_network->addRoute(luid, QHostAddress::AnyIPv4, 1, gateway, 0)
+                && m_network->addRoute(luid, QHostAddress(QStringLiteral("128.0.0.0")), 1, gateway, 0)
+                && (!m_tunnelIpv6
+                    || (m_network->addRoute(luid, QHostAddress::AnyIPv6, 1, QHostAddress::AnyIPv6, 0)
+                        && m_network->addRoute(luid, QHostAddress(QStringLiteral("8000::")), 1, QHostAddress::AnyIPv6,
+                                               0)));
+    });
+    if (activation == WindowsAppIncludeFilters::Activation::TransactionBusy) {
+        return;
+    }
+    if (activation != WindowsAppIncludeFilters::Activation::Active) {
         enterRecovery();
         return;
     }

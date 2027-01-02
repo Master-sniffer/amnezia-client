@@ -7,6 +7,7 @@
 
 #include <memory>
 #include <optional>
+#include <utility>
 
 class WindowsAppIncludeFilters
 {
@@ -32,7 +33,28 @@ public:
         QHostAddress ipv6;
     };
     QStringList applicationIds() const;
-    bool activate(quint64 tunnelLuid, const TunnelSources &reserved, const TunnelSources &primary);
+    enum class Activation {
+        Active,
+        TransactionBusy,
+        Failed
+    };
+
+    class Startup
+    {
+    public:
+        template<typename AddRoutes> Activation finish(Activation permit, AddRoutes addRoutes)
+        {
+            if (permit == Activation::TransactionBusy && !std::exchange(m_deferred, true)) {
+                return Activation::TransactionBusy;
+            }
+            return permit == Activation::Active && addRoutes() ? Activation::Active : Activation::Failed;
+        }
+
+    private:
+        bool m_deferred = false;
+    };
+
+    Activation activate(quint64 tunnelLuid, const TunnelSources &reserved, const TunnelSources &primary);
     void suspend();
     bool disarm();
     static bool isDisarmed();

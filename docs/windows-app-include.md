@@ -1006,6 +1006,12 @@ switch transitions, public uplinks and complete ON/OFF behavior.
   may trigger one retry while at least half the 90-second budget remains.
   Check cancellation and permanent failures separately. Verify that a
   temporary Running status without stop support never signals readiness.
+- During Via VPN activation, a busy WFP writer can return `FWP_E_TIMEOUT`
+  before the permit transaction starts. The static guard must remain in
+  place with no tunnel routes added. Allow one more attempt on the next
+  startup check, after rechecking the helper, adapter and addresses.
+  A second timeout, a failed ownership check or a commit failure must
+  enter recovery. Never treat contention as evidence of a bad guard.
 - When Via VPN is stopping, a missed 15-second reply triggers a fresh
   session query. On a healthy connection accept the original stop reply
   or a verified release for the same owner. Reconnect if verification

@@ -186,7 +186,9 @@ namespace
     public:
         explicit Transaction(HANDLE handle) : m_engine(handle)
         {
-            if (!success(FwpmTransactionBegin0(handle, 0), "begin WFP transaction")) {
+            const auto status = FwpmTransactionBegin0(handle, 0);
+            if (!success(status, "begin WFP transaction")) {
+                m_beginTimedOut = status == static_cast<DWORD>(FWP_E_TIMEOUT);
                 m_engine = nullptr;
             }
         }
@@ -203,6 +205,11 @@ namespace
         {
             return m_engine != nullptr;
         }
+        bool beginTimedOut() const
+        {
+            return m_beginTimedOut;
+        }
+
         bool commit()
         {
             if (!success(FwpmTransactionCommit0(m_engine), "commit WFP transaction")) {
@@ -214,6 +221,7 @@ namespace
 
     private:
         HANDLE m_engine;
+        bool m_beginTimedOut = false;
     };
 
     bool drivePath(QStringView path)
@@ -1060,7 +1068,8 @@ QStringList WindowsAppIncludeFilters::applicationIds() const
     return ids;
 }
 
-bool WindowsAppIncludeFilters::activate(quint64 tunnelLuid, const TunnelSources &reserved, const TunnelSources &primary)
+WindowsAppIncludeFilters::Activation WindowsAppIncludeFilters::activate(quint64 tunnelLuid, const TunnelSources &reserved,
+                                                                        const TunnelSources &primary)
 {
     QMutexLocker lock(&m_state->mutex);
     const auto &policy = m_state->policy;
@@ -1069,43 +1078,50 @@ bool WindowsAppIncludeFilters::activate(quint64 tunnelLuid, const TunnelSources 
         || primary.ipv6.isNull() != reserved.ipv6.isNull()
         || (!reserved.ipv6.isNull() && (reserved.ipv6 != policy.ipv6 || reserved.ipv6 == primary.ipv6
                                         || !usableAddress(primary.ipv6, QAbstractSocket::IPv6Protocol)))) {
-        return success(ERROR_INVALID_STATE, "validate WFP permit lease");
+        success(ERROR_INVALID_STATE, "validate WFP permit lease");
+        return Activation::Failed;
     }
     for (const auto &sources : { reserved, primary }) {
         if (!addressOnInterface(sources.ipv4, tunnelLuid)
             || (!sources.ipv6.isNull() && !addressOnInterface(sources.ipv6, tunnelLuid))) {
-            return false;
+            return Activation::Failed;
         }
     }
     auto engine = openEngine(true);
     if (!engine) {
-        return false;
+        return Activation::Failed;
     }
     Transaction transaction(engine.get());
-    if (!transaction || !verifyOwnedCatalog(engine.get(), policy, m_state->ownerDigest)
-        || !addSublayer(engine.get(), redirectKey, reservationWeight)) {
-        return success(ERROR_INVALID_STATE, "verify static guard for WFP permit lease");
+    if (!transaction) {
+        return transaction.beginTimedOut() ? Activation::TransactionBusy : Activation::Failed;
+    }
+    if (!verifyOwnedCatalog(engine.get(), policy, m_state->ownerDigest)) {
+        success(ERROR_INVALID_STATE, "verify static guard for WFP permit lease");
+        return Activation::Failed;
+    }
+    if (!addSublayer(engine.get(), redirectKey, reservationWeight)) {
+        return Activation::Failed;
     }
     const GUID contextV4 = QUuid::createUuid();
     const GUID contextV6 = QUuid::createUuid();
     if (!addRedirectContext(engine.get(), reserved.ipv4, contextV4)
         || (!reserved.ipv6.isNull() && !addRedirectContext(engine.get(), reserved.ipv6, contextV6))) {
-        return false;
+        return Activation::Failed;
     }
     for (const auto &layer : protonRedirectLayers) {
         if (layer.ipv6 && reserved.ipv6.isNull()) {
             continue;
         }
         if (!addRedirectLayer(engine.get(), layer, layer.ipv6 ? contextV6 : contextV4, policy)) {
-            return false;
+            return Activation::Failed;
         }
     }
     if (!addTunnelPermits(engine.get(), policy, tunnelLuid, reserved)
         || !addTunnelPermits(engine.get(), policy, tunnelLuid, primary) || !transaction.commit()) {
-        return false;
+        return Activation::Failed;
     }
     m_state->active = std::move(engine);
-    return true;
+    return Activation::Active;
 }
 
 void WindowsAppIncludeFilters::suspend()
