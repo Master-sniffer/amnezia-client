@@ -24,7 +24,7 @@
 +func (d *directTun) Close() error {
 +	return d.mux.Close()
 +}
-@@ -196 +214,2 @@
+@@ -198 +216,2 @@
 -	dev = device.NewDevice(wintun, bind, &device.Logger{log.Printf, log.Printf})
 +	directDevice := &directTun{Device: wintun, mux: direct.New(wintun, nativeTun.LUID())}
 +	dev = device.NewDevice(directDevice, bind, &device.Logger{log.Printf, log.Printf})

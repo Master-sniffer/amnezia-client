@@ -10,3 +10,16 @@
 +	if serviceError == ErrorCreateWintun && (errors.Is(err, windows.ERROR_DEVICE_NOT_AVAILABLE) || errors.Is(err, windows.WAIT_TIMEOUT)) {
 +		return true, uint32(windows.ERROR_DEVICE_NOT_AVAILABLE)
 +	}
+--- a/ringlogger/ringlogger.go
++++ b/ringlogger/ringlogger.go
+@@ -45,1 +45,2 @@
+-	readOnly bool
++	readOnly bool
++	wintun   atomic.Uint32
+--- a/service.go
++++ b/service.go
+@@ -158,1 +158,3 @@
+-		wintun, err = tun.CreateTUNWithRequestedGUID(config.Name, deterministicGUID(config), 0)
++		ringlogger.Global.BeginWintunCreate()
++		wintun, err = tun.CreateTUNWithRequestedGUID(config.Name, deterministicGUID(config), 0)
++		err = ringlogger.Global.EndWintunCreate(err)

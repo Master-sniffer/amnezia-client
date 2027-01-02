@@ -1002,8 +1002,14 @@ switch transitions, public uplinks and complete ON/OFF behavior.
   driver runs and the Include pipe responds. Check the System log for
   service events 7009 and 7000 since each boot. A manual start is a
   separate recovery check. Repeat on OFF expecting no Include pipe.
-- During Awg2 startup, a Wintun creation timeout or device unavailability
+- During AWG and AWG2 startup, a Wintun creation timeout or device unavailability
   may trigger one retry while at least half the 90-second budget remains.
+  [Wintun 0.14.1](https://git.zx2c4.com/wintun/tree/api/adapter.c?h=0.14.1)
+  can replace a device query timeout with the Plug and Play status.
+  For a missing file error, require both callbacks from the same creation
+  in order, first the query timeout (258), then setup failure with
+  problem 31, status `0xC00002F0` and error 2. A missing file alone
+  must remain a failure. Keep the original error in the tunnel log.
   Check cancellation and permanent failures separately. Verify that a
   temporary Running status without stop support never signals readiness.
 - During Via VPN activation, a busy WFP writer can return `FWP_E_TIMEOUT`
